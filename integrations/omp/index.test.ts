@@ -230,7 +230,7 @@ describe("交互请求观察", () => {
     expect(requests[0].body.interaction?.questions?.[1]).not.toHaveProperty("multi");
     expect(requests[0].body.interaction?.questions?.[2]).not.toHaveProperty("multi");
   });
-  it.skipIf(!hasHtmlForm)("OMP >= 18.18.3 HTML 表单（需本地 @oh-my-pi/pi-tui 映射）：按 parseHtmlForm 与 fieldQuestions 提取题干、选项、推荐与多选，过滤隐藏／未命名／说明／超限／敏感路径", async () => {
+  it.skipIf(!hasHtmlForm)("OMP HTML 表单（需宿主表单解析模块）：提取题干、选项、推荐与多选，过滤隐藏／未命名／说明／超限／敏感路径", async () => {
     const c = client(); c.emit("agent_start");
     const tenOptions = Array.from({ length: 10 }, (_, idx) => `<option value="${SENTINEL}-${idx}"${idx === 2 ? " selected" : ""}>区域 ${idx + 1}</option>`).join("");
     const html = `<form>
@@ -295,7 +295,7 @@ describe("交互请求观察", () => {
     expect(JSON.stringify(requests[0].body)).not.toContain(SENTINEL);
     expect(JSON.stringify(requests[0].body)).not.toContain("Other");
   });
-  it.skipIf(!hasHtmlForm)("OMP >= 18.18.3 HTML 表单（需本地 @oh-my-pi/pi-tui 映射）：单个 checkbox、单选 select 与文本题不标 multi；checkbox 组（含单个预选）与 select multiple 标 multi；无可用题目时省略 questions", async () => {
+  it.skipIf(!hasHtmlForm)("OMP HTML 表单（需宿主表单解析模块）：单个 checkbox、单选 select 与文本题不标 multi；checkbox 组（含单个预选）与 select multiple 标 multi；无可用题目时省略 questions", async () => {
     const c = client(); c.emit("agent_start");
     c.emit("tool_call", {
       toolName: "ask",
