@@ -1,21 +1,43 @@
 /** 出站内容的公共清洗与匿名化：只产出白名单字段需要的有界文本。 */
 import { createHmac, randomBytes } from "node:crypto";
-import type { ChoiceField, FormField, FormSpan, HtmlForm } from "@oh-my-pi/pi-tui/html-form/parse";
 import type { AskOption, AskQuestion, InteractionDetail } from "./wire.ts";
 
-let htmlForm: {
+// 两代宿主表单解析器共同提供的字段；不依赖已迁移的宿主类型路径。
+type FormSpan = { text: string };
+type ChoiceField = { kind: "choice"; name: string; multi: boolean; options: { label: FormSpan[]; checked: boolean; disabled: boolean }[] };
+type FormField = ChoiceField | { kind: "text"; name: string };
+type HtmlForm = { fields: FormField[] };
+type HtmlFormReader = {
   parseHtmlForm: (html: string) => HtmlForm;
   spansText: (spans: readonly FormSpan[]) => string;
   fieldQuestions: (form: HtmlForm) => Map<FormField, string>;
   isArrayChoice: (field: ChoiceField) => boolean;
-} | undefined;
-try {
-  const [{ parseHtmlForm, spansText }, { fieldQuestions, isArrayChoice }] = await Promise.all([
-    import("@oh-my-pi/pi-tui/html-form/parse"),
-    import("@oh-my-pi/pi-tui/html-form/data"),
-  ]);
-  htmlForm = { parseHtmlForm, spansText, fieldQuestions, isArrayChoice };
-} catch { /* OMP < 18.18.3 或无 pi-tui 的纯回环环境：保留 questions[] 路径。 */ }
+};
+
+let htmlForm: HtmlFormReader | undefined;
+const legacyForm = "@oh-my-pi/pi-tui/html-form";
+// OMP 19 的加载器在执行 try/catch 前拒绝旧路径的字面量导入。
+// OMP 18 的编译版通过自身的虚拟模块提供旧解析器；源码安装则使用旧包路径。
+for (const load of [
+  () => Promise.all([
+    import("@oh-my-pi/pi-coding-agent/tools/html-form/parse"),
+    import("@oh-my-pi/pi-coding-agent/tools/html-form/data"),
+  ]),
+  () => Promise.all([
+    // @ts-expect-error OMP 18 编译版的内置虚拟模块。
+    import("omp-legacy-pi-bundled:@oh-my-pi/pi-tui/html-form/parse"),
+    // @ts-expect-error OMP 18 编译版的内置虚拟模块。
+    import("omp-legacy-pi-bundled:@oh-my-pi/pi-tui/html-form/data"),
+  ]),
+  () => Promise.all([import(`${legacyForm}/parse`), import(`${legacyForm}/data`)]),
+]) {
+  try {
+    const [{ parseHtmlForm, spansText }, { fieldQuestions, isArrayChoice }] = await load();
+    // OMP 18 与 19 的解析器均提供上面声明的公共字段。
+    htmlForm = { parseHtmlForm, spansText, fieldQuestions, isArrayChoice } as HtmlFormReader;
+    break;
+  } catch { /* 此宿主没有对应版本的解析器。 */ }
+}
 export const hasHtmlForm = htmlForm !== undefined;
 
 /** 进程内随机盐：同一进程的多个会话工厂共享，用于匿名关联会话与代理身份。 */

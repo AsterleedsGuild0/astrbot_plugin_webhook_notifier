@@ -219,7 +219,7 @@ v2.4.0 起本次运行用量另带估算费用与速度，默认发送、没有�
 - 费用只读 OMP 自己的估算值（`sessionManager.getUsageStatistics()` 的 `cost`／`subagentCost`，与 OMP 界面 `$… this turn` 同源，按模型目录价格计算），插件不维护价格表，也不读取 CPA 或 Keeper 的价格。主会话通知合计主会话与已关联子代理（task、eval `agent()`、workpool）的费用；关联不完整时整体不发，不发部分合计。目录没有定价的模型费用为 0，不发送。
 - 速度来自 OMP 在每条助手消息上记录的 `ttft`、`duration` 与输出 token：首字延迟取中位数，输出速度按首字之后的生成时间计算。首字延迟是客户端测得的时间，含到 CPA 等代理的连接开销；OpenAI Codex 传输优先走 WebSocket，回退 HTTP 前的握手超时也会计入。
 
-`ask` 待处理提醒兼容 OMP 18.18.3 之前的 `questions[]` 参数与 OMP ≥ 18.18.3 的 HTML 表单 `{ html }`（调用宿主 `@oh-my-pi/pi-tui/html-form/parse` 与 `html-form/data` 解析）：发送最多 4 道带名字段的题干、最多 8 个去重选项标签、唯一预选项的推荐标记，以及多选题的 `multi: true`（旧参数 `questions[].multi === true`，HTML 表单的 checkbox 组与 `<select multiple>` 且选项多于一个）；单选题省略 `multi`。表单说明段落、表格、图片、隐藏／未命名字段、默认值、占位文字、选项 `value`、自动 “Other” 与用户回答均不发送。启用带 `multi: true` 的新客户端前必须先升级 AstrBot 服务端。
+`ask` 待处理提醒兼容 OMP 18.18.3 之前的 `questions[]` 参数与 OMP ≥ 18.18.3 的 HTML 表单 `{ html }`（调用宿主对应版本的表单解析模块）：发送最多 4 道带名字段的题干、最多 8 个去重选项标签、唯一预选项的推荐标记，以及多选题的 `multi: true`（旧参数 `questions[].multi === true`，HTML 表单的 checkbox 组与 `<select multiple>` 且选项多于一个）；单选题省略 `multi`。表单说明段落、表格、图片、隐藏／未命名字段、默认值、占位文字、选项 `value`、自动 “Other” 与用户回答均不发送。启用带 `multi: true` 的新客户端前必须先升级 AstrBot 服务端。
 
 禁止出站或日志出现正文、完整路径、原始 ID、工具参数、计划、原始错误、凭据身份（邮箱、账号、组织、凭据行 ID）和原始对象。OMP Sender 只记录固定失败分类，不保留异常正文与 traceback。V1 继续接收，但标准化不再透出旧完整路径、raw 元数据或原始 ID；`error`／`aborted` 纠正，普通 `stop` 缺最终证据时为 `unknown`。
 
@@ -230,6 +230,8 @@ v2.4.0 起本次运行用量另带估算费用与速度，默认发送、没有�
 ```bash
 bun test integrations/omp integrations/opencode
 bun test --tsconfig-override tmp/omp-types/tsconfig.json integrations/omp  # 本地已提取 OMP >= 18.18.3 包时运行 HTML 表单测试
+# 指定隔离测试用的 OMP 二进制；Windows 上路径之间使用分号
+OMP_COMPAT_BINARIES="/path/to/omp-18.18.3:/path/to/omp-19.3.0" bun test integrations/omp/compat.test.ts
 ./tmp/omp-types/node_modules/.bin/tsc -p tmp/omp-types/tsconfig.json       # 本地类型检查（tmp/ 不入库）
 uv run pytest -q
 uv run ruff check .
