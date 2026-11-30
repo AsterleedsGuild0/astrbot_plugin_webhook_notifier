@@ -1,8 +1,13 @@
 # 更新日志
 
-## 未发布
+## v2.6.1 - 2026-11-30
 
 - 修复新版 OMP 无法加载客户端的问题；兼容新旧宿主的 HTML 问题卡解析，旧版 `questions[]` 通知保持不变。
+
+### 升级须知
+
+- OMP marketplace 用户先执行 `/marketplace update astrbot-webhook-notifier`，再执行 `/marketplace upgrade omp-webhook-notifier@astrbot-webhook-notifier`，并重启 OMP。Webhook URL 和 Token 无需修改。
+- 服务端协议、配置和 Endpoint 数据没有变化。已有 v2.6.0 服务端可继续使用；从 v2.5.2 或更早版本升级时，先升级服务端至 v2.6.0 或更高版本，再升级 OMP 客户端，以支持问题卡的 `multi` 字段。
 
 ## v2.6.0 - 2026-11-13
 
