@@ -352,6 +352,35 @@ async def test_refresh_expired_permission_before_sending(delivery, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_session_refresh_crossing_expiry_rechecks_permission(
+    delivery, monkeypatch, allowed
+):
+    clock = [0]
+    monkeypatch.setattr(
+        qq_delivery, "time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    delivery.ep.targets.pop()
+    original = delivery.bot.check_session
+
+    async def refresh():
+        await original()
+        if delivery.bot.paths == [USER + "/info"]:
+            clock[0] = 60
+            delivery.bot.responses[USER + "/info"] = {"allow_proactive_msg": allowed}
+
+    monkeypatch.setattr(delivery.bot, "check_session", refresh)
+    (result,) = await delivery.send(image=False)
+    assert delivery.bot.paths == [USER + "/info"] * 2 + (
+        [USER + "/messages"] if allowed else []
+    )
+    if allowed:
+        assert result["ok"] and not result.get("skipped")
+    else:
+        assert result["skipped"] and result["reason"] == "proactive_messages_disabled"
+
+
+@pytest.mark.asyncio
 async def test_bot_mismatch_replacement_and_cross_bot_material_isolation(delivery):
     d = delivery
     other = BotHTTP()

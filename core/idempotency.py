@@ -128,8 +128,8 @@ class IdempotencyStore:
     def size(self) -> int:
         return len(self._entries)
 
-    def claim(self, key: IdempotencyKey) -> ClaimResult:
-        """申请 owner、等待共享执行、回放已完成结果或返回容量不足。"""
+    def claim(self, key: IdempotencyKey, *, allow_create: bool = True) -> ClaimResult:
+        """队列满时可只查已有记录，拒绝新 owner 而不淘汰已完成项。"""
         if not key[3]:
             return ClaimResult(ClaimStatus.BYPASS)
 
@@ -143,7 +143,7 @@ class IdempotencyStore:
             self._entries.move_to_end(digest)
             return ClaimResult(ClaimStatus.REPLAY, digest, existing)
 
-        if not self._make_room_for_owner():
+        if not allow_create or not self._make_room_for_owner():
             return ClaimResult(ClaimStatus.CAPACITY, digest)
 
         future = self._new_future()

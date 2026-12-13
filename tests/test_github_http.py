@@ -25,7 +25,7 @@ from .test_command_security import (
     sent_credential,
 )
 from .test_github import payload_for
-from .test_github_qq import BotHTTP, USER, GROUP, DELETE, platform, png_bytes
+from .test_github_qq import BotHTTP, USER, GROUP, COMPLETE, DELETE, platform, png_bytes
 
 from astrbot_plugin_webhook_notifier.core import qq_delivery, server
 from astrbot_plugin_webhook_notifier.main import WebhookNotifierPlugin
@@ -43,8 +43,12 @@ def event(command, *, bot=BOT, user="person", group=False, role="admin"):
         raw_data={
             "group_openid": "group-id",
             "author": {"member_openid": user, "member_role": role},
-        },
+        }
+        if group
+        else {"author": {"user_openid": user}},
     )
+    raw_message = item.message_obj.raw_message
+    raw_message.author = SimpleNamespace(**raw_message.raw_data["author"])
     item.get_platform_id = lambda: bot
     item.unified_msg_origin = (
         f"{bot}:GroupMessage:group-id" if group else f"{bot}:FriendMessage:{user}"
@@ -147,6 +151,39 @@ async def whn(tmp_path, monkeypatch):
             yield app
         finally:
             await app.plugin.terminate()
+
+
+@pytest.mark.asyncio
+async def test_private_creation_distinguishes_c2c_from_guild_direct_message(whn):
+    command = "new private repo --provider github"
+    guild = event(command)
+    guild.message_obj.raw_message = SimpleNamespace(
+        author=SimpleNamespace(id="person", username="guild-user"),
+        direct_message=True,
+        guild_id="guild",
+        channel_id="channel",
+        raw_data={
+            "author": {"id": "person", "username": "guild-user"},
+            "direct_message": True,
+            "guild_id": "guild",
+            "channel_id": "channel",
+        },
+    )
+    registry = whn.path / "webhook_tokens.json"
+    before = registry.read_bytes() if registry.exists() else None
+    (result,) = await collect(whn.plugin, guild)
+    assert "频道私信" in result.text and not guild.sent_chains
+    assert whn.record() is None
+    assert (registry.read_bytes() if registry.exists() else None) == before
+    mismatched = event(command)
+    mismatched.message_obj.raw_message.author.user_openid = "someone-else"
+    await collect(whn.plugin, mismatched)
+    assert not mismatched.sent_chains and whn.record() is None
+
+    secret = await issue(whn.plugin, command)
+    assert (await whn.post(secret))[0] == 202
+    await whn.drain()
+    assert whn.http.paths == [USER + "/info", USER + "/messages"]
 
 
 @pytest.mark.asyncio
@@ -333,6 +370,39 @@ async def test_concurrent_replay_queue_full_and_release(whn, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_queue_rejection_does_not_evict_completed_delivery(whn, monkeypatch):
+    monkeypatch.setattr(server, "GITHUB_QUEUE_CAPACITY", 1)
+    secret = await whn.create()
+    whn.plugin._server._github_store = server.IdempotencyStore(capacity=3)
+
+    async def post(label):
+        payload = payload_for("issue_comment")
+        payload["comment"]["body"] = f"delivery-{label}"
+        status, _ = await whn.post(
+            secret, delivery=label, data=json.dumps(payload).encode()
+        )
+        return status
+
+    assert await post("A") == 202
+    await whn.drain()
+    whn.http.block = USER + "/messages"
+    assert await post("B") == 202
+    await asyncio.wait_for(whn.http.entered.wait(), 2)
+    assert await post("C") == 202
+    assert await post("D") == 503
+    assert await post("B") == 200
+    assert await post("C") == 200
+    whn.http.resume.set()
+    await whn.drain()
+    assert await post("A") == 200
+    assert await post("D") == 202
+    await whn.drain()
+    assert len(whn.http.messages) == 4
+    for label, message in zip("ABCD", whn.http.messages):
+        assert f"delivery-{label}" in message["content"]
+
+
+@pytest.mark.asyncio
 async def test_delivery_cache_expires_after_processing(whn, monkeypatch):
     secret = await whn.create()
     clock = [1]
@@ -375,11 +445,14 @@ async def test_revocation_during_render_drops_running_and_queued_work(whn, rebui
 
 
 @pytest.mark.asyncio
-async def test_shutdown_cancels_blocked_send_and_cleans_uploaded_card(
-    whn, monkeypatch, tmp_path
+@pytest.mark.parametrize("blocked", ["send", "complete", "complete_timeout"])
+async def test_shutdown_cancels_delivery_and_cleans_known_material(
+    whn, monkeypatch, tmp_path, blocked
 ):
     whn.config["render_mode"] = "html_image"
-    whn.http.block = USER + "/messages"
+    whn.http.block = USER + "/messages" if blocked == "send" else COMPLETE
+    if blocked == "complete_timeout":
+        monkeypatch.setattr(qq_delivery, "_TIMEOUT", aiohttp.ClientTimeout(total=0.25))
     png = png_bytes()
     path = tmp_path / "render.png"
     path.write_bytes(png)
@@ -405,13 +478,29 @@ async def test_shutdown_cancels_blocked_send_and_cleans_uploaded_card(
     assert (await whn.post(secret))[0] == 202
     await asyncio.wait_for(whn.http.entered.wait(), 3)
     assert (await whn.post(secret, delivery="queued"))[0] == 202
+    worker = whn.plugin._server._github_worker
+    if blocked == "complete":
+        # Site 停止后同一轮循环即取消 worker；下一轮才允许 complete 返回 ID。
+        site = whn.plugin._server._site
+        original_stop = site.stop
+
+        async def stop_and_release(self):
+            await original_stop()
+            asyncio.get_running_loop().call_soon(whn.http.resume.set)
+
+        monkeypatch.setattr(type(site), "stop", stop_and_release)
     await asyncio.wait_for(whn.plugin.terminate(), 3)
     await whn.drain()
-    assert not whn.plugin._server.running and whn.http.paths[-1] == DELETE
-    assert (
-        len(whn.http.messages) == len(seen) == 1
-        and whn.http.messages[0]["msg_type"] == 2
-    )
+    assert worker.cancelled() and not whn.plugin._server.running
+    assert len(seen) == 1 and whn.http.paths.count(COMPLETE) == 1
+    if blocked == "complete_timeout":
+        assert DELETE not in whn.http.paths
+    else:
+        assert whn.http.paths.count(DELETE) == 1 and whn.http.paths[-1] == DELETE
+    if blocked == "send":
+        assert len(whn.http.messages) == 1 and whn.http.messages[0]["msg_type"] == 2
+    else:
+        assert not whn.http.messages
     html, options = seen[0]
     assert "Writer" in html and "example/project · Issue #43" in html
     assert options["return_url"] is False and options["options"]["type"] == "png"

@@ -98,6 +98,16 @@ def _message(event: NormalizedEvent, *, text: bool, image: str | None) -> dict:
     }
 
 
+async def _finish_material(step: Awaitable[dict]) -> dict:
+    """仅保护有外部副作用的完成、删除步骤；停服时收尾后仍传播取消。"""
+    task = asyncio.create_task(asyncio.wait_for(step, timeout=_TIMEOUT.total))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
 class QQDelivery:
     """一次投递只绑定一个 Bot、一个已验证的目标集合和至多一张素材。"""
 
@@ -106,19 +116,15 @@ class QQDelivery:
         self._check = check
         self._image_id: str | None = None
 
-    async def _request(
-        self,
-        method: str,
-        path: str,
-        body: dict | None = None,
-        *,
-        before_send: Callable[[], None] | None = None,
+    async def _request(self, method: str, path: str, body: dict | None = None) -> dict:
+        await self._http.check_session()
+        return await self._request_ready(method, path, body)
+
+    async def _request_ready(
+        self, method: str, path: str, body: dict | None = None
     ) -> dict:
         # 与 AstrBot QQOfficialChunkedUploader 一样借用 botpy 已认证会话，保留业务错误码。
         # 不经 SDK 的请求重试或原始响应日志，避免重复发送及预签名 URL 泄漏。
-        await self._http.check_session()
-        if before_send:
-            before_send()
         async with self._http._session.request(
             method,
             _API + path,
@@ -137,11 +143,17 @@ class QQDelivery:
                 raise QQError()
             return data
 
-    async def _relationship(self, target: TargetAlias, resource: str) -> float:
+    async def _relationship(
+        self, target: TargetAlias, resource: str, expires: float | None = None
+    ) -> float:
         self._check(target)
         group = resource.startswith("/v2/groups/")
         try:
-            data = await self._request(
+            # 刷新鉴权本身可能跨过有效期。只在刷新后判断是否需要重新查询。
+            await self._http.check_session()
+            if expires is not None and time.monotonic() < expires:
+                return expires
+            data = await self._request_ready(
                 "GET", resource + ("/bot_state" if group else "/info")
             )
         except QQError as exc:
@@ -182,26 +194,30 @@ class QQDelivery:
         if not isinstance(upload_id, str) or not upload_id:
             raise QQError()
         await _put_png(prepared["presigned_url"], data, md5)
-        completed = await self._request(
-            "POST",
-            "/v2/media-images/complete",
-            {
-                "upload_id": upload_id,
-                "md5": md5,
-            },
-        )
-        image_id = completed["image_id"]
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", image_id):
-            raise QQError()
-        self._image_id = image_id
+        await self._http.check_session()
+        self._check(None)
+        completed = await _finish_material(self._complete(upload_id, md5))
         url = completed["url"]
         if not re.fullmatch(r"qqbot-media://image/v1/[^\s()]+", url):
             raise QQError()
         return f"![通知卡片 #{width}px #{height}px]({url})"
 
+    async def _complete(self, upload_id: str, md5: str) -> dict:
+        completed = await self._request_ready(
+            "POST", "/v2/media-images/complete", {"upload_id": upload_id, "md5": md5}
+        )
+        image_id = completed["image_id"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", image_id):
+            raise QQError()
+        # ID 必须在受保护的任务内接收，外层被取消时仍能在 finally 中删除。
+        self._image_id = image_id
+        return completed
+
     async def _delete(self) -> None:
         try:
-            await self._request("DELETE", f"/v2/media-images/{self._image_id}/delete")
+            await _finish_material(
+                self._request("DELETE", f"/v2/media-images/{self._image_id}/delete")
+            )
         except Exception:
             logger.warning(
                 "[WebhookNotifier] provider=github reason=material_cleanup_failed"
@@ -273,16 +289,10 @@ class QQDelivery:
             body = _message(event, text=render is None, image=image)
             for target, resource, expires in ready:
                 try:
-                    if time.monotonic() >= expires:
-                        expires = await self._relationship(target, resource)
-
-                    def check() -> None:
-                        self._check(target)
-                        if time.monotonic() >= expires:
-                            raise Skipped("target_check_expired")
-
-                    response = await self._request(
-                        "POST", resource + "/messages", body, before_send=check
+                    await self._relationship(target, resource, expires)
+                    self._check(target)
+                    response = await self._request_ready(
+                        "POST", resource + "/messages", body
                     )
                     if not isinstance(response.get("id"), str) or not response["id"]:
                         raise QQError()
@@ -297,9 +307,4 @@ class QQDelivery:
             return results
         finally:
             if self._image_id:
-                cleanup = asyncio.create_task(self._delete())
-                try:
-                    await asyncio.shield(cleanup)
-                except asyncio.CancelledError:
-                    await cleanup
-                    raise
+                await self._delete()

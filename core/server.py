@@ -495,15 +495,15 @@ class WebhookServer:
             return self._error_response(503, "shutting_down", "服务正在关闭", request_id, retryable=True)
 
         # 同一个事件循环中 claim 和 put_nowait 之间不让出控制权。重复请求不等待投递。
-        claim = self._github_store.claim(make_idempotency_key(
+        key = make_idempotency_key(
             endpoint_provider=endpoint.provider, endpoint_path=endpoint.path,
             event_name="delivery", event_id=event.id,
             session_scope=endpoint.github_instance, target_alias=None,
-        ))
+        )
+        claim = self._github_store.claim(key, allow_create=not self._github_queue.full())
         if claim.status in (ClaimStatus.WAITER, ClaimStatus.REPLAY):
             return self._build_idempotency_skip_response(request_id, event)
-        if claim.status == ClaimStatus.CAPACITY or self._github_queue.full():
-            self._github_store.release(claim)
+        if claim.status == ClaimStatus.CAPACITY:
             return self._error_response(503, "queue_full", "投递队列已满", request_id, retryable=True)
         self._github_queue.put_nowait((endpoint, event, claim))
         if self._github_worker is None or self._github_worker.done():
