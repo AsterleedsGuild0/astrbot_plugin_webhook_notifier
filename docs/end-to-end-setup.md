@@ -12,7 +12,9 @@
 
 **排障**：`401` 先检查 Secret 和代理是否改写正文；`413` 检查 256 KiB 默认上限；`415` 检查格式；`503` 待队列腾出空间后重投。`200 skipped` 表示过滤或重复；`202` 只表示入队，不代表 QQ 已收到。进程重启可能丢失待发消息和去重记录。发送前插件用当前 Bot 查询[私聊许可](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_info.get.html)或群内状态；无好友关系、未授权、超限、状态未知均跳过该目标，不试发、不自动重试。日志中 `bot_state_forbidden` 指群接口无权限，`proactive_messages_disabled` 指接收方关闭主动推送。
 
-**隐私与图片**：私仓的提交信息、标题和评论会发给目标会话，图片模式还会交给 T2I 服务。先确认群成员和服务可信，否则自建 T2I 或选 `text`（纯文本附链接）。AstrBot 4.29.3 按获准接收通知的会话选择 `t2i_endpoint`，未单独配置的会话可能使用公共服务。4.26.8 只能使用全局渲染服务，目标与全局地址不一致时不渲染。
+**隐私与图片**：私仓的提交信息、标题和评论会发给目标会话，图片模式还会交给 T2I 服务。先确认群成员和服务可信，否则自建 T2I 或选 `text`（纯文本附链接）。AstrBot 4.29.3 按获准接收通知的会话选择 `t2i_endpoint`，未单独配置的会话可能使用公共服务。
+
+AstrBot 4.26.8 只使用启动时的全局 T2I 服务。在 Dashboard 更换默认地址后须重启 AstrBot，仅保存配置或重载插件不会切换渲染服务。只有启动地址、当前默认地址和所有获准目标的地址一致时才渲染；不一致或无法确认启动地址时，按下方规则降级或不发送。
 
 同一 Bot 的获准目标仅在 T2I 地址一致时共用一张卡片。`html_image` 上传到 [QQ 素材库](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/material-management.html)，用 [Markdown](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html) 嵌图和按钮，投递结束后删除。清理失败不重发。目标渲染地址不一致、渲染失败或上传失败时，默认保留 Markdown 正文与按钮，`fallback_to_text=false` 则不发；不会改投默认渲染服务。
 

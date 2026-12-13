@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
+from astrbot import core as astrbot_core
 from astrbot.api.star import Context
 
 from core import qq_delivery
@@ -375,14 +376,29 @@ async def test_uses_permitted_session_renderer_not_public_default(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fallback", [True, False])
-@pytest.mark.parametrize("mode", ["mixed", "legacy_mismatch", "internal_error"])
-async def test_no_default_retry_or_arbitrary_renderer(delivery, fallback, mode):
+@pytest.mark.parametrize(
+    "mode",
+    ["mixed", "legacy_mismatch", "legacy_hot_save", "legacy_unknown", "internal_error"],
+)
+async def test_no_default_retry_or_arbitrary_renderer(
+    delivery, fallback, mode, monkeypatch
+):
     user, group = (target.umo for target in delivery.ep.targets)
+    private = "https://render.example.invalid"
     delivery.ctx._configs = {
-        None: {"t2i_endpoint": ""},
-        user: {"t2i_endpoint": "self-hosted"},
-        group: {"t2i_endpoint": "different" if mode == "mixed" else "self-hosted"},
+        None: {
+            "t2i_endpoint": private
+            if mode in ("legacy_hot_save", "legacy_unknown")
+            else ""
+        },
+        user: {"t2i_endpoint": private},
+        group: {"t2i_endpoint": "different" if mode == "mixed" else private},
     }
+    if mode == "legacy_unknown":
+        monkeypatch.delattr(astrbot_core, "t2i_base_url", raising=False)
+    else:
+        # 4.26.8 启动时空地址使用公共池；Dashboard 热保存后此值不变。
+        monkeypatch.setattr(astrbot_core, "t2i_base_url", "", raising=False)
     calls = []
 
     async def modern(tmpl, data, return_url=True, options=None, umo=None):
@@ -394,7 +410,7 @@ async def test_no_default_retry_or_arbitrary_renderer(delivery, fallback, mode):
         return png_bytes()
 
     results = await delivery.send(
-        html_render=legacy if mode == "legacy_mismatch" else modern, fallback=fallback
+        html_render=legacy if mode.startswith("legacy_") else modern, fallback=fallback
     )
     assert calls == ([user] if mode == "internal_error" else [])
     assert PREPARE not in delivery.bot.paths and not delivery.cos.calls
@@ -408,7 +424,16 @@ async def test_no_default_retry_or_arbitrary_renderer(delivery, fallback, mode):
 
 
 @pytest.mark.asyncio
-async def test_legacy_renderer_can_use_matching_global_service(delivery, tmp_path):
+@pytest.mark.parametrize("service", ["", "https://render.example.invalid"])
+async def test_legacy_renderer_can_use_matching_global_service(
+    delivery, tmp_path, monkeypatch, service
+):
+    # 未修改的公共默认配置，或修改为自建服务后已重启 AstrBot。
+    monkeypatch.setattr(astrbot_core, "t2i_base_url", service, raising=False)
+    delivery.ctx._configs = {
+        umo: {"t2i_endpoint": service}
+        for umo in [None, *(t.umo for t in delivery.ep.targets)]
+    }
     calls = []
     image = tmp_path / "legacy.png"
     image.write_bytes(png_bytes())

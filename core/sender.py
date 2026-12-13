@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Callable, cast
 
+from astrbot import core as astrbot_core
 from astrbot.api import logger
 from astrbot.api.event import MessageChain
 from astrbot.api.message_components import Image, Plain
@@ -140,6 +141,11 @@ class Sender:
         service = endpoint(selected)
         if any(endpoint(umo) != service for umo in umos if umo != selected):
             raise ValueError("无法为目标选择同一 T2I 服务")
+        if not supports_umo:
+            # 4.26.8 热保存会更新 get_config，但不会重建启动时的全局渲染器。
+            startup = getattr(astrbot_core, "t2i_base_url", None)
+            if not isinstance(startup, str) or (startup or None) != service:
+                raise ValueError("无法确认旧版 T2I 启动地址与目标一致")
         return selected
 
     async def send_github(

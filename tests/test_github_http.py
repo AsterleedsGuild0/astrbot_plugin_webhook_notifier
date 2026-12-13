@@ -425,7 +425,8 @@ async def test_revocation_during_render_drops_running_and_queued_work(whn, rebui
     whn.config["render_mode"] = "html_image"
     started, resume = asyncio.Event(), asyncio.Event()
 
-    async def render(template, data, **kwargs):
+    async def render(template, data, *, umo=None, **kwargs):
+        assert umo == f"{BOT}:FriendMessage:person"
         assert "example/project · Issue #43" in data["rendered_html"]
         started.set()
         await resume.wait()
@@ -459,7 +460,8 @@ async def test_shutdown_cancels_delivery_and_cleans_known_material(
     path.write_bytes(png)
     seen = []
 
-    async def render(template, data, **kwargs):
+    async def render(template, data, *, umo=None, **kwargs):
+        assert umo == f"{BOT}:FriendMessage:person"
         seen.append((data["rendered_html"], kwargs))
         return str(path)
 
