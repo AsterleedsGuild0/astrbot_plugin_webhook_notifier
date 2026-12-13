@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import ssl
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,9 +13,10 @@ from PIL import Image
 from astrbot.api.star import Context
 
 from core import qq_delivery
-from core.models import TargetAlias
+from core.models import ServerConfig, TargetAlias
 from core.registry import EndpointRegistry
 from core.sender import Sender
+from core.server import WebhookServer
 from .test_github import ISSUE, parse, payload_for
 
 USER = "/v2/users/person"
@@ -117,17 +119,23 @@ def delivery(tmp_path, monkeypatch):
     render = AsyncMock(return_value=png_bytes())
     event = parse("issue_comment", payload_for("issue_comment"))
 
-    async def send(*, image=True, fallback=True):
+    async def send(*, image=True, fallback=True, html_render=None):
+        card = render if image else None
+        if html_render is not None:
+            card = WebhookServer(
+                ServerConfig(), registry, sender, html_render=html_render
+            )._github_image
         return await sender.send_github(
             ep,
             event,
-            render=render if image else None,
+            render=card,
             fallback_to_text=fallback,
             is_current=lambda: True,
         )
 
     return SimpleNamespace(
         send=send,
+        ctx=ctx,
         bot=http,
         cos=cos,
         render=render,
@@ -170,6 +178,10 @@ async def test_one_material_until_last_target_and_real_keyboard(delivery, caplog
         opt["headers"] == d.bot._headers and opt["allow_redirects"] is False
         for _, _, opt in d.bot.calls
     )
+    tls = d.bot.calls[0][2]["ssl"]
+    assert isinstance(tls, ssl.SSLContext)
+    assert tls.check_hostname and tls.verify_mode == ssl.CERT_REQUIRED
+    assert all(opts["ssl"] is tls for _, _, opts in d.bot.calls)
     assert len(d.cos.calls) == d.render.await_count == 1
     url, opts = d.cos.calls[0]
     png = opts["data"]
@@ -330,13 +342,95 @@ async def test_text_and_mixed_policy_use_no_material_or_scene(delivery):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first_denied", [False, True])
+async def test_uses_permitted_session_renderer_not_public_default(
+    delivery, tmp_path, first_denied
+):
+    user, group = (target.umo for target in delivery.ep.targets)
+    private = "https://render.example.invalid"
+    public = "https://public.example.invalid"
+    delivery.ctx._configs = {
+        None: {"t2i_endpoint": public},
+        user: {"t2i_endpoint": public if first_denied else private},
+        group: {"t2i_endpoint": private},
+    }
+    if first_denied:
+        delivery.bot.responses[USER + "/info"] = {"allow_proactive_msg": False}
+    rendered = []
+    image = tmp_path / "card.png"
+    image.write_bytes(png_bytes())
+
+    async def render(tmpl, data, return_url=True, options=None, umo=None):
+        rendered.append((umo, delivery.ctx.get_config(umo)["t2i_endpoint"]))
+        return str(image)
+
+    await delivery.send(html_render=render)
+    assert rendered == [(group if first_denied else user, private)]
+    if first_denied:
+        assert user not in delivery.ctx.get_config_calls
+    assert len(delivery.bot.messages) == (1 if first_denied else 2)
+    assert len(delivery.cos.calls) == delivery.bot.paths.count(DELETE) == 1
+    assert all(MEDIA in msg["markdown"]["content"] for msg in delivery.bot.messages)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [True, False])
+@pytest.mark.parametrize("mode", ["mixed", "legacy_mismatch", "internal_error"])
+async def test_no_default_retry_or_arbitrary_renderer(delivery, fallback, mode):
+    user, group = (target.umo for target in delivery.ep.targets)
+    delivery.ctx._configs = {
+        None: {"t2i_endpoint": ""},
+        user: {"t2i_endpoint": "self-hosted"},
+        group: {"t2i_endpoint": "different" if mode == "mixed" else "self-hosted"},
+    }
+    calls = []
+
+    async def modern(tmpl, data, return_url=True, options=None, umo=None):
+        calls.append(umo)
+        raise TypeError("renderer internal error")
+
+    async def legacy(tmpl, data, return_url=True, options=None):
+        calls.append(None)
+        return png_bytes()
+
+    results = await delivery.send(
+        html_render=legacy if mode == "legacy_mismatch" else modern, fallback=fallback
+    )
+    assert calls == ([user] if mode == "internal_error" else [])
+    assert PREPARE not in delivery.bot.paths and not delivery.cos.calls
+    if fallback:
+        assert len(delivery.bot.messages) == 2
+        for msg in delivery.bot.messages:
+            assert "Writer" in msg["markdown"]["content"] and msg["keyboard"]
+    else:
+        assert not delivery.bot.messages
+        assert [result["error"] for result in results] == ["card_failed"] * 2
+
+
+@pytest.mark.asyncio
+async def test_legacy_renderer_can_use_matching_global_service(delivery, tmp_path):
+    calls = []
+    image = tmp_path / "legacy.png"
+    image.write_bytes(png_bytes())
+
+    async def legacy(tmpl, data, return_url=True, options=None):
+        calls.append(return_url)
+        return str(image)
+
+    await delivery.send(html_render=legacy)
+    assert calls == [False] and len(delivery.cos.calls) == 1
+    assert len(delivery.bot.messages) == 2
+    assert all(MEDIA in msg["markdown"]["content"] for msg in delivery.bot.messages)
+
+
+@pytest.mark.asyncio
 async def test_refresh_expired_permission_before_sending(delivery, monkeypatch):
     clock = [0]
     monkeypatch.setattr(
         qq_delivery, "time", SimpleNamespace(monotonic=lambda: clock[0])
     )
 
-    async def changed(_):
+    async def changed(_, umos):
         clock[0] = 60
         delivery.bot.responses[GROUP + "/bot_state"] = {"err_code": 11253}
         return png_bytes()

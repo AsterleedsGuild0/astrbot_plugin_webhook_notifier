@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import io
 import re
+import ssl
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -18,10 +19,12 @@ from yarl import URL
 from .models import NormalizedEvent, TargetAlias
 
 _API = "https://api.bot.qq.com"
+# botpy 1.2.1 的 connector 默认上下文不校验证书，ssl=True 仍会沿用它。
+_QQ_TLS = ssl.create_default_context()
 _TIMEOUT = aiohttp.ClientTimeout(total=10)
 _MAX_IMAGE = 10 * 1024 * 1024
 _RELATION_TTL = 10.0
-RenderCard = Callable[[NormalizedEvent], Awaitable[str | bytes]]
+RenderCard = Callable[[NormalizedEvent, tuple[str, ...]], Awaitable[str | bytes]]
 
 
 class QQError(Exception):
@@ -129,6 +132,7 @@ class QQDelivery:
             method,
             _API + path,
             headers=self._http._headers,
+            ssl=_QQ_TLS,
             json=body,
             allow_redirects=False,
             timeout=_TIMEOUT,
@@ -269,7 +273,9 @@ class QQDelivery:
             if render is not None:
                 try:
                     self._check(None)
-                    png = await render(event)
+                    png = await render(
+                        event, tuple(target.umo for target, _, _ in ready)
+                    )
                     self._check(None)
                     image = await self._upload(png)
                 except Skipped as exc:

@@ -1309,7 +1309,7 @@ DEFAULT_HTML_TEMPLATE = """\
 
       <div class="meta">
         {% if event.provider != 'omp' %}<div class="meta-item"><span class="meta-label">生成时间：</span>{{ generated_time|default('未提供', true)|e }}</div>{% endif %}
-        <div class="meta-item"><span class="meta-label">事件时间：</span>{{ event_time|default('未提供', true)|e }}</div>
+        <div class="meta-item"><span class="meta-label">{{ '接收时间' if event.received_at is defined else '事件时间' }}：</span>{{ event.received_at|default(event_time)|default('未提供', true)|e }}</div>
       </div>
     </div>
   </main>
@@ -4760,6 +4760,8 @@ def render_html_data(
         datetime.now(timezone.utc).isoformat(), display_context
     )
     data["event_time"] = format_timestamp(data.get("emitted_at", ""), display_context)
+    if event.provider == "github" and not event.emitted_at:
+        data["received_at"] = format_timestamp(event.received_at, display_context)
     data["theme"] = theme
     timeline_view = (
         prepared_timeline.view

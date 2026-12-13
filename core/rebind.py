@@ -11,7 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from .models import EndpointRecord, EndpointStatus, TargetAlias
-from .registry import EndpointRegistry, REGISTRY_VERSION, _record_key
+from .registry import EndpointRegistry, _record_key
 
 
 class RebindError(RuntimeError):
@@ -67,17 +67,17 @@ def _load_canonical(
         raw = json.loads(original.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RebindError("Registry JSON 非法") from exc
-    if not isinstance(raw, dict) or raw.get("version") != REGISTRY_VERSION:
-        raise RebindError("仅支持 canonical Registry v2")
+    if not isinstance(raw, dict):
+        raise RebindError("Registry 顶层必须是 JSON object")
     registry = EndpointRegistry.__new__(EndpointRegistry)
     try:
-        records, quarantine, pending = registry._parse_v2(raw)
+        records, quarantine, pending = registry._parse_snapshot(raw)
         registry._validate_snapshot(records, quarantine, pending)
         canonical = registry._serialize(records, quarantine, pending)
     except Exception as exc:
         raise RebindError("Registry canonical 校验失败") from exc
     if original != canonical:
-        raise RebindError("Registry 不是 canonical v2 序列化格式")
+        raise RebindError("Registry 不是 canonical 序列化格式")
     return original, registry, records, quarantine, pending
 
 

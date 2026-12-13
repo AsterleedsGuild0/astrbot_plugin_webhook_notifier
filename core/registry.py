@@ -40,6 +40,7 @@ from .security import (
 
 REGISTRY_FILENAME = "webhook_tokens.json"
 REGISTRY_VERSION = 2
+GITHUB_REGISTRY_VERSION = 3
 PENDING_EXPIRY_SECONDS = 600
 MANAGED = "managed"
 QUARANTINED_LEGACY = "quarantined_legacy"
@@ -151,8 +152,15 @@ def _platform_from_targets(targets: list[TargetAlias]) -> str | None:
 T = TypeVar("T")
 
 
+def _snapshot_version(records: dict[str, EndpointRecord]) -> int:
+    # 旧版初始化时即会重写快照、丢弃不认识的字段。待验证和终态记录也须保护。
+    if any(record.provider == "github" for record in records.values()):
+        return GITHUB_REGISTRY_VERSION
+    return REGISTRY_VERSION
+
+
 class EndpointRegistry:
-    """带 durable transaction、v1 安全迁移和 quarantine 的 Registry v2。"""
+    """带 durable transaction、v1 安全迁移和 quarantine 的 Registry。"""
 
     def __init__(self, data_dir: str | Path) -> None:
         self._data_dir = Path(data_dir)
@@ -184,13 +192,9 @@ class EndpointRegistry:
                     payload = self._serialize(records, quarantine, pending)
                     self._write_backup(original)
                     self._atomic_write_bytes(payload, rollback_bytes=original)
-                elif raw.get("version") == REGISTRY_VERSION:
-                    records, quarantine, pending = self._parse_v2(raw)
-                    self._validate_snapshot(records, quarantine, pending)
                 else:
-                    raise RegistryLoadError(
-                        f"不支持的 Registry version: {raw.get('version')!r}"
-                    )
+                    records, quarantine, pending = self._parse_snapshot(raw)
+                    self._validate_snapshot(records, quarantine, pending)
             except RegistryLoadError:
                 raise
             except RegistryPersistenceError as exc:
@@ -240,11 +244,13 @@ class EndpointRegistry:
                 quarantine[legacy_key] = record
         return records, quarantine, {}
 
-    def _parse_v2(
+    def _parse_snapshot(
         self, raw: dict[str, Any]
     ) -> tuple[dict[str, EndpointRecord], dict[str, EndpointRecord], dict[str, Any]]:
+        if raw.get("version") not in (REGISTRY_VERSION, GITHUB_REGISTRY_VERSION):
+            raise RegistryLoadError(f"不支持的 Registry version: {raw.get('version')!r}")
         if set(raw) != {"version", "records", "quarantine", "pending"}:
-            raise RegistryLoadError("v2 顶层字段非法")
+            raise RegistryLoadError("Registry 顶层字段非法")
         records_raw = raw.get("records")
         quarantine_raw = raw.get("quarantine")
         pending_raw = raw.get("pending")
@@ -252,7 +258,7 @@ class EndpointRegistry:
             isinstance(value, dict)
             for value in (records_raw, quarantine_raw, pending_raw)
         ):
-            raise RegistryLoadError("v2 records/quarantine/pending 必须是 object")
+            raise RegistryLoadError("Registry records/quarantine/pending 必须是 object")
         records: dict[str, EndpointRecord] = {}
         quarantine: dict[str, EndpointRecord] = {}
         for key, data in records_raw.items():
@@ -266,6 +272,8 @@ class EndpointRegistry:
             ):
                 raise RegistryLoadError("managed key 与 record 字段不一致")
             records[key] = record
+        if raw["version"] != _snapshot_version(records):
+            raise RegistryLoadError("Registry version 与 GitHub 记录不匹配")
         for key, data in quarantine_raw.items():
             if not isinstance(key, str) or not key:
                 raise RegistryLoadError("非法 quarantine key")
@@ -297,6 +305,8 @@ class EndpointRegistry:
             if not isinstance(target, dict):
                 raise RegistryLoadError("target 格式非法")
             targets.append(TargetAlias(name=target["name"], umo=target["umo"]))
+        if data.get("provider") == "github" and "ignore_senders" not in data:
+            raise RegistryLoadError("GitHub endpoint 缺少过滤名单")
         if "provider" not in data:
             logger.warning(
                 f"[WebhookNotifier] 旧 Endpoint 记录缺少 provider，按默认 {DEFAULT_PROVIDER} 读取；"
@@ -529,7 +539,7 @@ class EndpointRegistry:
             return data
 
         raw = {
-            "version": REGISTRY_VERSION,
+            "version": _snapshot_version(records),
             "records": {key: record_dict(value) for key, value in records.items()},
             "quarantine": {
                 key: record_dict(value) for key, value in quarantine.items()

@@ -1110,6 +1110,16 @@ class WebhookNotifierPlugin(Star):
         if provider == "github":
             if self._get_adapter_kind(event) != "qq_official":
                 return "❌ GitHub 通知仅支持 QQ 官方 Bot（WebSocket）。"
+            # 频道私信同为 FriendMessage，但 author.id 不是可绑定或发起群验证的 C2C 身份。
+            raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
+            openid = getattr(getattr(raw, "author", None), "user_openid", None)
+            if (
+                not isinstance(openid, str)
+                or not openid.strip()
+                or openid != event.get_sender_id()
+                or event.unified_msg_origin != f"{event.get_platform_id()}:FriendMessage:{openid}"
+            ):
+                return "❌ 请在 QQ 官方 Bot 单聊（C2C）中创建 GitHub 通知，不支持频道私信。"
             if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*(?:\[bot\])?", login)
                    for login in ignore_senders):
                 return "❌ --ignore-sender 请填写 GitHub 登录名，不含 @。"
@@ -1248,17 +1258,6 @@ class WebhookNotifierPlugin(Star):
         owner_id = event.get_sender_id()
         platform_id = event.get_platform_id()
         target_umo = event.unified_msg_origin
-        if provider == "github":
-            # QQ 官方频道私信同为 FriendMessage，但 author.id 不是 C2C user_openid。
-            raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
-            openid = getattr(getattr(raw, "author", None), "user_openid", None)
-            if (
-                not isinstance(openid, str)
-                or not openid.strip()
-                or openid != owner_id
-                or target_umo != f"{platform_id}:FriendMessage:{openid}"
-            ):
-                return "❌ GitHub 私聊通知请在 QQ 官方 Bot 单聊（C2C）中创建，不支持频道私信。"
 
         endpoint_name = normalize_endpoint_name(name_param or "private")
 

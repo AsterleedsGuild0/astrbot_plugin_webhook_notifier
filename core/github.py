@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import Any
 from urllib.parse import parse_qs
 
+from .display import parse_aware_timestamp
 from .models import NormalizedEvent
 from .providers import ProviderAdapter, ProviderError
 
@@ -63,6 +64,11 @@ def _link(label: str, url: str) -> dict[str, str]:
     ):
         raise ProviderError("invalid_payload", "GitHub 链接无效")
     return {"label": label, "url": url}
+
+
+def _event_time(item: dict, key: str) -> str:
+    value = item.get(key)
+    return value if parse_aware_timestamp(value) is not None else ""
 
 
 def _field(label: str, value: str) -> dict[str, str]:
@@ -132,7 +138,7 @@ class GitHubProviderAdapter(ProviderAdapter):
             provider=self.provider,
             event=kind,
             id=delivery,
-            emitted_at=received_at,
+            received_at=received_at,
             title=name,
             status="info",
             source={"name": "GitHub"},
@@ -166,11 +172,21 @@ class GitHubProviderAdapter(ProviderAdapter):
             verb = {"opened": "新建", "closed": "已关闭", "reopened": "重新打开"}[
                 action
             ]
-            if is_pr and action == "closed":
-                verb = "已合并" if item.get("merged") is True else "已关闭（未合并）"
+            if action == "opened":
+                event.emitted_at = _event_time(item, "created_at")
+            elif action == "closed":
+                event.emitted_at = _event_time(item, "closed_at")
+                if is_pr:
+                    merged = item.get("merged") is True
+                    verb = "已合并" if merged else "已关闭（未合并）"
+                    if merged:
+                        event.emitted_at = (
+                            _event_time(item, "merged_at") or event.emitted_at
+                        )
             event.fields = [_field("动作", verb), _field("操作者", sender)]
         elif kind == "pull_request_review":
             review = _object(payload, "review")
+            event.emitted_at = _event_time(review, "submitted_at")
             state = _text(review, "state").lower()
             verdict = {
                 "approved": "通过",
@@ -184,6 +200,7 @@ class GitHubProviderAdapter(ProviderAdapter):
             event.links.insert(0, _link("查看审查", _text(review, "html_url")))
         else:
             comment = _object(payload, "comment")
+            event.emitted_at = _event_time(comment, "created_at")
             event.fields = [_field("评论人", _text(_object(comment, "user"), "login"))]
             if kind == "pull_request_review_comment":
                 event.fields.append(_field("文件", _text(comment, "path")))

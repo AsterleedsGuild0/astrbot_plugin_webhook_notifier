@@ -19,7 +19,7 @@ from core.rebind import (  # noqa: E402
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="离线重绑定 Registry v2 managed records 的 platform_id"
+        description="离线重绑定 Registry v2/v3 managed records 的 platform_id"
     )
     parser.add_argument("--registry", required=True, help="webhook_tokens.json 路径")
     parser.add_argument("--source-platform-id")

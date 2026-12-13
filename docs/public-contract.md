@@ -26,7 +26,9 @@
 - 每个 Endpoint 独立保存可重复的 `--ignore-sender` 名单（默认空），按 `sender.login` 不区分大小写匹配。忽略账号、未订阅的动作或事件、非默认分支、仅私聊且开关关闭均返回 `200 skipped`。Secret 仅通过创建者私聊交付，不单独保存明文；`rotate` 立即作废旧 Secret，同路径重建也不复用。
 - `202 accepted` 仅表示进入进程内队列（最多等待 64 条），不等待渲染、关系查询和 QQ 投递。满队列 `503`，不占用本次去重记录，可手工重投。按 Endpoint 实例和 `X-GitHub-Delivery` 去重；并发重复与缓存命中返回 `200 skipped`，不等待首条。完成后缓存 10 分钟，最多 2048 项，满时淘汰最久未使用的已完成项。轮换不改变实例。撤销或同名重建后不再向 QQ 提交旧任务。
 - 进程重启会丢失队列和去重记录；不持久化、不自动补发。[GitHub 不自动重投失败请求](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)。投递失败或策略跳过不改变已返回的 `202`。
-- `html_image` 使用内置卡片，只嵌入插件生成的 PNG，不加载评论图片。同一 Bot 的同次多目标通知共用一份 QQ 素材，最后一个目标处理完再删除，部分失败也会清理。清理失败不重发；渲染或上传失败时 `fallback_to_text=true` 降级为带按钮的 QQ Markdown，关闭则不发送。QQ 发送失败不重试。`text` 是带链接的纯文本，不渲染、不上传。私仓隐私、群接口白名单与操作步骤见[配置教程](end-to-end-setup.md#github-仓库通知)。
+- 卡片的「事件时间」取自评论创建时间、审查提交时间，或 Issue/PR 的创建、关闭、合并时间。重投历史评论仍显示原评论时间。`ping`、`push`、重开及缺少可靠时间的载荷标注「接收时间」，不用提交时间或最后更新时间推断。
+- `html_image` 使用内置卡片，只嵌入插件生成的 PNG，不加载评论图片。按获准会话的 T2I 配置渲染，同一 Bot 同次投递共用一份 QQ 素材，最后一个目标处理完再删除，部分失败也会清理。清理失败不重发；渲染地址不一致、旧版无法使用目标地址、渲染或上传失败时 `fallback_to_text=true` 降级为带按钮的 QQ Markdown，关闭则不发送。QQ 发送失败不重试。`text` 是带链接的纯文本，不渲染、不上传。私仓隐私、群接口白名单与操作步骤见[配置教程](end-to-end-setup.md#github-仓库通知)。
+- 含 GitHub 记录的 Registry 使用 v3，旧版拒绝整库加载。首次申请（包括群验证）前请阅读[备份与回装限制](security-and-operations.md#github-secret-与备份)。
 
 ## v2.6.0：默认渲染模式改为 `html_image`
 
@@ -46,7 +48,7 @@
 
 ## v2.3.0：OMP Endpoint 卡片主题
 
-- Registry 记录新增可选字段 `theme`，取值只有 `light`、`dark`。缺少该字段的旧记录按 `light` 读取，无需迁移；Registry 格式版本仍为 2。新服务端写回时为每条记录保存 `theme`；回退到旧服务端时旧版本忽略该字段，深色设置随下一次写回丢失，卡片恢复浅色。
+- Registry 记录新增可选字段 `theme`，取值只有 `light`、`dark`。缺少该字段的旧记录按 `light` 读取，无需迁移；主题设置本身不改变格式版本。新服务端写回时为每条记录保存 `theme`；仅在 v2 快照回退到不支持主题的旧服务端时，旧版本忽略该字段，深色设置随下一次写回丢失，卡片恢复浅色。
 - 只有 `provider=omp` 的记录可以是 `dark`。其他 Provider 的记录若出现非 `light` 主题，或任何记录出现其他取值，Registry 加载按损坏处理（fail-closed），不静默改写。
 - 主题只能通过 `token new … --provider omp --theme <light|dark>` 创建时指定，或由 owner 用 `token theme <名称> <light|dark>` 切换；非 OMP、非 owner、非法取值、终态记录一律拒绝且不写 Registry。没有全局主题配置项，不复用已移除的 `render_mode`／`template` Endpoint 字段名，不提供 `auto`。
 - 内置主卡与时间线附图按 Endpoint 主题渲染同一套颜色变量；页面外层背景随主题取色，截图裁切只去掉多余背景，深色卡片外不留浅色边。`light` 与此前版本逐像素一致。纯文本模式与文本降级不受主题影响。

@@ -129,6 +129,19 @@ class Sender:
         ]
         return skipped if len(skipped) == len(targets) else None
 
+    def github_render_umo(
+        self, umos: tuple[str, ...], *, supports_umo: bool
+    ) -> str | None:
+        """只在获准目标共用同一 T2I 服务时共享卡片。旧版只能用全局服务。"""
+        def endpoint(umo: str | None) -> str | None:
+            return self._context.get_config(umo).get("t2i_endpoint") or None
+
+        selected = umos[0] if supports_umo else None
+        service = endpoint(selected)
+        if any(endpoint(umo) != service for umo in umos if umo != selected):
+            raise ValueError("无法为目标选择同一 T2I 服务")
+        return selected
+
     async def send_github(
         self, endpoint: EndpointRecord, event: NormalizedEvent, *,
         render: RenderCard | None, fallback_to_text: bool, is_current: Callable[[], bool],

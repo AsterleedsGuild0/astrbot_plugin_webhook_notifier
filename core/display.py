@@ -319,7 +319,7 @@ def _utc_offset_label(dt: datetime) -> str:
     return f"UTC{sign}{hours:02d}:{minutes:02d}"
 
 
-def _parse_aware_timestamp(value: Any) -> datetime | None:
+def parse_aware_timestamp(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip()
@@ -337,7 +337,7 @@ def _parse_aware_timestamp(value: Any) -> datetime | None:
 def format_timestamp(value: Any, display_context: DisplayContext | None = None) -> Any:
     """把带时区 ISO 时间转换到统一展示时区；naive/非法值安全保留。"""
 
-    dt = _parse_aware_timestamp(value)
+    dt = parse_aware_timestamp(value)
     if dt is None:
         return value
     context = display_context or default_display_context()
@@ -574,7 +574,7 @@ def _derive_session_elapsed(data: dict[str, Any]) -> str | None:
 
     if data.get("provider") not in {"opencode", "omp"}:
         return None
-    emitted_at = _parse_aware_timestamp(data.get("emitted_at"))
+    emitted_at = parse_aware_timestamp(data.get("emitted_at"))
     if emitted_at is None:
         return None
 
@@ -588,7 +588,7 @@ def _derive_session_elapsed(data: dict[str, Any]) -> str | None:
         raw_label = str(field.get("label", field.get("name", field.get("key", ""))))
         if raw_label != "startedAt":
             continue
-        started_at = _parse_aware_timestamp(field.get("value"))
+        started_at = parse_aware_timestamp(field.get("value"))
         if started_at is not None:
             break
     if started_at is None:

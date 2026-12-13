@@ -64,6 +64,12 @@ AstrBot >= 4.29.2 提供 `trace_enable`（默认 `false`）。开启后，`event
 
 GitHub 对原始请求体签名，不能拿 Bearer 摘要代替签名密钥。插件用 `server_secret`、Endpoint 实例标识与每次轮换生成的随机摘要派生独立 Secret，不单独存储其明文。**同时持有 Registry 和 `server_secret` 就能重建 Secret**，请限制两者及备份的访问权限。丢失 `server_secret` 后需轮换并同步更新各仓库 Webhook。不要记录签名头、原始载荷或 QQ 素材 URL。
 
+**首次申请前备份**：停服后成对备份 `webhook_tokens.json` 和 `server_secret`。只有旧 Provider 时仍写 Registry v2。只要含 GitHub 记录（包括待验证、已过期和已撤销），整份快照就写 v3，保护实例标识和忽略名单。只支持 v2 的旧插件会拒绝整库加载，其他 Provider 也无法用这份快照启动。请勿手改版本、删字段或让不同版本同时写入。
+
+**回装与恢复**：误装旧版后，先停服，装回支持 v3 的插件，保留完好的 v3 快照与配套密钥。若必须运行旧版，需恢复申请 GitHub 前的 v2 成套备份；这会丢失备份之后所有 Provider 的变更，可能使早已轮换或撤销的凭据重新生效。恢复前先隔离入口，核对并轮换凭据后再开放。快照缺少 GitHub 实例或过滤名单时不会自动补齐，须从完整备份恢复。
+
+插件直连 QQ API 时校验证书链与主机名。遇到证书错误请检查系统信任库与网络环境，不要关闭证书验证。
+
 ## Bearer 鉴权与 Token 持久化
 
 Token 由插件使用安全随机数生成。Registry 持久化只保存基于本地 `server_secret` 的 HMAC-SHA256 hash 与算法标识，不保存 Token 明文；鉴权时重新计算 hash，并使用恒定时间比较。
@@ -194,9 +200,9 @@ Token 失效或 Endpoint 配置错误时不要在 URL 中嵌入新 Token。回�
 
 ---
 
-## Registry v2 的用户可见概念
+## Registry v2/v3 的用户可见概念
 
-Registry v2 按平台实例隔离用户资产，核心 scope 为：
+Registry v2 和 v3 都按平台实例隔离用户资产，核心 scope 为：
 
 - managed Endpoint：`owner_platform_id + owner_user_id + endpoint_name`；
 - pending request：`owner_platform_id + request_id`。
@@ -286,7 +292,7 @@ Registry 加载失败不是“忽略坏数据继续服务”的场景。应保�
 
 adapter 实例重建或迁移后，`platform_id` 可能变化。不要通过聊天命令、直接编辑 JSON、替换字符串或按 adapter 名称猜测归属。
 
-项目提供独立 helper 迁移 Registry v2 managed 记录。完整步骤见 [platform_id 离线 Rebind Runbook](platform-id-rebind-runbook.md)。关键边界：
+项目提供独立 helper 迁移 Registry v2/v3 managed 记录。完整步骤见 [platform_id 离线 Rebind Runbook](platform-id-rebind-runbook.md)。关键边界：
 
 - dry-run 为零写入只读操作，但仍建议停服以获得稳定快照；
 - execute 与 rollback 必须先停止 AstrBot 和插件；

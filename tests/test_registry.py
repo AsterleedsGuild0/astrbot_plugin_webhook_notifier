@@ -183,6 +183,45 @@ def test_create_persists_a_record_that_real_reload_accepts(tmp_path):
     assert reloaded.authenticate_delivery(record.path, f"Bearer {token}").authorized
 
 
+@pytest.mark.parametrize("missing", ["github_instance", "ignore_senders"])
+def test_damaged_github_snapshot_is_never_repaired_with_new_identity_or_filters(
+    tmp_path, missing
+):
+    registry = EndpointRegistry(tmp_path)
+    registry.create_private_endpoint(
+        "bot", "owner", "repo", "bot:FriendMessage:owner",
+        provider="github", ignore_senders=("me",),
+    )
+    path = tmp_path / REGISTRY_FILENAME
+    data = json.loads(path.read_bytes())
+    del next(iter(data["records"].values()))[missing]
+    damaged = json.dumps(data).encode()
+    path.write_bytes(damaged)
+    with pytest.raises(RegistryLoadError):
+        EndpointRegistry(tmp_path)
+    assert path.read_bytes() == damaged
+
+
+def test_only_snapshots_with_github_records_require_new_reader(tmp_path):
+    registry = EndpointRegistry(tmp_path)
+    old, token = registry.create_private_endpoint(
+        "bot", "owner", "plain", "bot:FriendMessage:owner"
+    )
+    path = tmp_path / REGISTRY_FILENAME
+    assert json.loads(path.read_bytes())["version"] == 2
+    registry.create_private_endpoint(
+        "bot", "owner", "repo", "bot:FriendMessage:owner", provider="github"
+    )
+    registry.revoke_endpoint("bot", "owner", "repo")
+    assert json.loads(path.read_bytes())["version"] == 3
+    registry = EndpointRegistry(tmp_path)
+    registry.delete_endpoint("bot", "owner", "repo")
+    assert json.loads(path.read_bytes())["version"] == 2
+    assert EndpointRegistry(tmp_path).authenticate_delivery(
+        old.path, f"Bearer {token}"
+    ).authorized
+
+
 @pytest.mark.parametrize("target_umo", [None, 123, ""])
 def test_create_rejects_invalid_target_umo_before_writing(tmp_path, target_umo):
     registry = EndpointRegistry(tmp_path)

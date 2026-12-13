@@ -531,9 +531,17 @@ class WebhookServer:
                 self._github_store.finalize(claim)
                 self._github_queue.task_done()
 
-    async def _github_image(self, event: NormalizedEvent) -> str | bytes:
+    async def _github_image(
+        self, event: NormalizedEvent, umos: tuple[str, ...]
+    ) -> str | bytes:
+        if not self._html_render:
+            _raise_render_failure("html_render_not_available", "HTML 渲染不可用")
+        # 4.26.8 的 html_render 不接受 umo。不得在渲染抛出 TypeError 后改投默认服务。
+        umo = self._sender.github_render_umo(
+            umos, supports_umo="umo" in inspect.signature(self._html_render).parameters
+        )
         template = ActiveTemplate(BUILT_IN_ID, "Built-in", DEFAULT_HTML_TEMPLATE, 812, 0, "")
-        image, _ = await self._render_image_attempt(event, template, "github")
+        image, _ = await self._render_image_attempt(event, template, "github", umo=umo)
         return image
 
     async def _dispatch_event(
@@ -1163,6 +1171,8 @@ class WebhookServer:
         request_id: str,
         prepared_timeline: PreparedSubagentTimeline | None = None,
         theme: str = DEFAULT_CARD_THEME,
+        *,
+        umo: str | None = None,
     ) -> tuple[Any, dict[str, Any]]:
         """完成单个模板的生成、截图、校验与 trim，不发送。"""
         if not self._html_render:
@@ -1185,6 +1195,7 @@ class WebhookServer:
                 {"rendered_html": rendered_html},
                 return_url=False,
                 options=render_options,
+                **({"umo": umo} if umo is not None else {}),
             )
         except Exception as exc:
             _raise_render_failure("html_render_failed", "HTML 图片截图失败", exc)

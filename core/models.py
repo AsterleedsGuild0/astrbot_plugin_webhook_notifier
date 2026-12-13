@@ -103,6 +103,8 @@ class NormalizedEvent:
     # 内部策略字段：Provider 能证明是当前任务/round 耗时时赋值，None 表示不可靠/缺失。
     # 仅用于服务端时长过滤策略，不通过 to_dict() 对外暴露。
     task_duration_ms: int | None = None
+    # GitHub 缺少可靠发生时间时供内置卡片标注接收时间，不充当 emitted_at。
+    received_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         result = {

@@ -60,7 +60,7 @@
 ```
 
 - 运行时支持集合以 `ProviderRegistry` 为权威；当前注册 `github`、`markdown`、`omp` 与 `opencode`。后三者使用 Bearer Token。
-- `github` 仅限 QQ 官方 Bot（WebSocket）。私聊创建或群管理员 `verify` 后原申请者在同一 Bot 私聊 `confirm`，凭据单独显示为 `GitHub Secret: <SECRET>`。普通群还需 `bot_state` 接口白名单；私聊主动通知需开启 `enable_private_notifications`。
+- `github` 仅限 QQ 官方 Bot（WebSocket）。`new private` 和 `new group current` 都必须在 Bot 单聊（C2C）中发起；频道私信不能创建 Endpoint 或发起待验证申请。私聊创建成功，或群管理员 `verify` 后原申请者回到同一 Bot 单聊 `confirm`，凭据单独显示为 `GitHub Secret: <SECRET>`。普通群还需 `bot_state` 接口白名单；私聊主动通知需开启 `enable_private_notifications`。
 - `--ignore-sender` 只用于创建 GitHub Endpoint，可重复，填写不带 `@` 的登录名；每个 Endpoint 默认不过滤，`token list` 可查看。除 `ping` 外按 `sender.login` 匹配，忽略大小写。事件、按钮、私仓隐私和投递限制见[GitHub 配置](end-to-end-setup.md#github-仓库通知)。
 - 自 `v2.0.0` 起，未提供 `--provider` 时默认 `markdown`。成功创建私聊 Endpoint 或两种平台的群待验证申请后，公开说明会提醒默认 `markdown`、`event=markdown.message`，以及 OMP/OpenCode 需显式 `--provider`；该提醒不进入独立 Token 消息，创建失败也不会提示成功。历史 `v1.3.0` 的默认行为不同，迁移边界见[公共契约](public-contract.md)。
 - 只要出现 `--provider`，就必须紧跟一个独立的非 flag 值；不支持的值、缺值、重复指定、`--provider=value` 或值以 `--` 开头都会明确拒绝，不会静默回退到默认值。

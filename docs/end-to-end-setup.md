@@ -5,14 +5,16 @@
 以下流程使用 QQ 官方 Bot（WebSocket）。先确认插件已启用，Plugin Page 的 Base URL 对 GitHub 可达，HTTPS 代理保留路径、原始请求体和 `X-GitHub-*`、`X-Hub-Signature-256` 请求头。详细的监听与代理示例见下方 OMP 教程；GitHub 不用其中的 Bearer 或客户端 Hook。
 
 1. 确认接收权限。私聊需要管理员开启 `enable_private_notifications`，且用户允许主动消息。普通群需 Bot 有 [bot_state 白名单](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html)；该接口目前限制 30 QPM，`11253` 表示无权限。群管理员批准 Endpoint 不会授予接口权限。
-2. 在 Bot 私聊执行 `/whn token new private repo --provider github`。群通知改用 `/whn token new group current team --provider github`，让群主或管理员在目标群执行提示中的 `verify`，原申请者回到同一 Bot 私聊 `confirm`。如需过滤，可在创建命令后重复追加 `--ignore-sender example-user`。私聊和群分别创建 Endpoint 时，在 GitHub 分别配置 Webhook。
+2. [备份 Registry 和密钥](security-and-operations.md#github-secret-与备份)后，在 Bot 单聊（C2C，非频道私信）执行 `/whn token new private repo --provider github`。群通知也从单聊发起，改用 `/whn token new group current team --provider github`，让群主或管理员在目标群执行提示中的 `verify`，原申请者回到同一 Bot 单聊 `confirm`。如需过滤，可在创建命令后重复追加 `--ignore-sender example-user`。私聊和群分别创建 Endpoint 时，在 GitHub 分别配置 Webhook。
 3. 在仓库 **Settings → Webhooks → Add webhook** 中，Payload URL 填 Base URL 加 `/` 和 Endpoint Path。Content type 推荐 `application/json`，也支持表单 `payload`。Secret 填独立私聊消息中 `GitHub Secret: ` 后的值，不放入 URL。保留 SSL 校验，按需勾选 Pushes、Issues、Issue comments、Pull requests、Pull request reviews、Pull request review comments，启用并保存。具体动作见[事件表](public-contract.md#github-仓库-webhook)。
 4. 在 Recent Deliveries 核对 `ping` 与 QQ「已连通」。用未被忽略的另一账号新增 Issue 评论，检查私聊和测试群的仓库名、编号、评论人、摘录。点击「查看评论」与「查看议题」，确认分别定位评论和整条 Issue。素材清理后换设备查看原消息，确认图片仍可见。
 5. 更换 Secret：在原 Bot 私聊执行 `/whn token rotate repo`，立即把新 Secret 填回 GitHub。旧值立即失效；同名重建也须重新填写。轮换期间的失败请求需在 GitHub 手工重投。
 
 **排障**：`401` 先检查 Secret 和代理是否改写正文；`413` 检查 256 KiB 默认上限；`415` 检查格式；`503` 待队列腾出空间后重投。`200 skipped` 表示过滤或重复；`202` 只表示入队，不代表 QQ 已收到。进程重启可能丢失待发消息和去重记录。发送前插件用当前 Bot 查询[私聊许可](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_info.get.html)或群内状态；无好友关系、未授权、超限、状态未知均跳过该目标，不试发、不自动重试。日志中 `bot_state_forbidden` 指群接口无权限，`proactive_messages_disabled` 指接收方关闭主动推送。
 
-**隐私与图片**：私仓的提交信息、标题和评论会发给目标会话，默认还会交给 AstrBot 配置的 T2I 服务。先确认群成员和服务可信，否则自建 T2I 或选 `text`（纯文本附链接）。`html_image` 上传内置卡片到 [QQ 素材库](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/material-management.html)，用 [Markdown](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html) 嵌图和按钮；同 Bot 本次投递结束后删除。清理失败不重发；渲染或上传失败时默认保留 Markdown 正文与按钮，`fallback_to_text=false` 则不发。
+**隐私与图片**：私仓的提交信息、标题和评论会发给目标会话，图片模式还会交给 T2I 服务。先确认群成员和服务可信，否则自建 T2I 或选 `text`（纯文本附链接）。AstrBot 4.29.3 按获准接收通知的会话选择 `t2i_endpoint`，未单独配置的会话可能使用公共服务。4.26.8 只能使用全局渲染服务，目标与全局地址不一致时不渲染。
+
+同一 Bot 的获准目标仅在 T2I 地址一致时共用一张卡片。`html_image` 上传到 [QQ 素材库](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/material-management.html)，用 [Markdown](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html) 嵌图和按钮，投递结束后删除。清理失败不重发。目标渲染地址不一致、渲染失败或上传失败时，默认保留 Markdown 正文与按钮，`fallback_to_text=false` 则不发；不会改投默认渲染服务。
 
 ## OMP 部署
 

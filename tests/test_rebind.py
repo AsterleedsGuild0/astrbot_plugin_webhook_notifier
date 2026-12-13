@@ -47,6 +47,22 @@ def test_dry_run_is_strictly_read_only(tmp_path):
     assert _sidecars(tmp_path) == before_files
 
 
+def test_rebind_in_mixed_snapshot_preserves_unrelated_github_identity(tmp_path):
+    registry = EndpointRegistry(tmp_path)
+    plain, token = registry.create_private_endpoint(
+        "old-bot", "owner", "plain", "old-bot:FriendMessage:owner"
+    )
+    github, _ = registry.create_private_endpoint(
+        "qq", "person", "repo", "qq:FriendMessage:person",
+        provider="github", ignore_senders=("me",),
+    )
+    execute_rebind(_registry_path(tmp_path), "old-bot", "new-bot", confirm_offline=True)
+    rebound = EndpointRegistry(tmp_path)
+    assert rebound.get_scoped("qq", "person", "repo") == github
+    assert rebound.authenticate_delivery(plain.path, f"Bearer {token}").authorized
+    assert rebound.get_scoped("new-bot", "owner", "plain").path == plain.path
+
+
 def test_execute_rebind_preserves_path_and_token_then_new_scope_can_manage(tmp_path):
     registry = EndpointRegistry(tmp_path)
     record, token = registry.create_private_endpoint(

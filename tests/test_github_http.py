@@ -154,8 +154,9 @@ async def whn(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_private_creation_distinguishes_c2c_from_guild_direct_message(whn):
-    command = "new private repo --provider github"
+@pytest.mark.parametrize("mode", ["private", "group current"])
+async def test_creation_rejects_guild_direct_message_and_mismatched_openid(whn, mode):
+    command = f"new {mode} repo --provider github"
     guild = event(command)
     guild.message_obj.raw_message = SimpleNamespace(
         author=SimpleNamespace(id="person", username="guild-user"),
@@ -180,10 +181,7 @@ async def test_private_creation_distinguishes_c2c_from_guild_direct_message(whn)
     await collect(whn.plugin, mismatched)
     assert not mismatched.sent_chains and whn.record() is None
 
-    secret = await issue(whn.plugin, command)
-    assert (await whn.post(secret))[0] == 202
-    await whn.drain()
-    assert whn.http.paths == [USER + "/info", USER + "/messages"]
+    assert (registry.read_bytes() if registry.exists() else None) == before
 
 
 @pytest.mark.asyncio
@@ -293,6 +291,9 @@ async def test_official_group_verification_and_owner_only_secret(whn):
     request_id = re.search(r"请求 ID: (\S+)", summary.text)[1]
     code = re.search(r"验证码: (\S+)", summary.text)[1]
     assert not whn.record("team").token_hash
+    assert json.loads((whn.path / "webhook_tokens.json").read_text())["version"] == 3
+    await whn.plugin.terminate()
+    await whn.start()
     verify = f"verify {request_id} {code}"
     confirm = f"confirm {request_id}"
     for target in [

@@ -146,6 +146,59 @@ def test_public_and_private_notification_and_button_targets(
             assert "Author" in text
 
 
+@pytest.mark.parametrize(
+    "kind,action,resource,field",
+    [
+        ("issue_comment", "created", "comment", "created_at"),
+        ("pull_request_review_comment", "created", "comment", "created_at"),
+        ("pull_request_review", "submitted", "review", "submitted_at"),
+        ("issues", "opened", "issue", "created_at"),
+        ("issues", "closed", "issue", "closed_at"),
+        ("pull_request", "opened", "pull_request", "created_at"),
+        ("pull_request", "closed", "pull_request", "closed_at"),
+        ("pull_request", "closed", "pull_request", "merged_at"),
+    ],
+)
+def test_historical_delivery_shows_action_time_not_redelivery(
+    kind, action, resource, field
+):
+    payload = payload_for(kind, action=action)
+    payload[resource].update(
+        updated_at="2025-12-21T00:00:00Z", created_at="2019-01-01T00:00:00Z"
+    )
+    if field == "merged_at":
+        payload[resource].update(merged=True, closed_at="2020-01-01T00:00:00Z")
+    payload[resource][field] = "2022-04-10T03:04:05Z"
+    event = parse(kind, payload)
+    html = render_html_default(event)
+    assert event.emitted_at == "2022-04-10T03:04:05Z"
+    assert "事件时间：</span>2022-04-10 11:04:05" in html
+    assert "接收时间：" not in html and "2026-12-01 16:00:00" not in html
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["ping", "push", "issue_comment", "pull_request_review", "issues", "pull_request"],
+)
+def test_missing_or_ambiguous_timestamp_is_labeled_as_receipt(kind):
+    action = "submitted" if kind == "pull_request_review" else "created"
+    if kind in ("issues", "pull_request"):
+        action = "reopened"
+    payload = payload_for(kind, action=action)
+    if kind == "push":
+        payload["head_commit"] = {"timestamp": "2021-06-02T12:00:00Z"}
+    elif kind == "pull_request_review":
+        payload["review"]["submitted_at"] = "not-a-date"
+    elif action == "reopened":
+        payload["issue" if kind == "issues" else "pull_request"].update(
+            created_at="2021-06-02T12:00:00Z", updated_at="2022-01-01T00:00:00Z"
+        )
+    event = parse(kind, payload)
+    html = render_html_default(event)
+    assert not event.emitted_at and "事件时间：" not in html
+    assert "接收时间：</span>2026-12-01 16:00:00" in html
+
+
 def test_merge_does_not_also_announce_closed_and_push_is_independent():
     payload = payload_for("pull_request", action="closed")
     payload["pull_request"]["merged"] = True
