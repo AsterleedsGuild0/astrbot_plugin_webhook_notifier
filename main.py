@@ -41,6 +41,7 @@ from .core.notification_policy import (
     normalize_min_completion_duration,
     normalize_notification_mode,
 )
+from .core.github import GitHubProviderAdapter
 from .core.omp import OmpProviderAdapter
 from .core.opencode import OpenCodeProviderAdapter
 from .core.markdown import MARKDOWN_EVENT, MarkdownProviderAdapter
@@ -106,6 +107,11 @@ class _TokenDeliveryText(str):
         instance = super().__new__(cls, value)
         instance.endpoint_name = endpoint_name
         return instance
+
+
+def _credential_message(provider: str, token: str, name: str) -> _TokenDeliveryText:
+    label = "GitHub Secret" if provider == "github" else "Bearer Token"
+    return _TokenDeliveryText(f"{label}: {token}", name)
 
 
 TOKEN_PLAINTEXT_PATTERN = re.compile(
@@ -509,8 +515,7 @@ class WebhookNotifierPlugin(Star):
     ) -> bool:
         """绕过 RespondStage 单次发送敏感 Plain；失败只记录异常类型。"""
         text = str(delivery)
-        prefix = "Bearer Token: "
-        if not text.startswith(prefix):
+        if not text.startswith(("Bearer Token: ", "GitHub Secret: ")):
             raise ValueError("敏感凭据消息格式非法")
         chain = MessageChain([Plain(text)]).use_t2i(False).use_markdown(False)
         try:
@@ -1039,6 +1044,7 @@ class WebhookNotifierPlugin(Star):
                 "aiocqhttp：原申请者须在预指定群以群主/管理员身份 verify，随后私聊 rotate。\n"
                 "qq_official：当前群任一群主/管理员可 verify；原申请者随后同 Bot 私聊 confirm。\n"
                 "--theme 与 token theme 只适用于 omp endpoint，缺省为 light。\n"
+                "QQ 官方 Bot：--provider github 可重复加 --ignore-sender <账号>。\n"
                 "revoke 保留审计记录；delete 仅永久删除 revoked/expired 终态记录。"
             )
 
@@ -1085,20 +1091,28 @@ class WebhookNotifierPlugin(Star):
                 f"  {commands.short} token new private [名称]\n"
                 f"  {commands.short} token new group <数字群号> [名称]  (aiocqhttp)\n"
                 f"  {commands.short} token new group current [名称]  (qq_official)\n"
-                "可选参数：--provider <provider>；omp endpoint 可加 --theme <light|dark>"
+                "可选参数：--provider <provider>；omp 可加 --theme <light|dark>；"
+                "github 可重复加 --ignore-sender <账号>（仅 QQ 官方 Bot）"
             )
 
         # 只在完全省略 flag 时使用默认 Provider；错误参数不得静默回落。
-        provider, filtered_args, provider_error = self._extract_value_flag(
-            args, "--provider"
-        )
-        if provider_error:
-            return f"❌ {provider_error}"
-        theme, filtered_args, theme_error = self._extract_value_flag(
-            filtered_args, "--theme"
-        )
-        if theme_error:
-            return f"❌ {theme_error}"
+        try:
+            flags, filtered_args = self._creation_flags(args)
+        except ValueError as exc:
+            return f"❌ {exc}"
+        provider = flags.get("--provider", [None])[0]
+        theme = flags.get("--theme", [None])[0]
+        ignore_senders = tuple(dict.fromkeys(
+            login.lower() for login in flags.get("--ignore-sender", ())
+        ))
+        if ignore_senders and provider != "github":
+            return "❌ --ignore-sender 只适用于 github endpoint。"
+        if provider == "github":
+            if self._get_adapter_kind(event) != "qq_official":
+                return "❌ GitHub 通知仅支持 QQ 官方 Bot（WebSocket）。"
+            if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*(?:\[bot\])?", login)
+                   for login in ignore_senders):
+                return "❌ --ignore-sender 请填写 GitHub 登录名，不含 @。"
         provider_notice = ""
         if provider is None:
             provider = DEFAULT_PROVIDER
@@ -1129,6 +1143,7 @@ class WebhookNotifierPlugin(Star):
                 provider=provider,
                 provider_notice=provider_notice,
                 theme=theme,
+                ignore_senders=ignore_senders,
             )
         elif mode == "group":
             return await self._create_group_pending(
@@ -1138,6 +1153,7 @@ class WebhookNotifierPlugin(Star):
                 provider=provider,
                 provider_notice=provider_notice,
                 theme=theme,
+                ignore_senders=ignore_senders,
             )
         else:
             return (
@@ -1147,41 +1163,25 @@ class WebhookNotifierPlugin(Star):
             )
 
     @staticmethod
-    def _extract_value_flag(
-        args: list[str], flag: str
-    ) -> tuple[str | None, list[str], str | None]:
-        """从命令参数中提取 ``<flag> <value>``，如 ``--provider omp``。
-
-        缺值、重复、``<flag>=value`` 和以 ``--`` 开头的值均明确拒绝，
-        不得与“未提供 flag”混淆后静默使用默认值。
-
-        Returns:
-            (value, remaining_args, error_message)
-            未提供时 value 为 None；语法错误时 error_message 非空。
-        """
-        result_args: list[str] = []
-        value: str | None = None
-        found = False
-        i = 0
-        while i < len(args):
-            arg = args[i]
-            if arg.startswith(f"{flag}="):
-                return None, result_args, f"{flag} 必须使用独立参数形式"
-            if arg == flag:
-                if found:
-                    return None, result_args, f"{flag} 不能重复指定"
-                found = True
-                if i + 1 >= len(args):
-                    return None, result_args, f"{flag} 缺少值"
-                candidate = args[i + 1].strip()
-                if not candidate or candidate.startswith("--"):
-                    return None, result_args, f"{flag} 缺少有效值"
-                value = candidate
-                i += 2
+    def _creation_flags(args: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+        """仅 --ignore-sender 可重复；所有选项必须紧跟独立的值。"""
+        flags: dict[str, list[str]] = {}
+        positional: list[str] = []
+        supported = {"--provider", "--theme", "--ignore-sender"}
+        items = iter(args)
+        for arg in items:
+            if arg.partition("=")[0] not in supported:
+                positional.append(arg)
                 continue
-            result_args.append(arg)
-            i += 1
-        return value, result_args, None
+            if "=" in arg:
+                raise ValueError(f"{arg.partition('=')[0]} 必须使用独立参数形式")
+            if arg in flags and arg != "--ignore-sender":
+                raise ValueError(f"{arg} 不能重复指定")
+            value = next(items, "").strip()
+            if not value or value.startswith("--"):
+                raise ValueError(f"{arg} 缺少有效值")
+            flags.setdefault(arg, []).append(value)
+        return flags, positional
 
     @staticmethod
     def _validate_create_theme(provider: str, theme: str | None) -> tuple[bool, str]:
@@ -1227,6 +1227,7 @@ class WebhookNotifierPlugin(Star):
         reg.register(OmpProviderAdapter())
         reg.register(OpenCodeProviderAdapter())
         reg.register(MarkdownProviderAdapter())
+        reg.register(GitHubProviderAdapter())
         reg.freeze()
         self._provider_registry = reg
 
@@ -1237,6 +1238,7 @@ class WebhookNotifierPlugin(Star):
         provider: str = DEFAULT_PROVIDER,
         provider_notice: str = "",
         theme: str = DEFAULT_CARD_THEME,
+        ignore_senders: tuple[str, ...] = (),
     ) -> list[str] | str:
         """创建私聊 endpoint。"""
         registry = self._ensure_registry()
@@ -1258,6 +1260,7 @@ class WebhookNotifierPlugin(Star):
                 description=f"私聊 endpoint for {owner_id}",
                 provider=provider,
                 theme=theme,
+                ignore_senders=ignore_senders,
             )
         except Exception as e:
             logger.error(f"[WebhookNotifier] 创建私聊 endpoint 失败: {e}")
@@ -1285,7 +1288,7 @@ class WebhookNotifierPlugin(Star):
             f"{provider_notice}"
             f"{private_notification_notice}"
         )
-        return [summary, _TokenDeliveryText(f"Bearer Token: {token}", endpoint_name)]
+        return [summary, _credential_message(provider, token, endpoint_name)]
 
     async def _create_group_pending(
         self,
@@ -1295,6 +1298,7 @@ class WebhookNotifierPlugin(Star):
         provider: str = DEFAULT_PROVIDER,
         provider_notice: str = "",
         theme: str = DEFAULT_CARD_THEME,
+        ignore_senders: tuple[str, ...] = (),
     ) -> str:
         """创建群聊待验证 endpoint。"""
         registry = self._ensure_registry()
@@ -1340,6 +1344,7 @@ class WebhookNotifierPlugin(Star):
                 description=f"群聊 endpoint for {owner_id}",
                 provider=provider,
                 theme=theme,
+                ignore_senders=ignore_senders,
             )
         except Exception as e:
             logger.error(f"[WebhookNotifier] 创建群聊待验证 endpoint 失败: {e}")
@@ -1489,7 +1494,7 @@ class WebhookNotifierPlugin(Star):
             f"Endpoint Path: {record.path}\n"
             "Base URL：请在 Plugin Page 中复制"
         )
-        return [summary, _TokenDeliveryText(f"Bearer Token: {token}", record.name)]
+        return [summary, _credential_message(record.provider, token, record.name)]
 
     def _handle_token_list(
         self,
@@ -1529,9 +1534,11 @@ class WebhookNotifierPlugin(Star):
                 ", ".join(t.name for t in rec.targets) if rec.targets else "无"
             )
 
+            ignored = f"   忽略账号: {', '.join(rec.ignore_senders)}\n" if rec.ignore_senders else ""
             lines.append(
                 f"{status_emoji} {rec.name}\n"
                 f"   Provider: {rec.provider}\n"
+                f"{ignored}"
                 f"{self._theme_line(rec, indent='   ')}"
                 f"   Endpoint Path: {rec.path}\n"
                 f"   状态: {rec.status}\n"
@@ -1569,14 +1576,16 @@ class WebhookNotifierPlugin(Star):
             return f"❌ {result}"
 
         record = registry.get_by_owner_name(platform_id, owner_id, name)
-        endpoint_path = record.path if record else name
+        if record is None:
+            return "❌ endpoint 不存在"
+        label = "GitHub Secret" if record.provider == "github" else "Token"
         summary = (
-            "✅ Token 已轮换\n"
+            f"✅ {label} 已轮换\n"
             f"名称: {name}\n"
-            f"Endpoint Path: {endpoint_path}\n"
-            "⚠️ 旧 Token 已立即失效。请更新外部系统配置。"
+            f"Endpoint Path: {record.path}\n"
+            f"⚠️ 旧 {label} 已立即失效。请更新外部系统配置。"
         )
-        return [summary, _TokenDeliveryText(f"Bearer Token: {result}", name)]
+        return [summary, _credential_message(record.provider, result, name)]
 
     @staticmethod
     def _theme_line(record: Any, indent: str = "") -> str:

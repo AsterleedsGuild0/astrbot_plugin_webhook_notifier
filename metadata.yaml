@@ -1,7 +1,7 @@
 name: astrbot_plugin_webhook_notifier
 display_name: Webhook Notifier
-desc: 将 Oh My Pi、OpenCode 等 Coding Agent 的任务完成／待处理事件及通用 Markdown 消息，以文本或 HTML 卡片推送到 QQ 私聊或普通 QQ 群。
-short_desc: Coding Agent 与 Markdown 消息推送到 QQ
+desc: 将 GitHub 仓库动态（限 QQ 官方 WebSocket）、Oh My Pi 和 OpenCode 的任务通知及通用 Markdown 消息，以文本或 HTML 卡片推送到 QQ 私聊或普通 QQ 群。
+short_desc: GitHub、Coding Agent 与 Markdown 消息推送到 QQ
 tags:
   - webhook
   - notification

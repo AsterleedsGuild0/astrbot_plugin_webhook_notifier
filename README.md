@@ -1,6 +1,6 @@
 # AstrBot Webhook Notifier
 
-AstrBot Webhook 通知插件：将 Oh My Pi（OMP）、OpenCode 的任务完成／待处理事件及通用 Markdown 消息，以文本或 HTML 卡片推送到 QQ 私聊或普通 QQ 群。
+AstrBot Webhook 通知插件：将 GitHub 仓库动态、Oh My Pi（OMP）和 OpenCode 任务通知、通用 Markdown 消息推送到 QQ 私聊或普通 QQ 群。
 
 [![Release](https://img.shields.io/github/v/release/AsterleedsGuild0/astrbot_plugin_webhook_notifier?display_name=tag&sort=semver)](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/releases) [![License](https://img.shields.io/github/license/AsterleedsGuild0/astrbot_plugin_webhook_notifier)](LICENSE) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot Plugin](https://img.shields.io/badge/AstrBot-Plugin-6C5CE7)](https://docs.astrbot.app/)
 
@@ -31,6 +31,7 @@ AstrBot Webhook 通知插件：将 Oh My Pi（OMP）、OpenCode 的任务完成�
 | --- | --- |
 | Coding Agent 通知 | OMP 运行收束时区分正常、失败、中止和未知，并提醒待处理交互；OpenCode 支持完成、失败、权限与问题通知 |
 | 通用 Markdown 推送 | 从脚本或服务发送构建结果、运维摘要等受限 Markdown 消息 |
+| [GitHub 仓库通知](docs/end-to-end-setup.md#github-仓库通知) | 查看默认分支推送、Issue、PR、评论与审查；QQ 官方 Bot 卡片下的按钮直达原文 |
 
 - 不必一直盯着终端，在 QQ 中查看结果或等待处理的事项。
 - 按 Endpoint 绑定推送目标，Token 可独立轮换、撤销，不允许调用方任意指定收件人。
@@ -97,6 +98,14 @@ JSON
 
 ---
 
+## 接入 GitHub
+
+在 QQ 官方 Bot（WebSocket）私聊发送 `/whn token new private repo --provider github`。把 Plugin Page 的 Base URL 与 Endpoint Path 拼成 Payload URL，把单独收到的 **GitHub Secret** 填入仓库 **Settings → Webhooks** 的 Secret 栏，选择 JSON。保存后应收到「已连通」。轮换用 `/whn token rotate repo`，随后立即更新 GitHub。
+
+- 私聊须开启 `enable_private_notifications`；普通群须通过群验证，且 Bot 具备 `bot_state` 白名单权限。线上端到端投递待验证，见[订阅、验收与排障](docs/end-to-end-setup.md#github-仓库通知)。
+- 公私仓规则相同。私仓内容可能发给群成员和 T2I 服务；请核对收件人，必要时自建 T2I 或选 `text`。
+- 图片嵌入 QQ Markdown，同一 Bot 的本次发送结束后删除素材。渲染或上传失败时按 `fallback_to_text` 保留正文和按钮；`text` 直接发送链接。`202` 只表示已入队，重启可能丢失通知。
+
 ## 接入 Coding Agent
 
 先升级并重载 AstrBot 服务端，再更新客户端；旧服务端可能拒绝新客户端字段。
@@ -144,7 +153,7 @@ JSON
 | 创建私聊 Endpoint | `<唤醒词>whn token new private [名称]` |
 | 申请群聊 Endpoint | `aiocqhttp: <唤醒词>whn token new group <数字群号> [名称]`；`qq_official: <唤醒词>whn token new group current [名称]` |
 | 查看自己的 Endpoint | `<唤醒词>whn token list` |
-| 轮换 Token | `<唤醒词>whn token rotate <名称>` |
+| 轮换 Token 或 GitHub Secret | `<唤醒词>whn token rotate <名称>` |
 | 切换 OMP 卡片主题 | `<唤醒词>whn token theme <名称> <light或dark>` |
 | 撤销 Endpoint | `<唤醒词>whn token revoke <名称>` |
 | 永久删除终态 Endpoint | `<唤醒词>whn token delete <名称>` |

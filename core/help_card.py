@@ -48,11 +48,11 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
             },
             {
                 "syntax": "token new group <数字群号> [名称] [--provider <{providers}>]",
-                "description": "aiocqhttp：私聊申请并预绑定数字群号",
+                "description": "aiocqhttp：私聊申请并预绑定数字群号；不支持 GitHub",
             },
             {
                 "syntax": "token new group current [名称] [--provider <{providers}>]",
-                "description": "qq_official：私聊申请，验证时绑定当前群",
+                "description": "qq_official：验证时绑定当前群；GitHub 私聊与群创建均可重复加 --ignore-sender <账号>",
             },
             {
                 "syntax": "token verify <request_id> <code>",

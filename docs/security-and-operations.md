@@ -8,7 +8,7 @@
 
 Webhook Notifier 采用 Endpoint 级最小权限模型：每个 Endpoint 绑定 owner、provider 和目标白名单，外部 payload 不能指定任意目标 UMO。一个 Token 泄露时，影响范围被限制在对应 Endpoint 的目标边界内。
 
-机机调用使用：
+GitHub 仓库 Webhook 使用[原始请求体签名](public-contract.md#github-仓库-webhook)，不用 Bearer。Markdown、OMP、OpenCode 使用：
 
 ```http
 Authorization: Bearer <TOKEN>
@@ -28,7 +28,7 @@ Token 不从 URL query 读取。公网暴露时应由反向代理或隧道层提
 
 - **Base URL**：仅通过已认证的 AstrBot Plugin Page 获取。
 - **Endpoint Path**：在创建、确认、列表或状态相关的安全聊天摘要中展示。
-- **Bearer Token**：仅在 private create、rotate 或 QQ 官方 confirm 成功时独立发送一次。
+- **Bearer Token 或 GitHub Secret**：仅在 private create、rotate 或 QQ 官方 confirm 成功时独立发送一次。
 
 Plugin Page 的 Base URL 接口只返回 Base URL 与是否已配置，不返回 Token、Registry、owner、Endpoint、目标 UMO 或服务端密钥。配置了 `public_base_url` 时，该值被视为已经包含所需基础路径语义；页面不会再次自动拼接 `base_path`。
 
@@ -37,7 +37,7 @@ Plugin Page 的 Base URL 接口只返回 Base URL 与是否已配置，不返回
 创建、轮换或 QQ 官方确认成功时：
 
 1. 插件先产生不含 Token 的正常安全摘要。
-2. 随后通过当前事件的 `event.send()` 直接发送恰好一个关闭 T2I 与 Markdown 的 Plain，内容仅为 `Bearer Token: <TOKEN>`。
+2. 随后通过当前事件的 `event.send()` 直接发送一个关闭 T2I 与 Markdown 的 Plain，内容为 `Bearer Token: <TOKEN>` 或 `GitHub Secret: <SECRET>`。下文的 Trace 风险同样适用于 Secret。
 3. Token 不进入 `MessageEventResult` 或 RespondStage。
 4. 插件不安装临时日志过滤器；插件自身日志不输出 Token，direct send 失败只记录异常类型，不记录异常正文或 traceback。
 
@@ -59,6 +59,10 @@ AstrBot >= 4.29.2 提供 `trace_enable`（默认 `false`）。开启后，`event
 插件代码既不检查 `trace_enable`，也不会因 Trace 开启而阻止 Token 交付。需要排障时应限制 Trace 数据与 Dashboard 的访问范围；排障结束后关闭 Trace，并轮换开启期间交付的所有 Token。关闭 Trace 不会自动删除已经记录的明文，历史 Trace 数据及其备份仍须按敏感凭据材料管理。
 
 ---
+
+## GitHub Secret 与备份
+
+GitHub 对原始请求体签名，不能拿 Bearer 摘要代替签名密钥。插件用 `server_secret`、Endpoint 实例标识与每次轮换生成的随机摘要派生独立 Secret，不单独存储其明文。**同时持有 Registry 和 `server_secret` 就能重建 Secret**，请限制两者及备份的访问权限。丢失 `server_secret` 后需轮换并同步更新各仓库 Webhook。不要记录签名头、原始载荷或 QQ 素材 URL。
 
 ## Bearer 鉴权与 Token 持久化
 

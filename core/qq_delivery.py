@@ -1,0 +1,305 @@
+"""QQ 官方 WebSocket 的主动消息、实时关系检查与临时 Markdown 素材。"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import re
+import time
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+from astrbot.api import logger
+from yarl import URL
+
+from .models import NormalizedEvent, TargetAlias
+
+_API = "https://api.bot.qq.com"
+_TIMEOUT = aiohttp.ClientTimeout(total=10)
+_MAX_IMAGE = 10 * 1024 * 1024
+_RELATION_TTL = 10.0
+RenderCard = Callable[[NormalizedEvent], Awaitable[str | bytes]]
+
+
+class QQError(Exception):
+    def __init__(self, code: str = "") -> None:
+        self.code = code
+        super().__init__("QQ API error")
+
+
+class Skipped(Exception):
+    """未跨过消息发送边界；仅携带固定原因。"""
+
+
+def _png(image: str | bytes) -> tuple[bytes, int, int]:
+    from PIL import Image
+
+    if isinstance(image, str):
+        with Path(image).open("rb") as stream:
+            image = stream.read(_MAX_IMAGE + 1)
+    if len(image) > _MAX_IMAGE:
+        raise ValueError("PNG too large")
+    with Image.open(io.BytesIO(image), formats=("PNG",)) as png:
+        width, height = png.size
+        png.verify()
+    return image, width, height
+
+
+async def _put_png(signed_url: str, data: bytes, md5: str) -> None:
+    # COS 签名涵盖原始转义与参数顺序；绝不复用携带 Bot 鉴权的请求头。
+    url = URL(signed_url, encoded=True)
+    if url.scheme != "https" or not url.host or url.user is not None:
+        raise QQError()
+    async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+        async with session.put(
+            url,
+            data=data,
+            headers={"Content-Type": "image/png"},
+            allow_redirects=False,
+        ) as response:
+            etag = response.headers.get("ETag", "").strip('"').lower()
+            if not 200 <= response.status < 300 or etag != md5:
+                raise QQError()
+
+
+def _message(event: NormalizedEvent, *, text: bool, image: str | None) -> dict:
+    if image is None:
+        lines = [event.title, event.summary]
+        lines.extend(f"{field['label']}：{field['value']}" for field in event.fields)
+        if text:
+            lines.extend(f"{link['label']}：{link['url']}" for link in event.links)
+            return {"msg_type": 0, "content": "\n".join(filter(None, lines))}
+        # GitHub 文本不是 QQ Markdown 源码，尤其不能把评论图片交给 QQ 转存。
+        content = "\n".join(filter(None, lines)).translate(
+            str.maketrans("[]<>", "［］＜＞")
+        )
+        markdown = {"content": content}
+    else:
+        markdown = {"content": image, "force_verify_image_resource": True}
+    buttons = [
+        {
+            "id": str(i),
+            "render_data": {
+                "label": link["label"],
+                "visited_label": link["label"],
+                "style": 1,
+            },
+            "action": {"type": 0, "permission": {"type": 2}, "data": link["url"]},
+        }
+        for i, link in enumerate(event.links)
+    ]
+    return {
+        "msg_type": 2,
+        "markdown": markdown,
+        "keyboard": {"content": {"rows": [{"buttons": buttons}]}},
+    }
+
+
+class QQDelivery:
+    """一次投递只绑定一个 Bot、一个已验证的目标集合和至多一张素材。"""
+
+    def __init__(self, http: Any, check: Callable[[TargetAlias | None], None]) -> None:
+        self._http = http
+        self._check = check
+        self._image_id: str | None = None
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        before_send: Callable[[], None] | None = None,
+    ) -> dict:
+        # 与 AstrBot QQOfficialChunkedUploader 一样借用 botpy 已认证会话，保留业务错误码。
+        # 不经 SDK 的请求重试或原始响应日志，避免重复发送及预签名 URL 泄漏。
+        await self._http.check_session()
+        if before_send:
+            before_send()
+        async with self._http._session.request(
+            method,
+            _API + path,
+            headers=self._http._headers,
+            json=body,
+            allow_redirects=False,
+            timeout=_TIMEOUT,
+        ) as response:
+            data = await response.json(content_type=None)
+            if not isinstance(data, dict):
+                raise QQError()
+            for field in ("code", "biz_code", "err_code"):
+                if field in data and str(data[field]) != "0":
+                    raise QQError(str(data[field]))
+            if not 200 <= response.status < 300:
+                raise QQError()
+            return data
+
+    async def _relationship(self, target: TargetAlias, resource: str) -> float:
+        self._check(target)
+        group = resource.startswith("/v2/groups/")
+        try:
+            data = await self._request(
+                "GET", resource + ("/bot_state" if group else "/info")
+            )
+        except QQError as exc:
+            if exc.code == "40184001" and not group:
+                raise Skipped("friend_relationship_missing") from exc
+            if exc.code == "11253" and group:
+                raise Skipped("bot_state_forbidden") from exc
+            raise Skipped("target_existence_unknown") from exc
+        except Exception as exc:
+            raise Skipped("target_existence_unknown") from exc
+        if group and not (
+            isinstance(data.get("member_openid"), str)
+            and data["member_openid"].strip()
+            and data.get("member_role") in ("member", "admin", "owner")
+        ):
+            raise Skipped("group_membership_unknown")
+        if data.get("allow_proactive_msg") is False:
+            raise Skipped("proactive_messages_disabled")
+        if data.get("allow_proactive_msg") is not True:
+            raise Skipped("target_existence_unknown")
+        return time.monotonic() + _RELATION_TTL
+
+    async def _upload(self, image: str | bytes) -> str:
+        data, width, height = await asyncio.to_thread(_png, image)
+        md5 = hashlib.md5(data, usedforsecurity=False).hexdigest()
+        prepared = await self._request(
+            "POST",
+            "/v2/media-images/prepare",
+            {
+                "file_name": "notification.png",
+                "file_size": len(data),
+                "content_type": "image/png",
+                "md5": md5,
+                "sha1": hashlib.sha1(data, usedforsecurity=False).hexdigest(),
+            },
+        )
+        upload_id = prepared["upload_id"]
+        if not isinstance(upload_id, str) or not upload_id:
+            raise QQError()
+        await _put_png(prepared["presigned_url"], data, md5)
+        completed = await self._request(
+            "POST",
+            "/v2/media-images/complete",
+            {
+                "upload_id": upload_id,
+                "md5": md5,
+            },
+        )
+        image_id = completed["image_id"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", image_id):
+            raise QQError()
+        self._image_id = image_id
+        url = completed["url"]
+        if not re.fullmatch(r"qqbot-media://image/v1/[^\s()]+", url):
+            raise QQError()
+        return f"![通知卡片 #{width}px #{height}px]({url})"
+
+    async def _delete(self) -> None:
+        try:
+            await self._request("DELETE", f"/v2/media-images/{self._image_id}/delete")
+        except Exception:
+            logger.warning(
+                "[WebhookNotifier] provider=github reason=material_cleanup_failed"
+            )
+
+    async def deliver(
+        self,
+        targets: list[TargetAlias],
+        event: NormalizedEvent,
+        render: RenderCard | None,
+        fallback_to_text: bool,
+    ) -> list[dict]:
+        results: list[dict] = []
+        ready: list[tuple[TargetAlias, str, float]] = []
+
+        def skip(target: TargetAlias, reason: str) -> None:
+            results.append(
+                {
+                    "name": target.name,
+                    "ok": True,
+                    "skipped": True,
+                    "reason": reason,
+                    "retryable": False,
+                }
+            )
+            logger.info(
+                f"[WebhookNotifier] provider=github skipped=true reason={reason} retryable=false"
+            )
+
+        for target in targets:
+            try:
+                _, kind, openid = target.umo.split(":", 2)
+                if kind not in ("GroupMessage", "FriendMessage") or not re.fullmatch(
+                    r"[\w-]+", openid
+                ):
+                    raise Skipped("invalid_target")
+                resource = (
+                    f"/v2/{'groups' if kind == 'GroupMessage' else 'users'}/{openid}"
+                )
+                expires = await self._relationship(target, resource)
+                ready.append((target, resource, expires))
+            except Skipped as exc:
+                skip(target, str(exc))
+        if not ready:
+            return results
+
+        image = None
+        try:
+            if render is not None:
+                try:
+                    self._check(None)
+                    png = await render(event)
+                    self._check(None)
+                    image = await self._upload(png)
+                except Skipped as exc:
+                    for target, _, _ in ready:
+                        skip(target, str(exc))
+                    return results
+                except Exception as exc:
+                    logger.warning(
+                        f"[WebhookNotifier] provider=github reason=card_failed type={type(exc).__name__}"
+                    )
+                    if not fallback_to_text:
+                        results.extend(
+                            {"name": t.name, "ok": False, "error": "card_failed"}
+                            for t, _, _ in ready
+                        )
+                        return results
+            body = _message(event, text=render is None, image=image)
+            for target, resource, expires in ready:
+                try:
+                    if time.monotonic() >= expires:
+                        expires = await self._relationship(target, resource)
+
+                    def check() -> None:
+                        self._check(target)
+                        if time.monotonic() >= expires:
+                            raise Skipped("target_check_expired")
+
+                    response = await self._request(
+                        "POST", resource + "/messages", body, before_send=check
+                    )
+                    if not isinstance(response.get("id"), str) or not response["id"]:
+                        raise QQError()
+                    results.append({"name": target.name, "ok": True})
+                except Skipped as exc:
+                    skip(target, str(exc))
+                except Exception:
+                    results.append(
+                        {"name": target.name, "ok": False, "error": "send_failed"}
+                    )
+                    logger.error("[WebhookNotifier] provider=github reason=send_failed")
+            return results
+        finally:
+            if self._image_id:
+                cleanup = asyncio.create_task(self._delete())
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    await cleanup
+                    raise

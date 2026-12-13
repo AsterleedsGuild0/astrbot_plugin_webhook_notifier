@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hmac
 import secrets
 import uuid
@@ -56,6 +57,13 @@ def hash_token(server_secret: str, token: str) -> str:
         token.encode("utf-8"),
         sha256,
     ).hexdigest()
+
+
+def github_secret(server_secret: str, instance: str, token_hash: str) -> str:
+    """独立域派生可重建的签名密钥。单独持有 Registry 不能计算 Secret。"""
+    material = f"whn:github:v1\0{instance}\0{token_hash}".encode()
+    key = hmac.digest(server_secret.encode(), material, "sha256")
+    return TOKEN_PREFIX + base64.urlsafe_b64encode(key).decode().rstrip("=")
 
 
 def constant_time_compare(a: str, b: str) -> bool:

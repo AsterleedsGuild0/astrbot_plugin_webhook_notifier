@@ -8,6 +8,26 @@
 
 `v1.3.0` 历史发布范围与证据保留在对应章节，不将 2.0 新默认倒灌为历史 ZIP 的行为。各版本的验收范围见 [CHANGELOG](../CHANGELOG.md) 与[发布流程](release.md)；插件市场安装／更新尚未验证。
 
+## GitHub 仓库 Webhook
+
+`github` 只适配 `qq_official` WebSocket 私聊和普通群。一个仓库 Webhook 使用一个 Endpoint，不绑定仓库 ID，不向 GitHub 发起 API 请求。公私仓共用以下规则。请求体中的 `provider`、`target`、`target_alias` 不参与路由。
+
+| `X-GitHub-Event` | 投递条件与内容 | 跳转 |
+| --- | --- | --- |
+| `ping` | 验签后通知「已连通」，不检查忽略名单 | 仓库 |
+| `push` | 仅默认分支、非删除；推送人、分支、提交数、最多 10 条短 SHA 与首行，剩余显示「另有 N 条」 | 比较变更 |
+| `issues` | `opened`、`closed`、`reopened`；编号、标题、动作、操作者 | 议题 |
+| `issue_comment` | `created`；Issue 或 PR 编号、标题、评论人、前 200 字 | 评论、议题或 PR |
+| `pull_request` | `opened`、`closed`、`reopened`；编号、标题、动作、操作者。合并关闭只发一条「已合并」，另收到默认分支推送时单独通知 | PR |
+| `pull_request_review` | `submitted`；审查人和结论 | 审查、PR |
+| `pull_request_review_comment` | `created`；文件、评论人、前 200 字 | 行评论、PR |
+
+- `POST` 支持 `application/json` 和 `application/x-www-form-urlencoded` 的单个 `payload`，使用 UTF-8、无压缩。按 Endpoint Secret 对**解码前的完整字节**计算 HMAC-SHA256，以恒定时间比较 `X-Hub-Signature-256: sha256=<hex>`。不接受 Bearer、PAT 或仅 SHA-1。验签先于解析和事件过滤。缺签名或错误签名 `401`；不支持的媒体类型 `415`；超过 `server.body_limit_bytes`（默认 256 KiB）`413`；签名通过但正文、事件名或投递 ID 无效 `400`。
+- 每个 Endpoint 独立保存可重复的 `--ignore-sender` 名单（默认空），按 `sender.login` 不区分大小写匹配。忽略账号、未订阅的动作或事件、非默认分支、仅私聊且开关关闭均返回 `200 skipped`。Secret 仅通过创建者私聊交付，不单独保存明文；`rotate` 立即作废旧 Secret，同路径重建也不复用。
+- `202 accepted` 仅表示进入进程内队列（最多等待 64 条），不等待渲染、关系查询和 QQ 投递。满队列 `503`，不占用本次去重记录，可手工重投。按 Endpoint 实例和 `X-GitHub-Delivery` 去重；并发重复与缓存命中返回 `200 skipped`，不等待首条。完成后缓存 10 分钟，最多 2048 项，满时淘汰最久未使用的已完成项。轮换不改变实例。撤销或同名重建后不再向 QQ 提交旧任务。
+- 进程重启会丢失队列和去重记录；不持久化、不自动补发。[GitHub 不自动重投失败请求](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)。投递失败或策略跳过不改变已返回的 `202`。
+- `html_image` 使用内置卡片，只嵌入插件生成的 PNG，不加载评论图片。同一 Bot 的同次多目标通知共用一份 QQ 素材，最后一个目标处理完再删除，部分失败也会清理。清理失败不重发；渲染或上传失败时 `fallback_to_text=true` 降级为带按钮的 QQ Markdown，关闭则不发送。QQ 发送失败不重试。`text` 是带链接的纯文本，不渲染、不上传。私仓隐私、群接口白名单与操作步骤见[配置教程](end-to-end-setup.md#github-仓库通知)。
+
 ## v2.6.0：默认渲染模式改为 `html_image`
 
 - `_conf_schema.json` 的 `render_mode` 默认值由 `text` 改为 `html_image`；配置缺少该键时服务端同样按 `html_image` 处理，非法值仍按 `text` 处理。`fallback_to_text` 仍默认开启，图片渲染或发送失败时降级为纯文本。
@@ -16,7 +36,7 @@
 
 ## v2.0.0：默认 Provider 与通用定位
 
-- 插件以三 Provider 的通用 Webhook 通知能力定位；运行时支持集合由 `ProviderRegistry` 决定，当前注册 `markdown`、`omp`、`opencode`。命令校验查询实际注册表，帮助中的 Provider 选项按注册名称排序生成，不以单独的固定白名单为准。
+- 运行时支持集合由 `ProviderRegistry` 决定，当前注册 `markdown`、`omp`、`opencode`、`github`。命令校验查询实际注册表，帮助中的 Provider 选项按注册名称排序生成，不以单独的固定白名单为准。
 - `token new private`、`token new group <数字群号>` 和 `token new group current` 仅在未提供 `--provider` 时使用默认 `markdown`。成功创建私聊 Endpoint 或群待验证申请后，公开说明提醒默认 `markdown`、`event=markdown.message`，以及 OMP/OpenCode 需显式 `--provider`；独立 Token 消息不追加该提醒，创建错误也不提示成功。
 - 显式 flag 的不支持值、缺值、重复指定、`--provider=value` 或 flag 形式的值必须拒绝，不静默回退。OMP 使用 `--provider omp`，OpenCode 使用 `--provider opencode`；显式三种 Provider 均保持原有协议、鉴权、渲染与发送边界。
 - 旧持久化 Endpoint 记录仅在 **`provider` key 缺失**时按 `markdown` 读取；显式空字符串或 `null` 仍非法。显式历史 Provider 保留、不自动覆盖、不根据 payload 猜协议。依赖缺失字段的旧 OMP 调用必须创建显式 OMP Endpoint 并更新调用方 URL/Token。

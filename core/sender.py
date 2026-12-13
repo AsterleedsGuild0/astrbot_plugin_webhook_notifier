@@ -12,7 +12,8 @@ from astrbot.api.event import MessageChain
 from astrbot.api.message_components import Image, Plain
 from astrbot.api.star import Context
 
-from .models import EndpointRecord, TargetAlias
+from .models import EndpointRecord, NormalizedEvent, TargetAlias
+from .qq_delivery import QQDelivery, RenderCard, Skipped
 
 DeliveryAttemptCallback = Callable[[], None]
 
@@ -127,6 +128,41 @@ class Sender:
             if _should_skip_target(self, target)
         ]
         return skipped if len(skipped) == len(targets) else None
+
+    async def send_github(
+        self, endpoint: EndpointRecord, event: NormalizedEvent, *,
+        render: RenderCard | None, fallback_to_text: bool, is_current: Callable[[], bool],
+    ) -> list[dict[str, Any]]:
+        """按 Endpoint 所属平台实例投递，不根据请求内容或 adapter 类型挑选 Bot。"""
+        platform_id = endpoint.owner_platform_id
+
+        def resolve_http() -> Any:
+            platform = self._context.get_platform_inst(platform_id)
+            if platform is None:
+                return None
+            meta = platform.meta()
+            if meta.id != platform_id or meta.name != "qq_official":
+                return None
+            client = platform.get_client()
+            http = getattr(getattr(client, "api", None), "_http", None)
+            return None if getattr(http, "is_sandbox", False) else http
+
+        http = resolve_http() if is_current() else None
+
+        def check(target: TargetAlias | None) -> None:
+            if not is_current():
+                raise Skipped("endpoint_changed")
+            if http is None or resolve_http() is not http:
+                raise Skipped("adapter_capability_unknown")
+            if target is not None:
+                if target.umo.partition(":")[0] != platform_id:
+                    raise Skipped("target_scope_mismatch")
+                if _should_skip_target(self, target):
+                    raise Skipped("private_notifications_disabled")
+
+        return await QQDelivery(http, check).deliver(
+            endpoint.targets, event, render, fallback_to_text,
+        )
 
     async def send_text(
         self,

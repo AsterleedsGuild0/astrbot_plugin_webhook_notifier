@@ -38,7 +38,7 @@ class EndpointRecord:
     每条记录对应一个独立 endpoint/token 绑定关系。
     渲染模式（render_mode）属于插件全局配置，不在 endpoint 级保存；
     卡片主题（theme）是 endpoint 级设置，只有 OMP endpoint 可以不是浅色。
-    token 明文不持久化，只保存 token_hash。
+    token_hash 保存随机凭据的摘要；GitHub 用它作为轮换材料，另行派生 Secret。
     """
 
     name: str
@@ -59,6 +59,8 @@ class EndpointRecord:
     management_state: str = "managed"
     legacy_record_key: str | None = None
     theme: str = DEFAULT_CARD_THEME
+    github_instance: str = ""
+    ignore_senders: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,7 @@ class DeliveryAuthentication:
     error_code: str | None
     message: str
     record: EndpointRecord | None = None
+    provider: str | None = None
 
 
 @dataclass

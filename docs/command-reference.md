@@ -28,9 +28,9 @@
 | `<唤醒词>webhook_notifier` | 私聊、群聊 | 所有人 | `aiocqhttp`、`qq_official` | 查看完整状态 |
 | `<唤醒词>whn status` | 私聊、群聊 | 所有人 | `aiocqhttp`、`qq_official` | 查看状态 |
 | `<唤醒词>whn help` | 私聊、群聊 | 所有人 | `aiocqhttp`、`qq_official` | 查看图片或纯文本帮助 |
-| `<唤醒词>whn token new private [名称] [--provider <omp|opencode|markdown>] [--theme <light|dark>]` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 创建绑定当前私聊的 Endpoint |
+| `<唤醒词>whn token new private [名称] [--provider <provider>] [--theme <主题>] [--ignore-sender <账号>]` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 绑定当前私聊；GitHub 仅限 QQ 官方 Bot |
 | `<唤醒词>whn token new group <数字群号> [名称] [--provider <omp|opencode|markdown>] [--theme <light|dark>]` | 仅私聊 | 当前用户 | 仅 `aiocqhttp` | 发起预绑定数字群号的群验证 |
-| `<唤醒词>whn token new group current [名称] [--provider <omp|opencode|markdown>] [--theme <light|dark>]` | 仅私聊 | 当前用户 | 仅 `qq_official` | 发起“验证时绑定当前群”的群验证 |
+| `<唤醒词>whn token new group current [名称] [--provider <provider>] [--theme <主题>] [--ignore-sender <账号>]` | 仅私聊 | 当前用户 | 仅 `qq_official` | 发起“验证时绑定当前群”的群验证 |
 | `<唤醒词>whn token verify <request_id> <code>` | 仅目标群 | 群主或群管理员；`aiocqhttp` 还必须是原申请者 | `aiocqhttp`、`qq_official` | 完成群管理员验证阶段 |
 | `<唤醒词>whn token confirm <request_id>` | 仅私聊 | QQ 官方原 C2C 申请者 | 仅 `qq_official` | 确认群绑定、激活并领取 Token |
 | `<唤醒词>whn token list` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 列出当前平台 scope 内可见 Endpoint |
@@ -55,9 +55,13 @@
 <唤醒词>whn token new private <名称> --provider omp
 <唤醒词>whn token new private <名称> --provider opencode
 <唤醒词>whn token new private <名称> --provider markdown
+<唤醒词>whn token new private repo --provider github --ignore-sender example-user --ignore-sender example-app[bot]
+<唤醒词>whn token new group current team --provider github
 ```
 
-- 运行时支持集合以 `ProviderRegistry` 为权威；当前注册 `markdown`、`omp` 与 `opencode`，帮助中的选项由实际注册集合按名称排序生成。`markdown` 用于通用受限 Markdown 信息推送，仍复用 Endpoint Bearer、目标白名单、幂等和原有投递链路。
+- 运行时支持集合以 `ProviderRegistry` 为权威；当前注册 `github`、`markdown`、`omp` 与 `opencode`。后三者使用 Bearer Token。
+- `github` 仅限 QQ 官方 Bot（WebSocket）。私聊创建或群管理员 `verify` 后原申请者在同一 Bot 私聊 `confirm`，凭据单独显示为 `GitHub Secret: <SECRET>`。普通群还需 `bot_state` 接口白名单；私聊主动通知需开启 `enable_private_notifications`。
+- `--ignore-sender` 只用于创建 GitHub Endpoint，可重复，填写不带 `@` 的登录名；每个 Endpoint 默认不过滤，`token list` 可查看。除 `ping` 外按 `sender.login` 匹配，忽略大小写。事件、按钮、私仓隐私和投递限制见[GitHub 配置](end-to-end-setup.md#github-仓库通知)。
 - 自 `v2.0.0` 起，未提供 `--provider` 时默认 `markdown`。成功创建私聊 Endpoint 或两种平台的群待验证申请后，公开说明会提醒默认 `markdown`、`event=markdown.message`，以及 OMP/OpenCode 需显式 `--provider`；该提醒不进入独立 Token 消息，创建失败也不会提示成功。历史 `v1.3.0` 的默认行为不同，迁移边界见[公共契约](public-contract.md)。
 - 只要出现 `--provider`，就必须紧跟一个独立的非 flag 值；不支持的值、缺值、重复指定、`--provider=value` 或值以 `--` 开头都会明确拒绝，不会静默回退到默认值。
 - `--provider` 只用于 `token new`；rotate、revoke、delete、verify 和 confirm 不接受切换 provider 的参数。
@@ -131,7 +135,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 名称可省略，插件会使用默认名称。成功后：
 
 1. 正常命令回复给出名称、`Endpoint Path` 和前往 Plugin Page 复制 Base URL 的提示。
-2. 插件通过当前私聊事件单独发送一次只含 Bearer Token 的纯文本消息。
+2. 插件通过当前私聊事件单独发送一次只含 Bearer Token 或 GitHub Secret 的纯文本消息。
 3. Base URL、Endpoint Path 和 Token 需要在外部系统中分别保管和组合配置。
 
 若管理员未开启 `enable_private_notifications`，Endpoint 和 Token 仍会创建且可鉴权，但 Webhook 私聊状态通知会被安全跳过。该开关不影响命令回复和 Token 交付。
@@ -235,7 +239,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 <唤醒词>whn token rotate <ENDPOINT_NAME>
 ```
 
-成功后旧 Token 立即失效，新 Token 通过独立纯文本消息交付。该命令也用于：
+成功后旧凭据立即失效，新凭据通过独立纯文本消息交付。GitHub Endpoint 须同步更新仓库 Webhook 的 Secret，不要改 URL；删除后同名重建也要更换 Secret。该命令也用于：
 
 - aiocqhttp 群验证后的首次 Token 领取；
 - 创建、confirm 或上次 rotate 的 Token 消息发送失败后的恢复。
@@ -343,9 +347,9 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 以下仅演示参数位置：
 
 ```text
-<唤醒词>whn token new private <ENDPOINT_NAME> [--provider <omp|opencode|markdown>]
+<唤醒词>whn token new private <ENDPOINT_NAME> [--provider <github|omp|opencode|markdown>]
 <唤醒词>whn token new group <NUMERIC_GROUP_ID> <ENDPOINT_NAME> [--provider <omp|opencode|markdown>]
-<唤醒词>whn token new group current <ENDPOINT_NAME> [--provider <omp|opencode|markdown>]
+<唤醒词>whn token new group current <ENDPOINT_NAME> [--provider <github|omp|opencode|markdown>]
 <唤醒词>whn token verify <REQUEST_ID> <VERIFICATION_CODE>
 <唤醒词>whn token confirm <REQUEST_ID>
 <唤醒词>whn token rotate <ENDPOINT_NAME>

@@ -32,6 +32,7 @@ from .security import (
     generate_request_id,
     generate_token,
     generate_verification_code,
+    github_secret,
     hash_token,
     load_server_secret,
     verify_token,
@@ -321,6 +322,8 @@ class EndpointRegistry:
             legacy_record_key=data.get("legacy_record_key", legacy_key),
             # 旧记录没有 theme，按浅色读取，无需迁移。
             theme=data.get("theme", DEFAULT_CARD_THEME),
+            github_instance=data.get("github_instance", ""),
+            ignore_senders=data.get("ignore_senders", []),
         )
 
     def _validate_snapshot(
@@ -482,6 +485,18 @@ class EndpointRegistry:
             or not record.legacy_record_key
         ):
             raise RegistryLoadError("record legacy_record_key 非法")
+        if record.provider == "github":
+            if (
+                expected_management_state != MANAGED
+                or not isinstance(record.github_instance, str)
+                or not record.github_instance
+                or not isinstance(record.ignore_senders, list)
+                or not all(isinstance(login, str) and login for login in record.ignore_senders)
+                or (record.targets and _platform_from_targets(record.targets) != record.owner_platform_id)
+            ):
+                raise RegistryLoadError("GitHub endpoint 实例、过滤名单或目标 scope 非法")
+        elif record.github_instance or record.ignore_senders:
+            raise RegistryLoadError("只有 GitHub endpoint 可以设置 GitHub 专属字段")
         if record.theme not in CARD_THEMES:
             raise RegistryLoadError("record theme 非法")
         if record.provider != THEMED_PROVIDER and record.theme != DEFAULT_CARD_THEME:
@@ -509,7 +524,8 @@ class EndpointRegistry:
     ) -> bytes:
         def record_dict(record: EndpointRecord) -> dict[str, Any]:
             data = asdict(record)
-            data["targets"] = [asdict(target) for target in record.targets]
+            if record.provider != "github":
+                del data["github_instance"], data["ignore_senders"]
             return data
 
         raw = {
@@ -671,6 +687,13 @@ class EndpointRegistry:
             self._pending = pending
             return deepcopy(result)
 
+    def _issue_credential(self, record: EndpointRecord) -> str:
+        token = generate_token()
+        record.token_hash = hash_token(self._server_secret, token)
+        if record.provider == "github":
+            return github_secret(self._server_secret, record.github_instance, record.token_hash)
+        return token
+
     def create_private_endpoint(
         self,
         owner_platform_id: str,
@@ -680,10 +703,8 @@ class EndpointRegistry:
         description: str | None = None,
         provider: str = DEFAULT_PROVIDER,
         theme: str = DEFAULT_CARD_THEME,
+        ignore_senders: tuple[str, ...] = (),
     ) -> tuple[EndpointRecord, str]:
-        token_plain = generate_token()
-        token_hash_value = hash_token(self._server_secret, token_plain)
-
         def mutate(records, quarantine, pending):
             key = _record_key(owner_platform_id, owner_user_id, name)
             path = build_endpoint_path(owner_platform_id, owner_user_id, name)
@@ -700,7 +721,9 @@ class EndpointRegistry:
                 name=name,
                 path=path,
                 provider=provider,
-                token_hash=token_hash_value,
+                token_hash="",
+                github_instance=generate_request_id() if provider == "github" else "",
+                ignore_senders=list(ignore_senders),
                 token_hash_algorithm=TOKEN_HASH_ALGORITHM,
                 owner_user_id=owner_user_id,
                 targets=[TargetAlias(name="default", umo=target_umo)],
@@ -711,10 +734,9 @@ class EndpointRegistry:
                 theme=theme,
             )
             records[key] = record
-            return record
+            return record, self._issue_credential(record)
 
-        record = self._transaction(mutate)
-        return record, token_plain
+        return self._transaction(mutate)
 
     def create_group_pending(
         self,
@@ -726,6 +748,7 @@ class EndpointRegistry:
         description: str | None = None,
         provider: str = DEFAULT_PROVIDER,
         theme: str = DEFAULT_CARD_THEME,
+        ignore_senders: tuple[str, ...] = (),
     ) -> tuple[EndpointRecord, str, str]:
         request_id = generate_request_id()
         code = generate_verification_code()
@@ -758,6 +781,8 @@ class EndpointRegistry:
                 pending_request_id=request_id,
                 pending_expires_at=expires_at.isoformat(),
                 description=description or f"群聊 endpoint for {owner_user_id}",
+                github_instance=generate_request_id() if provider == "github" else "",
+                ignore_senders=list(ignore_senders),
                 owner_platform_id=owner_platform_id,
                 theme=theme,
             )
@@ -960,8 +985,7 @@ class EndpointRegistry:
                 or info.get("code_hash") != ""
             ):
                 return ("error", "验证请求数据无效，请重新申请", None)
-            token_plain = generate_token()
-            token_hash_value = hash_token(self._server_secret, token_plain)
+            token_plain = self._issue_credential(record)
             record.status = EndpointStatus.ACTIVE.value
             record.targets = [
                 TargetAlias(
@@ -969,7 +993,6 @@ class EndpointRegistry:
                     umo=f"{owner_platform_id}:GroupMessage:{verified_group_id}",
                 )
             ]
-            record.token_hash = token_hash_value
             record.pending_request_id = None
             record.pending_code = None
             record.pending_expires_at = None
@@ -1069,17 +1092,13 @@ class EndpointRegistry:
     def rotate_token(
         self, owner_platform_id: str, owner_user_id: str, name: str
     ) -> tuple[bool, str]:
-        token_plain = generate_token()
-        token_hash_value = hash_token(self._server_secret, token_plain)
-
         def mutate(records, quarantine, pending):
             record = records.get(_record_key(owner_platform_id, owner_user_id, name))
             if not record:
                 return (False, "endpoint 不存在")
             if record.status != EndpointStatus.ACTIVE.value:
                 return (False, "只有 active 状态的 endpoint 可以轮换 token")
-            record.token_hash = token_hash_value
-            return (True, token_plain)
+            return (True, self._issue_credential(record))
 
         return self._transaction(mutate)
 
@@ -1265,8 +1284,22 @@ class EndpointRegistry:
             and record.token_hash
         )
 
+    def is_current_github(self, snapshot: EndpointRecord) -> bool:
+        """轮换不换实例；撤销、重建或目标变更均禁止旧任务继续投递。"""
+        key = _record_key(snapshot.owner_platform_id, snapshot.owner_user_id, snapshot.name)
+        with self._lock:
+            record = self._records.get(key)
+            return bool(
+                record and record.provider == "github"
+                and record.github_instance == snapshot.github_instance
+                and record.targets == snapshot.targets
+                and record.status == EndpointStatus.ACTIVE.value
+                and record.revoked_at is None and record.token_hash
+            )
+
     def authenticate_delivery(
-        self, path: str, authorization_header: str | None
+        self, path: str, authorization_header: str | None, *,
+        body: bytes | None = None, signature: str | None = None,
     ) -> DeliveryAuthentication:
         normalized = path.lstrip("/")
         with self._lock:
@@ -1282,28 +1315,36 @@ class EndpointRegistry:
                 return DeliveryAuthentication(False, "not_found", "endpoint 未找到")
             if record.status == EndpointStatus.REVOKED.value:
                 return DeliveryAuthentication(
-                    False, "endpoint_revoked", "endpoint 已撤销"
+                    False, "endpoint_revoked", "endpoint 已撤销", provider=record.provider
                 )
             if (
                 record.status != EndpointStatus.ACTIVE.value
                 or record.revoked_at is not None
             ):
                 return DeliveryAuthentication(
-                    False, "endpoint_disabled", f"endpoint 状态: {record.status}"
+                    False, "endpoint_disabled", f"endpoint 状态: {record.status}", provider=record.provider
                 )
             if not record.token_hash:
                 return DeliveryAuthentication(
                     False,
                     "token_unclaimed",
                     "Token 尚未领取，请先在私聊中执行 token rotate",
+                    provider=record.provider,
                 )
+            if record.provider == "github":
+                if body is not None and signature and signature.isascii():
+                    secret = github_secret(self._server_secret, record.github_instance, record.token_hash)
+                    expected = "sha256=" + hmac.new(secret.encode(), body, sha256).hexdigest()
+                    if hmac.compare_digest(expected, signature):
+                        return DeliveryAuthentication(True, None, "ok", deepcopy(record), record.provider)
+                return DeliveryAuthentication(False, "invalid_signature", "GitHub 签名无效", provider=record.provider)
             if not authorization_header:
                 return DeliveryAuthentication(
-                    False, "missing_authorization", "缺少 Authorization 请求头"
+                    False, "missing_authorization", "缺少 Authorization 请求头", provider=record.provider
                 )
             if not authorization_header.startswith("Bearer "):
                 return DeliveryAuthentication(
-                    False, "invalid_token", "Authorization 格式必须为 Bearer <token>"
+                    False, "invalid_token", "Authorization 格式必须为 Bearer <token>", provider=record.provider
                 )
             bearer_token = authorization_header[7:].strip()
             if not verify_token(
@@ -1313,6 +1354,6 @@ class EndpointRegistry:
                 record.token_hash_algorithm,
             ):
                 return DeliveryAuthentication(
-                    False, "invalid_token", "Bearer Token 不匹配"
+                    False, "invalid_token", "Bearer Token 不匹配", provider=record.provider
                 )
-            return DeliveryAuthentication(True, None, "ok", deepcopy(record))
+            return DeliveryAuthentication(True, None, "ok", deepcopy(record), record.provider)

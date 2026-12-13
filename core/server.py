@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import inspect
 from datetime import datetime, timezone
@@ -10,6 +11,7 @@ from aiohttp import web
 from astrbot.api import logger
 
 from .display import DEFAULT_DISPLAY_TIMEZONE, create_display_context
+from .github import FORM_TYPE, GitHubProviderAdapter, GitHubSkip, decode_github
 from .idempotency import (
     ClaimResult,
     ClaimStatus,
@@ -46,6 +48,8 @@ from .renderer import (
 )
 from .template_registry import BUILT_IN_ID, ActiveTemplate, TemplateRegistry
 from .sender import DeliveryAttemptTracker, DeliveryContext, Sender
+
+GITHUB_QUEUE_CAPACITY = 64
 
 DEFAULT_RENDER_OPTIONS: dict[str, Any] = {
     "full_page": True,
@@ -141,13 +145,21 @@ class WebhookServer:
             warn=logger.warning,
         )
         self._idempotency_store = idempotency_store or IdempotencyStore()
+        self._github_store = IdempotencyStore()
+        self._github_queue: asyncio.Queue[tuple[EndpointRecord, NormalizedEvent, ClaimResult]] = (
+            asyncio.Queue(maxsize=GITHUB_QUEUE_CAPACITY)
+        )
+        self._github_worker: asyncio.Task[None] | None = None
+        self._closing = False
         self._app: web.Application | None = None
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
 
     async def start(self) -> None:
         """启动 HTTP 服务。"""
-        self._app = web.Application()
+        self._closing = False
+        # aiohttp 旧版对 >= client_max_size 拒绝；业务上限本身是合法大小。
+        self._app = web.Application(client_max_size=self._config.body_limit_bytes + 1)
 
         # 注册 POST 路由
         base = self._config.base_path.rstrip("/")
@@ -171,8 +183,18 @@ class WebhookServer:
 
     async def stop(self) -> None:
         """停止 HTTP 服务。"""
+        self._closing = True
         if self._site:
             await self._site.stop()
+            self._site = None
+        if self._github_worker:
+            self._github_worker.cancel()
+            await asyncio.gather(self._github_worker, return_exceptions=True)
+            self._github_worker = None
+        while not self._github_queue.empty():
+            _, _, claim = self._github_queue.get_nowait()
+            self._github_store.release(claim)
+            self._github_queue.task_done()
         if self._runner:
             await self._runner.cleanup()
         logger.info("[WebhookNotifier] HTTP 服务已停止")
@@ -274,7 +296,7 @@ class WebhookServer:
     ) -> web.Response:
         # 1. 检查 Content-Type
         content_type = request.content_type or ""
-        if content_type not in ("application/json",) and not content_type.endswith(
+        if content_type not in ("application/json", FORM_TYPE) and not content_type.endswith(
             "+json"
         ):
             return self._error_response(
@@ -300,6 +322,8 @@ class WebhookServer:
         # 3. 读取 body（带大小限制）
         try:
             body_bytes = await request.read()
+        except web.HTTPRequestEntityTooLarge:
+            return self._error_response(413, "payload_too_large", "请求体超过大小限制", request_id)
         except Exception:
             return self._error_response(
                 400, "invalid_json", "读取请求体失败", request_id
@@ -313,30 +337,31 @@ class WebhookServer:
                 request_id,
             )
 
-        # 4. 解析 JSON
-        try:
-            body = json.loads(body_bytes)
-        except json.JSONDecodeError:
-            return self._error_response(
-                400, "invalid_json", "JSON 解析失败", request_id
-            )
-
-        if not isinstance(body, dict):
-            return self._error_response(
-                400, "invalid_payload", "请求体必须是 JSON object", request_id
-            )
-
-        # 5. 提取 endpoint 路径
+        # Registry 一次选定 Endpoint、鉴权方式和目标快照。GitHub 未验签不解码。
         base = self._config.base_path.rstrip("/")
         path = request.path
         endpoint_path = (
             path[len(base) :].lstrip("/") if path.startswith(base) else path.lstrip("/")
         )
-
-        # 6. Registry 在单一接口中保持 header/path/status/token 的既有错误优先级。
         auth = self._registry.authenticate_delivery(
-            endpoint_path, request.headers.get("Authorization")
+            endpoint_path, request.headers.get("Authorization"),
+            body=body_bytes, signature=request.headers.get("X-Hub-Signature-256"),
         )
+        github = auth.provider == "github"
+        if github:
+            if (content_type not in ("application/json", FORM_TYPE)
+                    or request.headers.get("Content-Encoding", "identity").lower() != "identity"):
+                return self._error_response(415, "unsupported_media_type", "GitHub 媒体类型或编码不支持", request_id)
+        else:
+            # 其他 Provider 保持原有的媒体类型、JSON 和鉴权错误优先级。
+            if content_type == FORM_TYPE:
+                return self._error_response(415, "unsupported_media_type", "不支持表单", request_id)
+            try:
+                body = json.loads(body_bytes)
+            except (ValueError, RecursionError):
+                return self._error_response(400, "invalid_json", "JSON 解析失败", request_id)
+            if not isinstance(body, dict):
+                return self._error_response(400, "invalid_payload", "请求体必须是 JSON object", request_id)
         if not auth.authorized:
             status = 404 if auth.error_code == "not_found" else 401
             if auth.error_code in {
@@ -376,6 +401,11 @@ class WebhookServer:
                 request_id,
                 retryable=True,
             )
+
+        if github:
+            if not isinstance(adapter, GitHubProviderAdapter):
+                return self._error_response(500, "provider_unavailable", "GitHub adapter 不可用", request_id)
+            return self._accept_github(request, request_id, endpoint, adapter, body_bytes)
 
         # 8. 通过 adapter 解析并标准化事件
         request_time = datetime.now(timezone.utc).isoformat()
@@ -433,6 +463,78 @@ class WebhookServer:
         return await self._dispatch_event(
             event, endpoint, payload_target_alias, request_id
         )
+
+    def _accept_github(
+        self, request: web.Request, request_id: str, endpoint: EndpointRecord,
+        adapter: GitHubProviderAdapter, body: bytes,
+    ) -> web.Response:
+        def skipped(reason: str) -> web.Response:
+            return web.json_response({
+                "code": 0, "message": "skipped",
+                "data": {"request_id": request_id, "provider": "github", "skipped": True,
+                         "skip_reason": reason, "retryable": False, "delivered": False},
+            })
+
+        try:
+            event = adapter.parse(
+                headers={
+                    "x-github-event": request.headers.get("X-GitHub-Event", ""),
+                    "x-github-delivery": request.headers.get("X-GitHub-Delivery", ""),
+                },
+                payload=decode_github(body, request.content_type),
+                received_at=datetime.now(timezone.utc).isoformat(),
+                ignore_senders=endpoint.ignore_senders,
+            )
+        except GitHubSkip as exc:
+            return skipped(str(exc))
+        except ProviderError as exc:
+            return self._error_response(400, exc.code, str(exc), request_id)
+        if self._sender.preflight_private_notification_policy(endpoint):
+            return skipped("private_notifications_disabled")
+        if self._closing:
+            return self._error_response(503, "shutting_down", "服务正在关闭", request_id, retryable=True)
+
+        # 同一个事件循环中 claim 和 put_nowait 之间不让出控制权。重复请求不等待投递。
+        claim = self._github_store.claim(make_idempotency_key(
+            endpoint_provider=endpoint.provider, endpoint_path=endpoint.path,
+            event_name="delivery", event_id=event.id,
+            session_scope=endpoint.github_instance, target_alias=None,
+        ))
+        if claim.status in (ClaimStatus.WAITER, ClaimStatus.REPLAY):
+            return self._build_idempotency_skip_response(request_id, event)
+        if claim.status == ClaimStatus.CAPACITY or self._github_queue.full():
+            self._github_store.release(claim)
+            return self._error_response(503, "queue_full", "投递队列已满", request_id, retryable=True)
+        self._github_queue.put_nowait((endpoint, event, claim))
+        if self._github_worker is None or self._github_worker.done():
+            self._github_worker = asyncio.create_task(self._deliver_github())
+        return web.json_response({
+            "code": 0, "message": "accepted",
+            "data": {"request_id": request_id, "provider": "github", "queued": True,
+                     "delivered": False, "retryable": False},
+        }, status=202)
+
+    async def _deliver_github(self) -> None:
+        while not self._closing and not self._github_queue.empty():
+            endpoint, event, claim = self._github_queue.get_nowait()
+            try:
+                await self._sender.send_github(
+                    endpoint, event,
+                    render=self._github_image if self._get_render_mode() == "html_image" else None,
+                    fallback_to_text=self._get_fallback_to_text(),
+                    is_current=lambda: not self._closing and self._registry.is_current_github(endpoint),
+                )
+            except Exception as exc:
+                # 不把 QQ 响应、素材地址、载荷或异常正文写入日志。
+                logger.error(f"[WebhookNotifier] provider=github reason=delivery_failed type={type(exc).__name__}")
+            finally:
+                self._github_store.finalize(claim)
+                self._github_queue.task_done()
+
+    async def _github_image(self, event: NormalizedEvent) -> str | bytes:
+        template = ActiveTemplate(BUILT_IN_ID, "Built-in", DEFAULT_HTML_TEMPLATE, 812, 0, "")
+        image, _ = await self._render_image_attempt(event, template, "github")
+        return image
 
     async def _dispatch_event(
         self,
@@ -1074,6 +1176,9 @@ class WebhookServer:
             _raise_render_failure("template_render_failed", "HTML 模板渲染失败", exc)
         render_options = self._get_render_options()
         render_options["viewport_width"] = template.canvas_width
+        if event.provider == "github":
+            render_options.update(type="png", viewport_height=240, full_page=True)
+            render_options.pop("quality", None)
         try:
             image_result = await self._html_render(
                 "{{ rendered_html | safe }}",

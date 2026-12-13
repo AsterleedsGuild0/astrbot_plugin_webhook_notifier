@@ -1,0 +1,417 @@
+"""Loopback HTTP through the registered plugin; QQ network boundary only is synthetic."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import re
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from urllib.parse import urlencode
+
+import aiohttp
+import pytest
+import pytest_asyncio
+
+from astrbot.api import AstrBotConfig
+from astrbot.api.star import Context, StarTools
+
+from .test_command_security import (
+    CommandEvent,
+    QQOfficialCommandEvent,
+    collect,
+    sent_credential,
+)
+from .test_github import payload_for
+from .test_github_qq import BotHTTP, USER, GROUP, DELETE, platform, png_bytes
+
+from astrbot_plugin_webhook_notifier.core import qq_delivery, server
+from astrbot_plugin_webhook_notifier.main import WebhookNotifierPlugin
+
+BOT = "qq-bot-a"
+JSON = "application/json"
+FORM = "application/x-www-form-urlencoded"
+
+
+def event(command, *, bot=BOT, user="person", group=False, role="admin"):
+    item = QQOfficialCommandEvent(
+        "whn token " + command,
+        private=not group,
+        sender_id=user,
+        raw_data={
+            "group_openid": "group-id",
+            "author": {"member_openid": user, "member_role": role},
+        },
+    )
+    item.get_platform_id = lambda: bot
+    item.unified_msg_origin = (
+        f"{bot}:GroupMessage:group-id" if group else f"{bot}:FriendMessage:{user}"
+    )
+    return item
+
+
+async def issue(plugin, command, *, bot=BOT):
+    item = event(command, bot=bot)
+    results = await collect(plugin, item)
+    assert len(results) == 1 and "Endpoint Path" in results[0].text
+    credential = sent_credential(item)
+    assert credential.startswith("GitHub Secret: ")
+    secret = credential.removeprefix("GitHub Secret: ")
+    assert secret not in results[0].text and "Bearer" not in results[0].text
+    return secret
+
+
+def raw(kind="issue_comment"):
+    data = payload_for(kind)
+    data.update(provider="omp", target="intruder", target_alias="intruder")
+    return json.dumps(data, indent=2, ensure_ascii=False).encode() + b"\n"
+
+
+def signed(body, secret):
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+class Harness:
+    def __init__(self, tmp_path, session):
+        self.path = tmp_path
+        self.session = session
+        self.http = BotHTTP()
+        self.other = BotHTTP()
+        self.context = Context()
+        self.context.get_platform_inst = {
+            BOT: platform(self.http, BOT),
+            "other": platform(self.other, "other"),
+        }.get
+        self.config = AstrBotConfig(
+            server={"host": "127.0.0.1", "port": 0, "body_limit_bytes": 4096},
+            render_mode="text",
+            enable_private_notifications=True,
+        )
+
+    async def start(self):
+        self.plugin = WebhookNotifierPlugin(self.context, self.config)
+        await self.plugin.initialize()
+
+    async def create(self, name="repo", *, bot=BOT, options=""):
+        return await issue(
+            self.plugin, f"new private {name} --provider github {options}", bot=bot
+        )
+
+    def record(self, name="repo", bot=BOT):
+        return self.plugin._registry.get_scoped(bot, "person", name)
+
+    async def post(
+        self,
+        secret,
+        *,
+        kind="issue_comment",
+        data=None,
+        delivery="delivery",
+        media=JSON,
+        name="repo",
+        bot=BOT,
+        headers=None,
+        chunked=False,
+    ):
+        body = raw(kind) if data is None else data
+        fields = {
+            "Content-Type": media,
+            "X-GitHub-Event": kind,
+            "X-GitHub-Delivery": delivery,
+        }
+        if secret is not None:
+            fields["X-Hub-Signature-256"] = signed(body, secret)
+        fields.update(headers or {})
+        port = self.plugin._server._runner.addresses[0][1]
+        url = f"http://127.0.0.1:{port}/webhook/{self.record(name, bot).path}"
+        async with self.session.post(
+            url, headers=fields, data=body, chunked=True if chunked else None
+        ) as resp:
+            return resp.status, await resp.json()
+
+    async def drain(self):
+        await asyncio.wait_for(self.plugin._server._github_queue.join(), 3)
+
+
+@pytest_asyncio.fixture
+async def whn(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        StarTools, "get_data_dir", staticmethod(lambda plugin_name: str(tmp_path))
+    )
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as session:
+        app = Harness(tmp_path, session)
+        await app.start()
+        try:
+            yield app
+        finally:
+            await app.plugin.terminate()
+
+
+@pytest.mark.asyncio
+async def test_signed_json_form_scope_and_real_reload(whn, caplog):
+    secret = await whn.create(options="--ignore-sender Me --ignore-sender Actions[bot]")
+    other = await whn.create(bot="other", options="--ignore-sender Author")
+    assert secret != other
+    await whn.plugin.terminate()
+    await whn.start()
+    assert whn.record().ignore_senders == ["me", "actions[bot]"]
+    assert secret not in (whn.path / "webhook_tokens.json").read_text()
+    body = raw()
+    form = urlencode({"payload": body.decode()}).encode()
+    for data, media, delivery in [(body, JSON, "a"), (form, FORM, "b")]:
+        status, result = await whn.post(
+            secret, data=data, media=media + "; charset=utf-8", delivery=delivery
+        )
+        assert (
+            status == 202
+            and result["message"] == "accepted"
+            and result["data"]["queued"]
+        )
+    await whn.drain()
+    first, second = whn.http.messages
+    assert first == second and "example/project · Issue #43" in first["content"]
+    assert whn.http.paths == [USER + "/info", USER + "/messages"] * 2
+    status, result = await whn.post(other, bot="other", delivery="a")
+    assert status == 200 and result["data"]["skip_reason"] == "ignored_sender"
+    assert (await whn.post(other, bot="other", delivery="a", kind="ping"))[0] == 202
+    await whn.drain()
+    assert len(whn.other.messages) == 1 and "已连通" in whn.other.messages[0]["content"]
+    assert secret not in caplog.text and other not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_signature_before_decode_and_filter_and_media_size_limits(whn):
+    secret = await whn.create()
+    other = await whn.create("second")
+    body = raw()
+    form = urlencode({"payload": body.decode()}).encode()
+    signature = {"X-Hub-Signature-256": signed(body, secret)}
+    for kwargs in [
+        {},
+        {
+            "headers": {
+                "X-Hub-Signature": "sha1="
+                + hmac.new(secret.encode(), body, "sha1").hexdigest()
+            }
+        },
+        {"headers": {"Authorization": f"Bearer {secret}"}},
+        {"data": b"not-json"},
+        {"kind": "release"},
+        {"data": body.rstrip(), "headers": signature},
+        {"media": FORM, "data": form, "headers": signature},
+    ]:
+        assert (await whn.post(None, **kwargs))[0] == 401
+    assert (await whn.post(other))[0] == 401
+    assert (await whn.post(secret, kind="release"))[0] == 200
+    assert (await whn.post(secret, delivery=""))[0] == 400
+    assert (await whn.post(secret, data=b"not-json"))[0] == 400
+    for malformed in (b"other=value", b"payload={}&payload={}", b"payload=%FF"):
+        assert (await whn.post(secret, media=FORM, data=malformed))[0] == 400
+    for media in ("text/plain", "application/vendor+json"):
+        assert (await whn.post(secret, media=media))[0] == 415
+    for chunked in (False, True):
+        assert (await whn.post(secret, data=body.ljust(4097), chunked=chunked))[
+            0
+        ] == 413
+    await whn.drain()
+    assert not whn.http.calls
+    assert (await whn.post(secret, data=body.ljust(4096), chunked=True))[0] == 202
+    await whn.drain()
+    assert len(whn.http.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_rotate_recreate_and_endpoint_dedupe_identity(whn):
+    initial = await whn.create()
+    path = whn.record().path
+    assert (await whn.post(initial))[0] == 202
+    await whn.drain()
+    rotated = await issue(whn.plugin, "rotate repo")
+    assert (await whn.post(initial, delivery="old"))[0] == 401
+    assert (await whn.post(rotated))[0] == 200
+    await whn.plugin.terminate()
+    await whn.start()
+    assert (await whn.post(initial))[0] == 401
+    assert (await whn.post(rotated))[0] == 202
+    await whn.drain()
+    await collect(whn.plugin, event("revoke repo"))
+    assert (await whn.post(rotated))[0] == 403
+    assert (await whn.post(rotated, media=FORM, data=b"payload=%7B%7D"))[0] == 403
+    await collect(whn.plugin, event("delete repo"))
+    fresh = await whn.create()
+    assert whn.record().path == path and len({initial, rotated, fresh}) == 3
+    assert (await whn.post(rotated))[0] == 401
+    assert (await whn.post(fresh))[0] == 202
+    await whn.drain()
+    assert len(whn.http.messages) == 3
+
+
+@pytest.mark.asyncio
+async def test_official_group_verification_and_owner_only_secret(whn):
+    request = event("new group current team --provider github --ignore-sender Me")
+    (summary,) = await collect(whn.plugin, request)
+    assert not request.sent_chains
+    request_id = re.search(r"请求 ID: (\S+)", summary.text)[1]
+    code = re.search(r"验证码: (\S+)", summary.text)[1]
+    assert not whn.record("team").token_hash
+    verify = f"verify {request_id} {code}"
+    confirm = f"confirm {request_id}"
+    for target in [
+        event(verify, bot="other", group=True),
+        event(verify, group=True, role="member"),
+        event(confirm),
+    ]:
+        (result,) = await collect(whn.plugin, target)
+        assert "❌" in result.text and not target.sent_chains
+    admin = event(verify, group=True, user="admin")
+    (result,) = await collect(whn.plugin, admin)
+    assert (
+        confirm in result.text
+        and not admin.sent_chains
+        and not whn.record("team").token_hash
+    )
+    for target in [
+        event(confirm, group=True),
+        event(confirm, user="other"),
+        event(confirm, bot="other"),
+    ]:
+        await collect(whn.plugin, target)
+        assert not target.sent_chains
+    secret = await issue(whn.plugin, confirm)
+    assert whn.record("team").ignore_senders == ["me"]
+    assert (await whn.post(secret, name="team"))[0] == 202
+    await whn.drain()
+    assert whn.http.paths == [GROUP + "/bot_state", GROUP + "/messages"]
+    again = event(confirm)
+    await collect(whn.plugin, again)
+    assert not again.sent_chains
+
+
+@pytest.mark.asyncio
+async def test_unsupported_commands_and_private_switch(whn):
+    for target in [
+        CommandEvent("whn token new private bad --provider github", private=True),
+        event("new private bad --ignore-sender author"),
+        event("new private bad --provider github --ignore-sender"),
+        event("new private bad --provider github --ignore-sender=me"),
+        event("new private bad --provider github --ignore-sender --theme dark"),
+        event("new private bad --provider github", group=True),
+    ]:
+        (result,) = await collect(whn.plugin, target)
+        assert "❌" in result.text and not target.sent_chains
+    assert not whn.plugin._registry.list_all_for_admin()
+    whn.plugin._sender._enable_private_notifications = False
+    secret = await whn.create()
+    status, result = await whn.post(secret)
+    assert (
+        status == 200
+        and result["data"]["skip_reason"] == "private_notifications_disabled"
+    )
+    await whn.drain()
+    assert not whn.http.calls
+
+
+@pytest.mark.asyncio
+async def test_concurrent_replay_queue_full_and_release(whn, monkeypatch):
+    monkeypatch.setattr(server, "GITHUB_QUEUE_CAPACITY", 1)
+    whn.http.block = USER + "/messages"
+    secret = await whn.create()
+    responses = await asyncio.gather(*(whn.post(secret) for _ in range(8)))
+    assert sorted(status for status, _ in responses) == [200] * 7 + [202]
+    await asyncio.wait_for(whn.http.entered.wait(), 2)
+    assert (await whn.post(secret, delivery="two"))[0] == 202
+    assert (await whn.post(secret, delivery="two"))[0] == 200
+    assert (await whn.post(secret, delivery="three"))[0] == 503
+    whn.http.resume.set()
+    await whn.drain()
+    assert (await whn.post(secret, delivery="three"))[0] == 202
+    assert (await whn.post(secret))[0] == 200
+    await whn.drain()
+    assert len(whn.http.messages) == 3
+
+
+@pytest.mark.asyncio
+async def test_delivery_cache_expires_after_processing(whn, monkeypatch):
+    secret = await whn.create()
+    clock = [1]
+    store = whn.plugin._server._github_store
+    monkeypatch.setattr(store, "_clock", lambda: clock[0])
+    assert (await whn.post(secret))[0] == 202
+    await whn.drain()
+    clock[0] += store.ttl_seconds - 1
+    assert (await whn.post(secret))[0] == 200
+    clock[0] += 1
+    assert (await whn.post(secret))[0] == 202
+    await whn.drain()
+    assert len(whn.http.messages) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rebuild", [False, True])
+async def test_revocation_during_render_drops_running_and_queued_work(whn, rebuild):
+    whn.config["render_mode"] = "html_image"
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def render(template, data, **kwargs):
+        assert "example/project · Issue #43" in data["rendered_html"]
+        started.set()
+        await resume.wait()
+        return png_bytes()
+
+    whn.plugin.html_render = render
+    secret = await whn.create()
+    assert (await whn.post(secret))[0] == 202
+    await asyncio.wait_for(started.wait(), 3)
+    assert (await whn.post(secret, delivery="queued"))[0] == 202
+    await collect(whn.plugin, event("revoke repo"))
+    if rebuild:
+        await collect(whn.plugin, event("delete repo"))
+        await whn.create()
+    resume.set()
+    await whn.drain()
+    assert whn.http.paths == [USER + "/info"]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_blocked_send_and_cleans_uploaded_card(
+    whn, monkeypatch, tmp_path
+):
+    whn.config["render_mode"] = "html_image"
+    whn.http.block = USER + "/messages"
+    png = png_bytes()
+    path = tmp_path / "render.png"
+    path.write_bytes(png)
+    seen = []
+
+    async def render(template, data, **kwargs):
+        seen.append((data["rendered_html"], kwargs))
+        return str(path)
+
+    @asynccontextmanager
+    async def put(url, **kwargs):
+        yield SimpleNamespace(
+            status=200, headers={"ETag": hashlib.md5(kwargs["data"]).hexdigest()}
+        )
+
+    @asynccontextmanager
+    async def session(**kwargs):
+        yield SimpleNamespace(put=put)
+
+    monkeypatch.setattr(qq_delivery, "aiohttp", SimpleNamespace(ClientSession=session))
+    whn.plugin.html_render = render
+    secret = await whn.create()
+    assert (await whn.post(secret))[0] == 202
+    await asyncio.wait_for(whn.http.entered.wait(), 3)
+    assert (await whn.post(secret, delivery="queued"))[0] == 202
+    await asyncio.wait_for(whn.plugin.terminate(), 3)
+    await whn.drain()
+    assert not whn.plugin._server.running and whn.http.paths[-1] == DELETE
+    assert (
+        len(whn.http.messages) == len(seen) == 1
+        and whn.http.messages[0]["msg_type"] == 2
+    )
+    html, options = seen[0]
+    assert "Writer" in html and "example/project · Issue #43" in html
+    assert options["return_url"] is False and options["options"]["type"] == "png"

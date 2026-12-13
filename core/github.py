@@ -1,0 +1,192 @@
+"""GitHub repository Webhooks: decode signed bytes, keep only notification fields."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Sequence
+from typing import Any
+from urllib.parse import parse_qs
+
+from .models import NormalizedEvent
+from .providers import ProviderAdapter, ProviderError
+
+FORM_TYPE = "application/x-www-form-urlencoded"
+_ACTIONS = {
+    "issues": {"opened", "closed", "reopened"},
+    "pull_request": {"opened", "closed", "reopened"},
+    "issue_comment": {"created"},
+    "pull_request_review": {"submitted"},
+    "pull_request_review_comment": {"created"},
+}
+
+
+class GitHubSkip(Exception):
+    """An authenticated delivery that does not need a notification."""
+
+
+def decode_github(body: bytes, media_type: str) -> dict[str, Any]:
+    try:
+        text = body.decode("utf-8")
+        if media_type == FORM_TYPE:
+            fields = parse_qs(
+                text, keep_blank_values=True, strict_parsing=True, errors="strict"
+            )
+            if len(fields.get("payload", ())) != 1:
+                raise ValueError
+            text = fields["payload"][0]
+        payload = json.loads(text)
+        if not isinstance(payload, dict):
+            raise ValueError
+        return payload
+    except (ValueError, RecursionError) as exc:
+        raise ProviderError("invalid_payload", "GitHub 请求体格式错误") from exc
+
+
+def _object(parent: dict, key: str) -> dict:
+    value = parent.get(key)
+    if not isinstance(value, dict):
+        raise ProviderError("invalid_payload", f"缺少 GitHub 对象 {key}")
+    return value
+
+
+def _text(parent: dict, key: str) -> str:
+    value = parent.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ProviderError("invalid_payload", f"缺少 GitHub 字段 {key}")
+    return value
+
+
+def _link(label: str, url: str) -> dict[str, str]:
+    if not isinstance(url, str) or not re.fullmatch(
+        r"https://github\.com/[^\s\\<>]+", url
+    ):
+        raise ProviderError("invalid_payload", "GitHub 链接无效")
+    return {"label": label, "url": url}
+
+
+def _field(label: str, value: str) -> dict[str, str]:
+    return {"label": label, "value": value}
+
+
+def _push(event: NormalizedEvent, payload: dict, repository: dict, sender: str) -> None:
+    branch = _text(repository, "default_branch")
+    if payload.get("deleted") or payload.get("ref") != f"refs/heads/{branch}":
+        raise GitHubSkip("branch_filtered")
+    commits = payload.get("commits")
+    if not isinstance(commits, list):
+        raise ProviderError("invalid_payload", "GitHub commits 必须是数组")
+    count = payload.get("size", len(commits))
+    if type(count) is not int or count < len(commits):
+        raise ProviderError("invalid_payload", "GitHub 提交数量无效")
+    pusher = (
+        _text(_object(payload, "pusher"), "name") if "pusher" in payload else sender
+    )
+    event.title += " · 推送"
+    event.summary = f"{pusher} 推送到 {branch} · {count} 条提交"
+    event.links = [_link("查看变更", _text(payload, "compare"))]
+    for commit in commits[:10]:
+        if not isinstance(commit, dict):
+            raise ProviderError("invalid_payload", "GitHub 提交格式错误")
+        sha = _text(commit, "id")[:7]
+        message = commit.get("message")
+        if not isinstance(message, str):
+            raise ProviderError("invalid_payload", "GitHub 提交信息无效")
+        message = message.partition("\n")[0].rstrip("\r") or "（无提交信息）"
+        event.fields.append(_field(sha, message))
+    if count > len(event.fields):
+        event.fields.append(_field("其余提交", f"另有 {count - len(event.fields)} 条"))
+    if not count:
+        event.fields.append(_field("分支", branch))
+
+
+class GitHubProviderAdapter(ProviderAdapter):
+    provider = "github"
+
+    def parse(
+        self,
+        *,
+        headers: dict[str, str],
+        payload: dict[str, Any],
+        received_at: str,
+        ignore_senders: Sequence[str] = (),
+    ) -> NormalizedEvent:
+        kind = headers.get("x-github-event", "")
+        delivery = headers.get("x-github-delivery", "").strip()
+        if not kind or not delivery:
+            raise ProviderError("invalid_headers", "缺少 GitHub 事件名或投递 ID")
+        action = payload.get("action")
+        if kind not in ("ping", "push"):
+            if kind not in _ACTIONS:
+                raise GitHubSkip("unsupported_event")
+            if not isinstance(action, str) or action not in _ACTIONS[kind]:
+                raise GitHubSkip("action_filtered")
+        sender = ""
+        if kind != "ping":
+            sender = _text(_object(payload, "sender"), "login")
+            if sender.lower() in ignore_senders:
+                raise GitHubSkip("ignored_sender")
+        repo = _object(payload, "repository")
+        name = _text(repo, "full_name")
+        event = NormalizedEvent(
+            provider=self.provider,
+            event=kind,
+            id=delivery,
+            emitted_at=received_at,
+            title=name,
+            status="info",
+            source={"name": "GitHub"},
+            actor={"name": sender},
+        )
+        if kind == "ping":
+            event.title += " · 已连通"
+            event.status = "success"
+            event.fields = [_field("Webhook", "签名验证通过")]
+            event.links = [
+                _link("查看仓库", repo.get("html_url") or f"https://github.com/{name}")
+            ]
+            return event
+        if kind == "push":
+            _push(event, payload, repo, sender)
+            return event
+
+        item = _object(
+            payload, "issue" if kind in ("issues", "issue_comment") else "pull_request"
+        )
+        is_pr = "pull_request" in item or kind.startswith("pull_request")
+        number = item.get("number", payload.get("number"))
+        if type(number) is not int or number <= 0:
+            raise ProviderError("invalid_payload", "GitHub 编号无效")
+        event.title += f" · {'PR' if is_pr else 'Issue'} #{number}"
+        event.summary = _text(item, "title")
+        event.links = [
+            _link("查看 PR" if is_pr else "查看议题", _text(item, "html_url"))
+        ]
+        if kind in ("issues", "pull_request"):
+            verb = {"opened": "新建", "closed": "已关闭", "reopened": "重新打开"}[
+                action
+            ]
+            if is_pr and action == "closed":
+                verb = "已合并" if item.get("merged") is True else "已关闭（未合并）"
+            event.fields = [_field("动作", verb), _field("操作者", sender)]
+        elif kind == "pull_request_review":
+            review = _object(payload, "review")
+            state = _text(review, "state").lower()
+            verdict = {
+                "approved": "通过",
+                "changes_requested": "要求修改",
+                "commented": "评论",
+            }
+            event.fields = [
+                _field("审查结论", verdict.get(state, state)),
+                _field("审查人", _text(_object(review, "user"), "login")),
+            ]
+            event.links.insert(0, _link("查看审查", _text(review, "html_url")))
+        else:
+            comment = _object(payload, "comment")
+            event.fields = [_field("评论人", _text(_object(comment, "user"), "login"))]
+            if kind == "pull_request_review_comment":
+                event.fields.append(_field("文件", _text(comment, "path")))
+            event.fields.append(_field("评论", _text(comment, "body")[:200]))
+            event.links.insert(0, _link("查看评论", _text(comment, "html_url")))
+        return event

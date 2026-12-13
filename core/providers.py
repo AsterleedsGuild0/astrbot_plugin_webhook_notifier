@@ -23,11 +23,7 @@ class ProviderError(Exception):
 
 
 class ProviderAdapter(ABC):
-    """Provider adapter 首版契约。
-
-    首版不做 provider 专属鉴权 hook，统一复用 Endpoint Bearer。
-    Adapter 不接触 Token、Endpoint 目标地址、renderer 或 sender。
-    """
+    """解析已按 Endpoint 鉴权和解码的事件；不接触凭据、路由或投递。"""
 
     @property
     @abstractmethod
