@@ -427,7 +427,7 @@ async def test_revocation_during_render_drops_running_and_queued_work(whn, rebui
 
     async def render(template, data, *, umo=None, **kwargs):
         assert umo == f"{BOT}:FriendMessage:person"
-        assert "example/project · Issue #43" in data["rendered_html"]
+        assert "Issue 新评论" in data["rendered_html"]
         started.set()
         await resume.wait()
         return png_bytes()
@@ -505,5 +505,7 @@ async def test_shutdown_cancels_delivery_and_cleans_known_material(
     else:
         assert not whn.http.messages
     html, options = seen[0]
-    assert "Writer" in html and "example/project · Issue #43" in html
+    assert "Writer" in html and "Issue 新评论" in html and "example/project" in html
+    assert "#43" in html and "解决渲染问题" in html and "<blockquote>" in html
+    assert "详细信息" not in html and "生成时间" not in html
     assert options["return_url"] is False and options["options"]["type"] == "png"

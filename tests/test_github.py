@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import re
+from html import unescape
+
 import pytest
 
 from core.github import GitHubProviderAdapter, GitHubSkip
 from core.providers import ProviderError
-from core.renderer import render_html_default
+from core.display import create_display_context
+from core.github_card import github_card_template
+from core.renderer import render_html_data, render_html_default, render_html_template
 from core.qq_delivery import _message
 
 REPO = "https://github.com/example/project"
@@ -172,8 +177,10 @@ def test_historical_delivery_shows_action_time_not_redelivery(
     event = parse(kind, payload)
     html = render_html_default(event)
     assert event.emitted_at == "2022-04-10T03:04:05Z"
-    assert "事件时间：</span>2022-04-10 11:04:05" in html
-    assert "接收时间：" not in html and "2026-12-01 16:00:00" not in html
+    assert "<time>2022-04-10 11:04</time>" in html
+    assert "接收时间" not in html and "2026-12-01" not in html
+    utc = render_html_default(event, create_display_context("UTC"))
+    assert "<time>2022-04-10 03:04</time>" in utc
 
 
 @pytest.mark.parametrize(
@@ -195,8 +202,130 @@ def test_missing_or_ambiguous_timestamp_is_labeled_as_receipt(kind):
         )
     event = parse(kind, payload)
     html = render_html_default(event)
-    assert not event.emitted_at and "事件时间：" not in html
-    assert "接收时间：</span>2026-12-01 16:00:00" in html
+    assert not event.emitted_at and "事件时间" not in html
+    assert "<time>接收时间 2026-12-01 16:00</time>" in html
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize(
+    "kind,action,headline,tone,actor",
+    [
+        ("ping", "", "Webhook 已连通", "green", None),
+        ("push", "", "分支推送", "blue", "Pusher"),
+        ("issues", "opened", "新建 Issue", "green", "Author"),
+        ("issues", "reopened", "重新打开 Issue", "green", "Author"),
+        ("issues", "closed", "Issue 已关闭", "purple", "Author"),
+        ("pull_request", "opened", "新建 PR", "green", "Author"),
+        ("pull_request", "reopened", "重新打开 PR", "green", "Author"),
+        ("pull_request", "closed", "PR 关闭未合并", "red", "Author"),
+        ("pull_request", "merged", "PR 已合并", "purple", "Author"),
+        ("issue_comment", "created", "Issue 新评论", "blue", "Writer"),
+        ("issue_comment", "pr", "PR 新评论", "blue", "Writer"),
+        ("pull_request_review_comment", "created", "PR 代码评论", "blue", "Writer"),
+        ("pull_request_review", "approved", "PR 审查通过", "green", "Reviewer"),
+        (
+            "pull_request_review",
+            "changes_requested",
+            "PR 要求修改",
+            "orange",
+            "Reviewer",
+        ),
+        ("pull_request_review", "commented", "PR 审查评论", "blue", "Reviewer"),
+    ],
+)
+def test_github_card_leads_with_specific_action(
+    kind, action, headline, tone, actor, theme
+):
+    if kind == "pull_request_review":
+        payload = payload_for(kind, action="submitted")
+        payload["review"]["state"] = action
+    elif action == "merged":
+        payload = payload_for(kind, action="closed")
+        payload["pull_request"]["merged"] = True
+    elif action == "pr":
+        payload = payload_for(kind, pr_comment=True)
+    else:
+        payload = payload_for(kind, action=action)
+    event = parse(kind, payload)
+    data = render_html_data(event, theme=theme)["event"]
+    html = render_html_template(github_card_template(), data)
+    assert f'data-theme="{theme}"' in html and f'data-tone="{tone}"' in html
+    text = " ".join(re.sub(r"<[^>]+>", " ", html.split("<body>")[1]).split())
+    assert text.startswith(headline) and text.endswith("example/project")
+    assert html.count("<time>") == 1 and "GitHub" in text
+    assert not any(s in text for s in ("详细信息", "生成时间", "info", "查看"))
+    assert not re.search(r"<(?:table|img|script|button|a)\b", html)
+    if actor:
+        assert f"<strong>{actor}</strong>" in html
+    if kind == "ping":
+        assert "签名验证通过" in text
+    elif kind == "push":
+        assert "stable · 12 条提交" in text and "另有 2 条" in text
+        assert html.count("<li>") == 10 and "0000009 Commit 9" in text
+        assert "Details" not in text and "Commit 10" not in text
+    else:
+        assert "#43 解决渲染问题" in text
+        if kind.endswith("comment"):
+            assert f"<blockquote>{COMMENT[:200]}</blockquote>" in html
+            assert "不要显示" not in html
+            if kind == "pull_request_review_comment":
+                assert "src/hello.py" in text
+
+
+def test_card_preserves_long_untrusted_text_without_echoing_links_or_payload():
+    payload = payload_for("pull_request_review_comment", private=True)
+    repo = "example/" + "project_" * 12
+    title = "完整标题 " + "VeryLongIdentifier" * 12 + ' & <img src="bad">'
+    path = "src/" + "long/path/" * 35 + "file<1>.py"
+    excerpt = '示例：<script>run()</script> & {{ 6*7 }}\n第二行 "quoted"'
+    payload["repository"]["full_name"] = repo
+    payload["pull_request"]["title"] = title
+    payload["comment"].update(path=path, body=excerpt)
+    payload["comment"]["user"]["login"] = "Writer<&>"
+    payload["unrelated"] = "private-metadata"
+    event = parse("pull_request_review_comment", payload)
+    html = render_html_default(event)
+    assert (
+        "<img" not in html and "<script" not in html and "private-metadata" not in html
+    )
+    assert ISSUE not in html and PR not in html
+    decoded = unescape(html)
+    for value in (repo, title, path, excerpt, "Writer<&>"):
+        assert value in decoded
+    for text in (True, False):
+        message = _message(event, text=text, image=None)
+        if text:
+            assert (
+                PR + "#discussion_r9" in message["content"]
+                and repo in message["content"]
+            )
+        else:
+            assert "Writer" in message["markdown"]["content"]
+            buttons = message["keyboard"]["content"]["rows"][0]["buttons"]
+            assert [button["action"]["data"] for button in buttons] == [
+                PR + "#discussion_r9",
+                PR,
+            ]
+
+
+def test_push_uses_payload_branch_and_count_including_zero_and_truncated_lists():
+    data = payload_for("push")
+    branch = "release/稳定版-2026"
+    data["repository"]["default_branch"] = branch
+    data.update(ref=f"refs/heads/{branch}", commits=[], size=0)
+    html = render_html_default(parse("push", data))
+    assert branch in html and "0 条提交" in html and "<li>" not in html
+    data.update(
+        size=22,
+        commits=[{"id": "abcdef0123", "message": "fix <index> & cache\nprivate"}],
+    )
+    html = render_html_default(parse("push", data))
+    assert "22 条提交" in html and "另有 21 条" in html
+    assert (
+        "abcdef0" in html
+        and "fix &lt;index&gt; &amp; cache" in html
+        and "private" not in html
+    )
 
 
 def test_merge_does_not_also_announce_closed_and_push_is_independent():

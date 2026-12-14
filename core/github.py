@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -20,6 +21,22 @@ _ACTIONS = {
     "pull_request_review": {"submitted"},
     "pull_request_review_comment": {"created"},
 }
+
+
+@dataclass(kw_only=True)
+class GitHubEvent(NormalizedEvent):
+    """卡片需要的结构化事实，避免从降级文案反解仓库、动作或作者。"""
+
+    repository: str
+    action: str = ""
+    subject: str = ""
+    number: int | None = None
+    author: str = ""
+    excerpt: str = ""
+    file_path: str = ""
+    branch: str = ""
+    commit_count: int = 0
+    shown_commits: int = 0
 
 
 class GitHubSkip(Exception):
@@ -75,7 +92,7 @@ def _field(label: str, value: str) -> dict[str, str]:
     return {"label": label, "value": value}
 
 
-def _push(event: NormalizedEvent, payload: dict, repository: dict, sender: str) -> None:
+def _push(event: GitHubEvent, payload: dict, repository: dict, sender: str) -> None:
     branch = _text(repository, "default_branch")
     if payload.get("deleted") or payload.get("ref") != f"refs/heads/{branch}":
         raise GitHubSkip("branch_filtered")
@@ -88,6 +105,9 @@ def _push(event: NormalizedEvent, payload: dict, repository: dict, sender: str) 
     pusher = (
         _text(_object(payload, "pusher"), "name") if "pusher" in payload else sender
     )
+    event.author = pusher
+    event.branch = branch
+    event.commit_count = count
     event.title += " · 推送"
     event.summary = f"{pusher} 推送到 {branch} · {count} 条提交"
     event.links = [_link("查看变更", _text(payload, "compare"))]
@@ -100,8 +120,11 @@ def _push(event: NormalizedEvent, payload: dict, repository: dict, sender: str) 
             raise ProviderError("invalid_payload", "GitHub 提交信息无效")
         message = message.partition("\n")[0].rstrip("\r") or "（无提交信息）"
         event.fields.append(_field(sha, message))
-    if count > len(event.fields):
-        event.fields.append(_field("其余提交", f"另有 {count - len(event.fields)} 条"))
+    event.shown_commits = len(event.fields)
+    if count > event.shown_commits:
+        event.fields.append(
+            _field("其余提交", f"另有 {count - event.shown_commits} 条")
+        )
     if not count:
         event.fields.append(_field("分支", branch))
 
@@ -116,7 +139,7 @@ class GitHubProviderAdapter(ProviderAdapter):
         payload: dict[str, Any],
         received_at: str,
         ignore_senders: Sequence[str] = (),
-    ) -> NormalizedEvent:
+    ) -> GitHubEvent:
         kind = headers.get("x-github-event", "")
         delivery = headers.get("x-github-delivery", "").strip()
         if not kind or not delivery:
@@ -134,7 +157,8 @@ class GitHubProviderAdapter(ProviderAdapter):
                 raise GitHubSkip("ignored_sender")
         repo = _object(payload, "repository")
         name = _text(repo, "full_name")
-        event = NormalizedEvent(
+        event = GitHubEvent(
+            repository=name,
             provider=self.provider,
             event=kind,
             id=delivery,
@@ -163,12 +187,16 @@ class GitHubProviderAdapter(ProviderAdapter):
         number = item.get("number", payload.get("number"))
         if type(number) is not int or number <= 0:
             raise ProviderError("invalid_payload", "GitHub 编号无效")
-        event.title += f" · {'PR' if is_pr else 'Issue'} #{number}"
+        event.number = number
+        event.subject = "PR" if is_pr else "Issue"
+        event.title += f" · {event.subject} #{number}"
         event.summary = _text(item, "title")
         event.links = [
             _link("查看 PR" if is_pr else "查看议题", _text(item, "html_url"))
         ]
         if kind in ("issues", "pull_request"):
+            event.author = sender
+            event.action = action
             verb = {"opened": "新建", "closed": "已关闭", "reopened": "重新打开"}[
                 action
             ]
@@ -180,6 +208,7 @@ class GitHubProviderAdapter(ProviderAdapter):
                     merged = item.get("merged") is True
                     verb = "已合并" if merged else "已关闭（未合并）"
                     if merged:
+                        event.action = "merged"
                         event.emitted_at = (
                             _event_time(item, "merged_at") or event.emitted_at
                         )
@@ -188,6 +217,8 @@ class GitHubProviderAdapter(ProviderAdapter):
             review = _object(payload, "review")
             event.emitted_at = _event_time(review, "submitted_at")
             state = _text(review, "state").lower()
+            event.action = state
+            event.author = _text(_object(review, "user"), "login")
             verdict = {
                 "approved": "通过",
                 "changes_requested": "要求修改",
@@ -195,15 +226,18 @@ class GitHubProviderAdapter(ProviderAdapter):
             }
             event.fields = [
                 _field("审查结论", verdict.get(state, state)),
-                _field("审查人", _text(_object(review, "user"), "login")),
+                _field("审查人", event.author),
             ]
             event.links.insert(0, _link("查看审查", _text(review, "html_url")))
         else:
             comment = _object(payload, "comment")
             event.emitted_at = _event_time(comment, "created_at")
-            event.fields = [_field("评论人", _text(_object(comment, "user"), "login"))]
+            event.author = _text(_object(comment, "user"), "login")
+            event.excerpt = _text(comment, "body")[:200]
+            event.fields = [_field("评论人", event.author)]
             if kind == "pull_request_review_comment":
-                event.fields.append(_field("文件", _text(comment, "path")))
-            event.fields.append(_field("评论", _text(comment, "body")[:200]))
+                event.file_path = _text(comment, "path")
+                event.fields.append(_field("文件", event.file_path))
+            event.fields.append(_field("评论", event.excerpt))
             event.links.insert(0, _link("查看评论", _text(comment, "html_url")))
         return event

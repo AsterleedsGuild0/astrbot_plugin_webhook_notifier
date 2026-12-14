@@ -153,10 +153,12 @@ def test_dev_version_with_label_builds_end_to_end(tmp_path: Path, monkeypatch) -
     Version(project_version)
 
 
-def test_help_card_template_is_in_package_file_list() -> None:
+def test_builtin_card_templates_are_in_package_file_list() -> None:
     package_plugin = load_package_module()
 
-    assert "templates/help_card.html" in package_plugin.iter_package_files()
+    files = package_plugin.iter_package_files()
+    assert "templates/help_card.html" in files
+    assert "templates/github_card.html" in files
 
 
 def test_rebind_cli_is_explicitly_in_package_file_list() -> None:

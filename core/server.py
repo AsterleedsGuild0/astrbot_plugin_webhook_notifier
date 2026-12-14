@@ -12,6 +12,7 @@ from astrbot.api import logger
 
 from .display import DEFAULT_DISPLAY_TIMEZONE, create_display_context
 from .github import FORM_TYPE, GitHubProviderAdapter, GitHubSkip, decode_github
+from .github_card import github_card_template
 from .idempotency import (
     ClaimResult,
     ClaimStatus,
@@ -540,7 +541,7 @@ class WebhookServer:
         umo = self._sender.github_render_umo(
             umos, supports_umo="umo" in inspect.signature(self._html_render).parameters
         )
-        template = ActiveTemplate(BUILT_IN_ID, "Built-in", DEFAULT_HTML_TEMPLATE, 812, 0, "")
+        template = ActiveTemplate(BUILT_IN_ID, "Built-in", github_card_template(), 812, 0, "")
         image, _ = await self._render_image_attempt(event, template, "github", umo=umo)
         return image
 

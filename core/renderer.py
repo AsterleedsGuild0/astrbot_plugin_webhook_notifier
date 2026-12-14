@@ -22,6 +22,8 @@ from .display import (
     format_duration_ms,
     format_timestamp,
 )
+from .github import GitHubEvent
+from .github_card import github_card_template, github_card_view
 from .markdown import render_markdown_html, render_markdown_text
 
 DEFAULT_FALLBACK_VIEWPORT_WIDTH = 1280
@@ -4760,8 +4762,10 @@ def render_html_data(
         datetime.now(timezone.utc).isoformat(), display_context
     )
     data["event_time"] = format_timestamp(data.get("emitted_at", ""), display_context)
-    if event.provider == "github" and not event.emitted_at:
-        data["received_at"] = format_timestamp(event.received_at, display_context)
+    if isinstance(event, GitHubEvent):
+        data["github"] = github_card_view(event, display_context)
+        if not event.emitted_at:
+            data["received_at"] = format_timestamp(event.received_at, display_context)
     data["theme"] = theme
     timeline_view = (
         prepared_timeline.view
@@ -4786,7 +4790,7 @@ def render_html(
 
     Args:
         event: 标准化事件对象。
-        template_str: Jinja2 HTML 模板字符串，None 使用 DEFAULT_HTML_TEMPLATE。
+        template_str: Jinja2 HTML 模板字符串，None 使用对应 Provider 的内置模板。
 
     Returns:
         渲染后的 HTML 字符串。
@@ -4795,7 +4799,7 @@ def render_html(
         jinja2.exceptions.TemplateError: 模板渲染失败。
     """
     if template_str is None:
-        template_str = DEFAULT_HTML_TEMPLATE
+        template_str = github_card_template() if isinstance(event, GitHubEvent) else DEFAULT_HTML_TEMPLATE
 
     context = render_html_data(event, display_context)
     return render_html_template(template_str, context["event"])
@@ -4805,7 +4809,7 @@ def render_html_default(
     event: NormalizedEvent, display_context: DisplayContext | None = None
 ) -> str:
     """使用默认 HTML 模板将标准化事件渲染为 HTML 卡片。"""
-    return render_html(event, DEFAULT_HTML_TEMPLATE, display_context)
+    return render_html(event, display_context=display_context)
 
 
 def render_image_caption(
