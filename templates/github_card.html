@@ -69,25 +69,47 @@
     h2, blockquote, .path code, .commits li span { white-space: pre-wrap; }
     .path { margin-top: 8px; color: var(--muted); font-size: 22px; }
     code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
-    .branch { color: var(--accent); }
-    .commits { padding: 0; list-style: none; margin-top: 18px; }
-    .commits li { display: grid; grid-template-columns: 4.25em minmax(0, 1fr); gap: 16px; padding: 6px 0; color: var(--body); font-size: 24px; }
-    .commits code { font-size: 22px; font-variant-numeric: tabular-nums; color: var(--accent); }
-    .more { color: var(--muted); font-size: 22px; margin-top: 6px; }
     footer { margin-top: 24px; gap: 10px; }
+
+    .push { padding: 20px 24px 16px; }
+    .push-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 4px 20px;
+      margin-top: 10px;
+    }
+    .push-meta h2 { margin: 0; font-size: 27px; }
+    .push-meta .byline { margin: 0; font-size: 23px; }
+    .push-meta strong { white-space: pre-wrap; }
+    .branch { color: var(--accent); }
+    .commits { padding: 0; list-style: none; margin-top: 12px; }
+    .commits li {
+      display: grid;
+      grid-template-columns: 90px minmax(0, 1fr);
+      gap: 12px;
+      padding: 2px 0;
+      color: var(--body);
+      font-size: 24px;
+      line-height: 1.375;
+    }
+    .commits code { font-size: 20px; font-variant-numeric: tabular-nums; color: var(--accent); }
+    .push footer { margin-top: 12px; }
+    .more { margin-left: auto; flex: none; }
     @media (max-width: 600px) {
       main { padding: 20px; }
       h1 { font-size: 30px; }
       h2 { font-size: 24px; }
       body, .commits li { font-size: 20px; }
-      .source, footer, .role, .path, .commits code, .more { font-size: 17px; }
+      .source, footer, .role, .path, .commits code { font-size: 17px; }
       .comment { padding: 14px 16px; }
     }
   </style>
 </head>
 <body>
   {% set card = event.github %}
-  <main data-tone="{{ card.tone|e }}">
+  <main data-tone="{{ card.tone|e }}"{% if event.event == 'push' %} class="push"{% endif %}>
     <header>
       <h1>
         <svg width="38" height="38" viewBox="0 0 24 24" aria-hidden="true">
@@ -129,14 +151,15 @@
       <blockquote>{{ card.excerpt|e }}</blockquote>
     </div>
     {% elif event.event == 'push' %}
-    <h2><span class="branch">{{ card.branch|e }}</span> · {{ card.count }} 条提交</h2>
-    <p class="byline"><span class="role">推送人</span><strong>{{ card.author|e }}</strong></p>
+    <div class="push-meta">
+      <h2><span class="branch">{{ card.branch|e }}</span> · {{ card.count }} 条提交</h2>
+      <p class="byline"><span class="role">推送人</span><strong>{{ card.author|e }}</strong></p>
+    </div>
     {% if card.shown %}
     <ol class="commits">
       {% for commit in event.fields %}{% if loop.index <= card.shown %}<li><code>{{ commit.label|e }}</code><span>{{ commit.value|e }}</span></li>{% endif %}{% endfor %}
     </ol>
     {% endif %}
-    {% if card.remaining %}<p class="more">另有 {{ card.remaining }} 条</p>{% endif %}
     {% elif event.event == 'ping' %}
     <h2>签名验证通过</h2>
     {% else %}
@@ -145,6 +168,7 @@
     <footer>
       <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18V5a2 2 0 0 1 2-2h13v14H6a2 2 0 0 0 0 4h13v-4M8 7h5M8 10h3"/></svg>
       <span>{{ card.repository|e }}</span>
+      {% if card.remaining %}<span class="more">另有 {{ card.remaining }} 条</span>{% endif %}
     </footer>
   </main>
 </body>

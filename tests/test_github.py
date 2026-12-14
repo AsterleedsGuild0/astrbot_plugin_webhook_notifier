@@ -251,7 +251,9 @@ def test_github_card_leads_with_specific_action(
     html = render_html_template(github_card_template(), data)
     assert f'data-theme="{theme}"' in html and f'data-tone="{tone}"' in html
     text = " ".join(re.sub(r"<[^>]+>", " ", html.split("<body>")[1]).split())
-    assert text.startswith(headline) and text.endswith("example/project")
+    assert text.startswith(headline)
+    footer = "example/project 另有 2 条" if kind == "push" else "example/project"
+    assert text.endswith(footer)
     assert html.count("<time>") == 1 and "GitHub" in text
     assert not any(s in text for s in ("详细信息", "生成时间", "info", "查看"))
     assert not re.search(r"<(?:table|img|script|button|a)\b", html)
@@ -306,6 +308,19 @@ def test_card_preserves_long_untrusted_text_without_echoing_links_or_payload():
                 PR + "#discussion_r9",
                 PR,
             ]
+
+
+@pytest.mark.parametrize("count", [2, 10, 11])
+def test_push_card_counts_only_commits_not_shown(count):
+    payload = payload_for("push")
+    payload["commits"] = payload["commits"][:count]
+    html = render_html_default(parse("push", payload))
+    text = " ".join(re.sub(r"<[^>]+>", " ", html.split("<body>")[1]).split())
+    assert f"stable · {count} 条提交" in text
+    assert re.findall(r"(\d{7}) Commit (\d+)", text) == [
+        (f"{n:07d}", str(n)) for n in range(min(count, 10))
+    ]
+    assert re.findall(r"另有 \d+ 条", text) == (["另有 1 条"] if count == 11 else [])
 
 
 def test_push_uses_payload_branch_and_count_including_zero_and_truncated_lists():
