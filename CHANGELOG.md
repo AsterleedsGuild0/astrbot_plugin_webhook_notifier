@@ -1,5 +1,17 @@
 # 更新日志
 
+## v2.7.0 - 2026-12-14
+
+- #43 新增 GitHub 仓库通知。通过 QQ 官方 Bot（WebSocket）在私聊或普通群接收默认分支推送、Issue 和 PR 动态、评论与审查。卡片突出事件、操作者和正文，可直接跳到评论、议题或代码变更。每个 Endpoint 使用独立的 Webhook Secret，不需要 GitHub 访问令牌。详见[接入指南](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/v2.7.0/docs/end-to-end-setup.md#github-仓库通知)。
+- #52 已激活且已领取凭据的单目标 Endpoint 可以换群，也可以在群聊和本人私聊之间迁移。私聊原 Bot，按[迁移步骤](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/v2.7.0/docs/command-reference.md#迁移-endpoint)使用 `whn token move`。目标群验证通过前，通知仍发往原会话。
+- #53 私聊发送 `whn token rename <原名称> <新名称>` 即可改名。原名称可以立即复用。新建 Endpoint 使用随机路径 `u/<UUIDv4>`，请原样复制返回的路径，不要按名称拼接地址。
+
+### 升级须知
+
+- 现有 URL 和凭据继续有效，迁移或改名也不用修改发送端配置。与 v2.6.1 相比，OMP 客户端仅同步版本号，OpenCode 客户端不变。
+- **首次申请 GitHub 通知前，请停服并成对备份 `webhook_tokens.json` 和 `server_secret`。** 只要有 GitHub 记录，包括待验证的群申请，插件就会将整个 Endpoint 注册表写为 v3。旧版无法加载这份数据，其他通知也会受影响。回装前请阅读[备份与恢复说明](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/v2.7.0/docs/security-and-operations.md#github-secret-与备份)。
+- 私有仓库的通知内容会发给所选会话，图片模式还会交给 T2I 服务。请核对接收人和渲染服务，必要时自建 T2I 或改用 `text`。GitHub 收到 `202` 只表示通知已入队，插件重启时尚未发送的通知可能丢失。
+
 ## v2.6.1 - 2026-11-30
 
 - 修复新版 OMP 无法加载客户端的问题；兼容新旧宿主的 HTML 问题卡解析，旧版 `questions[]` 通知保持不变。

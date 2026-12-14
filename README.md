@@ -104,7 +104,7 @@ JSON
 
 在 QQ 官方 Bot（WebSocket）单聊（C2C，非频道私信）发送 `/whn token new private repo --provider github`。把 Plugin Page 的 Base URL 与 Endpoint Path 拼成 Payload URL，把单独收到的 **GitHub Secret** 填入仓库 **Settings → Webhooks** 的 Secret 栏，选择 JSON。保存后应收到「已连通」。轮换用 `/whn token rotate repo`，随后立即更新 GitHub。
 
-- 私聊须开启 `enable_private_notifications`；普通群须通过群验证，且 Bot 具备 `bot_state` 白名单权限。线上端到端投递待验证，见[订阅、验收与排障](docs/end-to-end-setup.md#github-仓库通知)。
+- 私聊须开启 `enable_private_notifications`；普通群须通过群验证，且 Bot 具备 `bot_state` 白名单权限。如何选择订阅事件和检查投递结果，见[订阅、验收与排障](docs/end-to-end-setup.md#github-仓库通知)。
 - 公私仓规则相同。私仓内容可能发给群成员和目标会话的 T2I 服务；请核对收件人和会话配置，必要时自建 T2I 或选 `text`。
 - 首次申请 GitHub 通知前请[备份 Registry 与密钥](docs/security-and-operations.md#github-secret-与备份)。含 GitHub 记录的 Registry 需要支持 v3 的插件，旧版无法加载。
 - 图片嵌入 QQ Markdown，同一 Bot 的本次发送结束后删除素材。渲染或上传失败时按 `fallback_to_text` 保留正文和按钮；`text` 直接发送链接。`202` 只表示已入队，重启可能丢失通知。
