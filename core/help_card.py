@@ -71,7 +71,11 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
         "commands": (
             {
                 "syntax": "token list",
-                "description": "查看自己的可用 Endpoint",
+                "description": "复制完整 Endpoint Path，不要按名称拼接 URL",
+            },
+            {
+                "syntax": "token rename <原名称> <新名称>",
+                "description": "只改名称，URL 和凭据不变；之后用新名称管理",
             },
             {
                 "syntax": "token move <名称> group <数字群号|current>",

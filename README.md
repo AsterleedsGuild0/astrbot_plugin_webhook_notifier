@@ -75,6 +75,8 @@ git clone https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier.gi
 
 省略 `--provider` 时创建 `markdown` Endpoint。成功后聊天返回 `Endpoint Path`，Token 通过独立消息交付；Base URL 从认证后的 **Plugin Page** 复制，三者分别保存。Coding Agent 使用下一节的专用 Endpoint。
 
+新建路径为 `u/<UUIDv4>`。请原样复制 `Endpoint Path`，不要按名称拼接 URL。旧地址即使以原名称结尾，改名后也继续使用，不用更新客户端。
+
 ---
 
 ### 3. 发送第一条消息
@@ -154,6 +156,7 @@ JSON
 | 创建私聊 Endpoint | `<唤醒词>whn token new private [名称]` |
 | 申请群聊 Endpoint | `aiocqhttp: <唤醒词>whn token new group <数字群号> [名称]`；`qq_official: <唤醒词>whn token new group current [名称]` |
 | 查看自己的 Endpoint | `<唤醒词>whn token list` |
+| [改名](docs/command-reference.md#改名) | 在原 Bot 私聊发送 `<唤醒词>whn token rename <原名称> <新名称>`，URL 和凭据不变 |
 | [转群或换群](docs/command-reference.md#迁移-endpoint) | `<唤醒词>whn token move <名称> group current`（OneBot 把 `current` 换成数字群号），目标群验证通过即切换 |
 | 迁回本人私聊 | `<唤醒词>whn token move <名称> private`，URL 和凭据不变 |
 | 轮换 Token 或 GitHub Secret | `<唤醒词>whn token rotate <名称>` |

@@ -37,6 +37,7 @@
 | `<唤醒词>whn token verify <request_id> <code>` | 仅目标群 | 群主或群管理员；`aiocqhttp` 还必须是原申请者 | `aiocqhttp`、`qq_official` | 新建时完成群管理员验证；迁移时直接切换目标 |
 | `<唤醒词>whn token confirm <request_id>` | 仅私聊 | QQ 官方原 C2C 申请者 | 仅 `qq_official` | 确认群绑定、激活并领取 Token |
 | `<唤醒词>whn token list` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 列出当前平台 scope 内可见 Endpoint |
+| `<唤醒词>whn token rename <原名称> <新名称>` | 仅私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 只改管理名称，URL 和凭据不变 |
 | `<唤醒词>whn token rotate <名称>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 生成新 Token，并立即使旧 Token 失效 |
 | `<唤醒词>whn token theme <名称> <light|dark>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 切换 OMP Endpoint 的通知卡片主题 |
 | `<唤醒词>whn token revoke <名称>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 软撤销并保留审计记录 |
@@ -139,7 +140,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 
 1. 正常命令回复给出名称、`Endpoint Path` 和前往 Plugin Page 复制 Base URL 的提示。
 2. 插件通过当前私聊事件单独发送一次只含 Bearer Token 或 GitHub Secret 的纯文本消息。
-3. Base URL、Endpoint Path 和 Token 需要在外部系统中分别保管和组合配置。
+3. 从 Plugin Page 复制 Base URL，在后面加 `/` 并原样粘贴 Endpoint Path。新建路径为 `u/<UUIDv4>`，不能按名称拼接 URL。凭据单独配置。
 
 若管理员未开启 `enable_private_notifications`，Endpoint 和 Token 仍会创建且可鉴权，但 Webhook 私聊状态通知会被安全跳过。该开关不影响命令回复和 Token 交付。
 
@@ -251,13 +252,28 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 
 列表展示当前 scope 内用户可见的 Endpoint 名称、Provider、OMP Endpoint 的卡片主题、Path、状态、目标别名和时间摘要。已撤销或已过期记录不在默认用户列表中显示；quarantine 记录也不可见。
 
+### 改名
+
+所有者私聊原 Bot（QQ 官方 Bot 使用单聊 C2C），例如：
+
+```text
+<唤醒词>whn token rename omp coding-agent
+<唤醒词>whn token list
+```
+
+列表和管理命令从此使用 `coding-agent`。改名不改变 URL、Bearer Token 或 GitHub Secret、Provider、接收会话、卡片主题或过滤设置。旧地址即使以 `omp` 结尾，也不要改写。可以立即用 `omp` 新建另一个 Endpoint，它有独立的地址和凭据。
+
+- 原名称照列表填写。新名称仅用英文字母、数字、点、下划线和短横线，首尾须为字母或数字。区分大小写，同一用户在同一 Bot 下不能重名。
+- 已激活和待验证的 Endpoint 都能改名。正在申请群绑定或迁移时，原验证命令和有效期不变；验证后如需 `rotate`，请用新名称。
+- 已撤销或已过期的记录不能改名，仍占用原名称。要释放名称，须先[永久删除](#永久删除)该记录。
+
 ### 轮换
 
 ```text
 <唤醒词>whn token rotate <ENDPOINT_NAME>
 ```
 
-成功后旧凭据立即失效，新凭据通过独立纯文本消息交付。GitHub Endpoint 须同步更新仓库 Webhook 的 Secret，不要改 URL；删除后同名重建也要更换 Secret。该命令也用于：
+成功后旧凭据立即失效，新凭据通过独立纯文本消息交付。GitHub Endpoint 须同步更新仓库 Webhook 的 Secret，不要改 URL。该命令也用于：
 
 - aiocqhttp 群验证后的首次 Token 领取；
 - 创建、confirm 或上次 rotate 的 Token 消息发送失败后的恢复。
@@ -291,7 +307,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 - quarantine：普通用户不能发现、管理或删除。
 - 其他平台或其他 owner 的同名记录：按不存在处理，不会跨 scope 推断。
 
-删除后原 Path 返回 404，旧 Token 永久无效；同名 Endpoint 可以重新创建。确定性 Path 可能被复用，但新建记录会生成全新的 Token，不会恢复旧 Token 权限。
+删除后原 Path 返回 404，旧凭据永久无效。同名重建会分配新路径和新凭据，调用方必须同时更新 URL 和 Bearer Token 或 GitHub Secret。
 
 ---
 
@@ -370,6 +386,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 <唤醒词>whn token new group current <ENDPOINT_NAME> [--provider <github|omp|opencode|markdown>]
 <唤醒词>whn token verify <REQUEST_ID> <VERIFICATION_CODE>
 <唤醒词>whn token confirm <REQUEST_ID>
+<唤醒词>whn token rename <OLD_NAME> <NEW_NAME>
 <唤醒词>whn token rotate <ENDPOINT_NAME>
 <唤醒词>whn admin token revoke-path <ENDPOINT_PATH>
 ```

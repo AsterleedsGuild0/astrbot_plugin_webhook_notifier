@@ -111,7 +111,7 @@ v2.1.0 及更早版本以单文件 `webhook-notifier.ts` 放在 `hooks/post/` �
 
 ### 配置启动进程环境变量
 
-在受控环境中组合 Base URL 与 Endpoint Path，并把以下变量放入启动 OMP 的进程环境：
+在受控环境中将 Base URL、`/` 和原样复制的 Endpoint Path 组合成完整 URL，不要按名称拼接。Endpoint 改名后继续用原 URL 和 Token。把以下变量放入启动 OMP 的进程环境：
 
 ```bash
 export OMP_SESSION_WEBHOOK_URL='<Base URL与Endpoint Path组合后的完整Endpoint URL>'

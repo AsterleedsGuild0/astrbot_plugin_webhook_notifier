@@ -96,6 +96,8 @@ async def test_super_admin_help_includes_private_admin_tools():
 
     assert isinstance(yielded[0], MessageChain)
     text = unescape(re.sub(r"<[^>]+>", "", captured["html"]))
+    assert "/whn token rename <原名称> <新名称>" in text
+    assert "不要按名称拼接 URL" in text
     assert "/whn token move <名称> group <数字群号|current>" in text
     assert "/whn token move <名称> private" in text
     assert "/whn admin token list" in text
@@ -128,6 +130,8 @@ async def test_help_render_failure_falls_back_to_plain_text(
     assert isinstance(result, PlainResultStub)
     assert result.t2i is False
     assert f"{command_root} token new private [名称]" in result.text
+    assert f"{command_root} token rename <原名称> <新名称>" in result.text
+    assert "不要按名称拼接 URL" in result.text
     assert f"{command_root} token move <名称> group <数字群号|current>" in result.text
     assert f"{command_root} token move <名称> private" in result.text
     assert f"{command_root} token delete <名称>" in result.text

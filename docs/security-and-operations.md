@@ -82,7 +82,8 @@ Token 由插件使用安全随机数生成。Registry 持久化只保存基于�
 - 即使新 Token 的 direct send 失败，旧 Token 也不会恢复；再次 `rotate` 才能恢复可控凭据。
 - `revoke` 后 Endpoint 停止鉴权，但记录保留。
 - `delete` 后记录被永久移除，原 Path 返回 404，旧 Token 永久无效。
-- 终态记录删除后可以同名重建；即使确定性 Path 被复用，新 Token 也不会恢复旧 Token 权限。
+- `rename` 不改变 Path 或凭据。释放的原名称可以立即复用，但新建 Endpoint 有独立的 UUIDv4 路径和凭据。
+- 终态记录删除后同名重建也会分配新路径和新凭据，须更新调用方的 URL 和凭据。
 
 ---
 

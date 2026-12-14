@@ -8,6 +8,10 @@
 
 `v1.3.0` 历史发布范围与证据保留在对应章节，不将 2.0 新默认倒灌为历史 ZIP 的行为。各版本的验收范围见 [CHANGELOG](../CHANGELOG.md) 与[发布流程](release.md)；插件市场安装／更新尚未验证。
 
+## Endpoint 名称与地址
+
+新建 Endpoint 的路径为 `u/<UUIDv4>`，不含管理名称。请复制完整 Endpoint Path，不能按名称拼接 URL。已有路径逐字保留。[改名](command-reference.md#改名)只改变同一 Bot 下所有者使用的管理名称，不改变 HTTP 路由、凭据、Provider、目标或通知设置。原名称可立即复用，新建的同名 Endpoint 有独立地址和凭据。
+
 ## GitHub 仓库 Webhook
 
 `github` 只适配 `qq_official` WebSocket 私聊和普通群。一个仓库 Webhook 使用一个 Endpoint，不绑定仓库 ID，不向 GitHub 发起 API 请求。公私仓共用以下规则。请求体中的 `provider`、`target`、`target_alias` 不参与路由。
@@ -23,7 +27,7 @@
 | `pull_request_review_comment` | `created`；文件、评论人、前 200 字 | 行评论、PR |
 
 - `POST` 支持 `application/json` 和 `application/x-www-form-urlencoded` 的单个 `payload`，使用 UTF-8、无压缩。按 Endpoint Secret 对**解码前的完整字节**计算 HMAC-SHA256，以恒定时间比较 `X-Hub-Signature-256: sha256=<hex>`。不接受 Bearer、PAT 或仅 SHA-1。验签先于解析和事件过滤。缺签名或错误签名 `401`；不支持的媒体类型 `415`；超过 `server.body_limit_bytes`（默认 256 KiB）`413`；签名通过但正文、事件名或投递 ID 无效 `400`。
-- 每个 Endpoint 独立保存可重复的 `--ignore-sender` 名单（默认空），按 `sender.login` 不区分大小写匹配。忽略账号、未订阅的动作或事件、非默认分支、仅私聊且开关关闭均返回 `200 skipped`。Secret 仅通过创建者私聊交付，不单独保存明文；`rotate` 立即作废旧 Secret，同路径重建也不复用。
+- 每个 Endpoint 独立保存可重复的 `--ignore-sender` 名单（默认空），按 `sender.login` 不区分大小写匹配。忽略账号、未订阅的动作或事件、非默认分支、仅私聊且开关关闭均返回 `200 skipped`。Secret 仅通过创建者私聊交付，不单独保存明文；`rotate` 立即作废旧 Secret，删除后同名重建须同时更新 URL 和 Secret。
 - `202 accepted` 仅表示进入进程内队列（最多等待 64 条），不等待渲染、关系查询和 QQ 投递。满队列 `503`，不占用本次去重记录，可手工重投。按 Endpoint 实例和 `X-GitHub-Delivery` 去重；并发重复与缓存命中返回 `200 skipped`，不等待首条。完成后缓存 10 分钟，最多 2048 项，满时淘汰最久未使用的已完成项。轮换不改变实例。撤销或同名重建后不再向 QQ 提交旧任务。
 - 进程重启会丢失队列和去重记录；不持久化、不自动补发。[GitHub 不自动重投失败请求](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)。投递失败或策略跳过不改变已返回的 `202`。
 - 卡片的「事件时间」取自评论创建时间、审查提交时间，或 Issue/PR 的创建、关闭、合并时间。重投历史评论仍显示原评论时间。`ping`、`push`、重开及缺少可靠时间的载荷标注「接收时间」，不用提交时间或最后更新时间推断。

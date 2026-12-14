@@ -1039,6 +1039,7 @@ class WebhookNotifierPlugin(Star):
                 f"  {commands.short} token verify <request_id> <code>\n"
                 f"  {commands.short} token confirm <request_id>  (qq_official)\n"
                 f"  {commands.short} token list\n"
+                f"  {commands.short} token rename <原名称> <新名称>\n"
                 f"  {commands.short} token move <名称> group <数字群号|current>\n"
                 f"  {commands.short} token move <名称> private\n"
                 f"  {commands.short} token rotate <名称>\n"
@@ -1047,6 +1048,7 @@ class WebhookNotifierPlugin(Star):
                 f"  {commands.short} token delete <名称>\n\n"
                 "aiocqhttp：原申请者须在预指定群以群主/管理员身份 verify，新建时随后私聊 rotate。\n"
                 "qq_official：当前群任一群主/管理员可 verify；新建时原申请者随后同 Bot 私聊 confirm。\n"
+                "改名：所有者私聊原 Bot，URL 和凭据不变。请复制完整 Endpoint Path，不要按名称拼接 URL。\n"
                 "迁移：群验证通过即换绑，迁回本人私聊立即生效，URL 和凭据不变。\n"
                 "--theme 与 token theme 只适用于 omp endpoint，缺省为 light。\n"
                 "QQ 官方 Bot：--provider github 可重复加 --ignore-sender <账号>。\n"
@@ -1057,6 +1059,8 @@ class WebhookNotifierPlugin(Star):
 
         if action == "new":
             return await self._handle_token_new(event, args[1:], commands)
+        elif action == "rename":
+            return self._handle_token_rename(event, args[1:], commands)
         elif action == "move":
             return self._handle_token_move(event, args[1:], commands)
         elif action == "verify":
@@ -1404,6 +1408,29 @@ class WebhookNotifierPlugin(Star):
             == f"{event.get_platform_id()}:FriendMessage:{openid}"
         )
 
+    def _handle_token_rename(
+        self, event: AstrMessageEvent, args: list[str], commands: _CommandRoots
+    ) -> str:
+        if not self._is_private(event):
+            return "改名必须由所有者在原 Bot 私聊中执行。"
+        if len(args) != 2:
+            return f"用法: {commands.short} token rename <原名称> <新名称>"
+        if self._get_adapter_kind(event) == "qq_official" and not self._is_qq_c2c(event):
+            return "请在 QQ 官方 Bot 单聊（C2C）中改名，不支持频道私信。"
+        registry = self._ensure_registry()
+        if not registry:
+            return "Registry 未初始化，请检查日志。"
+        name, new_name = args
+        try:
+            registry.rename_endpoint(
+                event.get_platform_id(), event.get_sender_id(), name, new_name
+            )
+        except RegistryConflictError as exc:
+            return str(exc)
+        except RegistryPersistenceError:
+            return "改名保存失败，原名称不变，请稍后重试。"
+        return f"Endpoint 已改名为 {new_name}，URL 和凭据不变。"
+
     def _handle_token_move(
         self, event: AstrMessageEvent, args: list[str], commands: _CommandRoots
     ) -> str:
@@ -1471,8 +1498,7 @@ class WebhookNotifierPlugin(Star):
         request_id = args[0].strip()
         code = args[1].strip()
         platform_id = event.get_platform_id()
-        pending_info = registry.get_pending_descriptor(platform_id, request_id)
-        if pending_info is None:
+        if registry.get_pending_descriptor(platform_id, request_id) is None:
             return "❌ 验证请求不存在或已过期"
 
         adapter_kind = self._get_adapter_kind(event)
@@ -1494,7 +1520,8 @@ class WebhookNotifierPlugin(Star):
             return "❌ 当前平台无法校验群管理员身份，群聊 token 验证失败。"
 
         try:
-            result_status, result_msg, _ = registry.verify_group_endpoint(
+            # 查询群角色期间可能改名，领取提示必须使用验证事务中的名称。
+            result_status, result_msg, endpoint_name = registry.verify_group_endpoint(
                 owner_platform_id=platform_id,
                 request_id=request_id,
                 code=code,
@@ -1510,9 +1537,6 @@ class WebhookNotifierPlugin(Star):
         if result_status == "ok":
             await self._ensure_server_running()
 
-            # 获取 endpoint 信息。verify_group_endpoint 会清理 pending，
-            # 因此这里使用验证前复制出的 pending_info。
-            endpoint_name = pending_info.get("endpoint_name", "unknown")
             return (
                 "✅ 群聊 endpoint 验证成功！\n"
                 f"名称: {endpoint_name}\n"
@@ -1520,7 +1544,6 @@ class WebhookNotifierPlugin(Star):
                 f"{commands.short} token rotate {endpoint_name} 领取新 Token。"
             )
         elif result_status == "waiting_owner":
-            endpoint_name = pending_info.get("endpoint_name", "unknown")
             return (
                 "✅ 群管理员验证成功！\n"
                 f"名称: {endpoint_name}\n"

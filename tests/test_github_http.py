@@ -276,7 +276,7 @@ async def test_rotate_recreate_and_endpoint_dedupe_identity(whn):
     assert (await whn.post(rotated, media=FORM, data=b"payload=%7B%7D"))[0] == 403
     await collect(whn.plugin, event("delete repo"))
     fresh = await whn.create()
-    assert whn.record().path == path and len({initial, rotated, fresh}) == 3
+    assert whn.record().path != path and len({initial, rotated, fresh}) == 3
     assert (await whn.post(rotated))[0] == 401
     assert (await whn.post(fresh))[0] == 202
     await whn.drain()

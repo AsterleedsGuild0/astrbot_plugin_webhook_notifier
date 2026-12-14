@@ -82,7 +82,7 @@ def test_delete_terminal_removes_record_and_allows_safe_recreate(tmp_path, termi
     recreated, new_token = registry.create_private_endpoint(
         PLATFORM, "owner", "same", f"{PLATFORM}:FriendMessage:owner"
     )
-    assert recreated.path == record.path
+    assert recreated.path != record.path
     assert registry.authenticate_delivery(
         recreated.path, f"Bearer {new_token}"
     ).authorized

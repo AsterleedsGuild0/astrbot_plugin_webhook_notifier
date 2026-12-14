@@ -50,7 +50,7 @@ Provider 支持集合以运行时 `ProviderRegistry` 为权威，当前注册 `m
 创建成功后分别保存：
 
 1. 已认证 Plugin Page 提供的 Base URL；
-2. 聊天回复中的 Endpoint Path；
+2. 原样复制聊天回复中的 Endpoint Path，不要按名称拼接 URL；改名后继续使用原 URL 和 Token；
 3. 单独 direct send 交付的 Bearer Token。
 
 不要把 Token 拼进 URL，也不要让 OpenCode payload 自己指定目标 UMO。Endpoint 的目标白名单仍由 AstrBot Registry 决定。

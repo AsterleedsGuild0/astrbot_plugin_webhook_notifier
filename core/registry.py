@@ -12,8 +12,10 @@ from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timezone
 from hashlib import sha256
+from itertools import chain
 from pathlib import Path
 from typing import Any, Callable, TypeVar
+from uuid import uuid4
 
 from astrbot.api import logger
 
@@ -80,15 +82,22 @@ def normalize_endpoint_name(name: str, fallback: str = "default") -> str:
     return normalized or fallback
 
 
-def owner_path_hash(owner_platform_id: str, owner_user_id: str) -> str:
-    material = f"v2\0{owner_platform_id}\0{owner_user_id}".encode()
-    return sha256(material).hexdigest()[:12]
+def _find_by_path(
+    path: str, records: dict[str, EndpointRecord], quarantine: dict[str, EndpointRecord]
+) -> EndpointRecord | None:
+    for record in chain(records.values(), quarantine.values()):
+        if record.path == path:
+            return record
+    return None
 
 
-def build_endpoint_path(
-    owner_platform_id: str, owner_user_id: str, endpoint_name: str
+def _new_endpoint_path(
+    records: dict[str, EndpointRecord], quarantine: dict[str, EndpointRecord]
 ) -> str:
-    return f"u/{owner_path_hash(owner_platform_id, owner_user_id)}/{endpoint_name}"
+    while True:
+        path = f"u/{uuid4()}"
+        if _find_by_path(path, records, quarantine) is None:
+            return path
 
 
 def _record_key(platform_id: str, owner_user_id: str, name: str) -> str:
@@ -736,19 +745,13 @@ class EndpointRegistry:
     ) -> tuple[EndpointRecord, str]:
         def mutate(records, quarantine, pending):
             key = _record_key(owner_platform_id, owner_user_id, name)
-            path = build_endpoint_path(owner_platform_id, owner_user_id, name)
             if key in records:
                 raise RegistryConflictError(
                     "owner/platform/name 对应的 endpoint 已存在"
                 )
-            if any(
-                record.path == path
-                for record in (*records.values(), *quarantine.values())
-            ):
-                raise RegistryConflictError("endpoint path 已存在")
             record = EndpointRecord(
                 name=name,
-                path=path,
+                path=_new_endpoint_path(records, quarantine),
                 provider=provider,
                 token_hash="",
                 github_instance=generate_request_id() if provider == "github" else "",
@@ -781,19 +784,13 @@ class EndpointRegistry:
     ) -> tuple[EndpointRecord, str, str]:
         def mutate(records, quarantine, pending):
             key = _record_key(owner_platform_id, owner_user_id, name)
-            path = build_endpoint_path(owner_platform_id, owner_user_id, name)
             if key in records:
                 raise RegistryConflictError(
                     "owner/platform/name 对应的 endpoint 已存在"
                 )
-            if any(
-                record.path == path
-                for record in (*records.values(), *quarantine.values())
-            ):
-                raise RegistryConflictError("endpoint path 已存在")
             record = EndpointRecord(
                 name=name,
-                path=path,
+                path=_new_endpoint_path(records, quarantine),
                 provider=provider,
                 token_hash="",
                 token_hash_algorithm=TOKEN_HASH_ALGORITHM,
@@ -844,6 +841,35 @@ class EndpointRegistry:
             "expires_at": record.pending_expires_at,
         }
         return request_id, code
+
+    def rename_endpoint(
+        self, owner_platform_id: str, owner_user_id: str, name: str, new_name: str
+    ) -> None:
+        """同步更换管理键和待验证申请的名称，不触碰投递身份。"""
+        if any(value != normalize_endpoint_name(value) for value in (name, new_name)):
+            raise RegistryConflictError(
+                "名称只能用英文字母、数字、点、下划线和短横线，首尾须为字母或数字。"
+            )
+
+        def mutate(records, quarantine, pending):
+            key = _record_key(owner_platform_id, owner_user_id, name)
+            record = records.get(key)
+            if record is None:
+                raise RegistryConflictError("Endpoint 不存在。")
+            if record.status not in VISIBLE_STATUSES:
+                raise RegistryConflictError("已撤销或已过期的 Endpoint 不能改名。")
+            new_key = _record_key(owner_platform_id, owner_user_id, new_name)
+            if new_key in records:
+                raise RegistryConflictError("该名称已被占用。")
+
+            del records[key]
+            record.name = new_name
+            records[new_key] = record
+            if record.pending_request_id:
+                request = _pending_key(owner_platform_id, record.pending_request_id)
+                pending[request]["endpoint_name"] = new_name
+
+        self._transaction(mutate)
 
     def move_endpoint(
         self,
@@ -974,7 +1000,7 @@ class EndpointRegistry:
                     return (
                         "waiting_owner",
                         "群管理员验证已完成，请由原申请者私聊 confirm",
-                        None,
+                        record.name,
                     )
                 return ("error", "验证请求数据无效，请重新申请", None)
             supplied = hash_token(self._server_secret, f"pending:{request_id}:{code}")
@@ -1010,7 +1036,7 @@ class EndpointRegistry:
                 return (
                     "waiting_owner",
                     "群管理员验证成功，等待原申请者私聊确认",
-                    None,
+                    record.name,
                 )
             record.status = EndpointStatus.ACTIVE.value
             record.targets = [
@@ -1021,7 +1047,7 @@ class EndpointRegistry:
             ]
             record.token_hash = ""
             self._clear_pending(record, pending)
-            return ("ok", "验证成功", None)
+            return ("ok", "验证成功", record.name)
 
         result = self._transaction(mutate)
         return result
@@ -1371,12 +1397,13 @@ class EndpointRegistry:
         )
 
     def is_current_github(self, snapshot: EndpointRecord) -> bool:
-        """轮换不换实例；撤销、重建或目标变更均禁止旧任务继续投递。"""
-        key = _record_key(snapshot.owner_platform_id, snapshot.owner_user_id, snapshot.name)
+        """改名和轮换不换实例；撤销、重建或目标变更均禁止旧任务继续投递。"""
         with self._lock:
-            record = self._records.get(key)
+            record = _find_by_path(snapshot.path, self._records, self._quarantine)
             return bool(
                 record and record.provider == "github"
+                and record.owner_platform_id == snapshot.owner_platform_id
+                and record.owner_user_id == snapshot.owner_user_id
                 and record.github_instance == snapshot.github_instance
                 and record.targets == snapshot.targets
                 and record.status == EndpointStatus.ACTIVE.value
@@ -1389,14 +1416,7 @@ class EndpointRegistry:
     ) -> DeliveryAuthentication:
         normalized = path.lstrip("/")
         with self._lock:
-            record = next(
-                (
-                    item
-                    for item in (*self._records.values(), *self._quarantine.values())
-                    if item.path == normalized
-                ),
-                None,
-            )
+            record = _find_by_path(normalized, self._records, self._quarantine)
             if not record:
                 return DeliveryAuthentication(False, "not_found", "endpoint 未找到")
             if record.status == EndpointStatus.REVOKED.value:

@@ -6,6 +6,7 @@ import os
 import logging
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -17,8 +18,6 @@ from core.registry import (
     RegistryConflictError,
     RegistryLoadError,
     RegistryPersistenceError,
-    build_endpoint_path,
-    owner_path_hash,
 )
 from core.security import hash_token
 
@@ -158,9 +157,9 @@ def test_create_is_platform_scoped_and_path_is_generated_in_transaction(tmp_path
         "qq_official", "same-owner", "same-name", "qq_official:FriendMessage:1"
     )
 
-    assert first.path == build_endpoint_path(PLATFORM, "same-owner", "same-name")
     assert first.path != second.path
-    assert owner_path_hash(PLATFORM, "same-owner") in first.path
+    for record in (first, second):
+        assert UUID(record.path.removeprefix("u/")).version == 4
     assert registry.authenticate_delivery(
         first.path, f"Bearer {first_token}"
     ).authorized
@@ -168,6 +167,29 @@ def test_create_is_platform_scoped_and_path_is_generated_in_transaction(tmp_path
         registry.create_private_endpoint(
             PLATFORM, "same-owner", "same-name", "aiocqhttp:FriendMessage:2"
         )
+
+
+@pytest.mark.parametrize("group", [False, True])
+def test_path_collision_skips_quarantine_and_managed_records(tmp_path, monkeypatch, group):
+    quarantined, available = uuid4(), uuid4()
+    _write_legacy(tmp_path, {"hidden": _legacy_record(path=f"u/{quarantined}", targets=[])})
+    registry = EndpointRegistry(tmp_path)
+    existing, token = registry.create_private_endpoint(
+        "other", "owner", "work", "other:FriendMessage:owner"
+    )
+    candidates = iter((quarantined, UUID(existing.path.removeprefix("u/")), available))
+    monkeypatch.setattr(registry_module, "uuid4", lambda: next(candidates))
+    if group:
+        created, _, _ = registry.create_pending_verification(PLATFORM, "owner", "work", "123")
+    else:
+        created, _ = registry.create_private_endpoint(
+            PLATFORM, "owner", "work", f"{PLATFORM}:FriendMessage:owner"
+        )
+    assert created.path == f"u/{available}"
+    saved = EndpointRegistry(tmp_path)
+    assert saved.authenticate_delivery(existing.path, f"Bearer {token}").record == existing
+    assert saved.get_scoped(PLATFORM, "owner", "work") == created
+    assert saved.authenticate_delivery(f"u/{quarantined}", None).error_code == "missing_authorization"
 
 
 def test_create_persists_a_record_that_real_reload_accepts(tmp_path):
@@ -312,6 +334,12 @@ def test_v1_pending_is_cleared_and_associated_record_expires(tmp_path):
     assert record is not None and record.status == EndpointStatus.EXPIRED.value
     assert record.pending_request_id is None
     assert record.pending_expires_at is None
+    with pytest.raises(RegistryConflictError, match="不能改名"):
+        registry.rename_endpoint(PLATFORM, "owner", "pending", "other")
+    with pytest.raises(RegistryConflictError):
+        registry.create_private_endpoint(
+            PLATFORM, "owner", "pending", f"{PLATFORM}:FriendMessage:owner"
+        )
 
 
 def test_migration_reload_is_idempotent_and_backup_is_created_once(tmp_path):
@@ -485,7 +513,7 @@ def test_windows_create_delete_and_recreate_without_directory_fsync_warning(
     )
     reloaded = EndpointRegistry(tmp_path)
     assert reloaded.get_scoped(PLATFORM, "owner", "name") == recreated
-    assert reloaded.authenticate_delivery(first.path, f"Bearer {new_token}").authorized
+    assert reloaded.authenticate_delivery(recreated.path, f"Bearer {new_token}").authorized
     assert not reloaded.authenticate_delivery(first.path, f"Bearer {old_token}").authorized
     assert "parent fsync" not in caplog.text
 
@@ -1016,6 +1044,9 @@ def test_migration_preserves_legacy_path_bytes_and_backup_is_private(tmp_path):
     reloaded = EndpointRegistry(tmp_path)
     record = reloaded.get_scoped(PLATFORM, "owner", "legacy")
     assert record is not None and record.path == literal
+    reloaded.rename_endpoint(PLATFORM, "owner", "legacy", "renamed")
+    renamed = EndpointRegistry(tmp_path).get_scoped(PLATFORM, "owner", "renamed")
+    assert renamed.path == literal and renamed.legacy_record_key == "legacy"
     backup = tmp_path / f"{REGISTRY_FILENAME}.v1.bak"
     assert backup.read_bytes() == original
     assert backup.stat().st_mode & 0o777 == 0o600
