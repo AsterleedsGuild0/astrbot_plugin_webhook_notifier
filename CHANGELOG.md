@@ -1,5 +1,15 @@
 # 更新日志
 
+## v2.7.1 - 2026-12-14
+
+- #43 GitHub 推送卡片的标题直接显示分支名，例如「main 分支推送」。第二行显示提交总数和推送人。
+- 多条提交改用更紧凑的排版，减少 QQ 缩小长图后右侧的留白。卡片仍展示前 10 条提交的短 SHA 和首行，超过 10 条时在仓库名旁标出剩余条数。
+
+### 升级须知
+
+- 从 v2.7.0 升级只需更新 AstrBot 插件，无需修改 Webhook 地址、凭据或订阅，也无需更新 OMP 和 OpenCode 客户端。仍只通知默认分支的推送。
+- 首次启用 GitHub 通知前，请停服并成对备份 `webhook_tokens.json` 和 `server_secret`。含 GitHub 记录的注册表不能用 v2.6.1 或更早版本加载，详见[备份与恢复说明](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/v2.7.1/docs/security-and-operations.md#github-secret-与备份)。
+
 ## v2.7.0 - 2026-12-14
 
 - #43 新增 GitHub 仓库通知。通过 QQ 官方 Bot（WebSocket）在私聊或普通群接收默认分支推送、Issue 和 PR 动态、评论与审查。卡片突出事件、操作者和正文，可直接跳到评论、议题或代码变更。每个 Endpoint 使用独立的 Webhook Secret，不需要 GitHub 访问令牌。详见[接入指南](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/v2.7.0/docs/end-to-end-setup.md#github-仓库通知)。
