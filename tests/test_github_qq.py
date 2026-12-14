@@ -149,6 +149,8 @@ def delivery(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_one_material_until_last_target_and_real_keyboard(delivery, caplog):
     d = delivery
+    caplog.set_level("INFO")
+    d.bot.responses[GROUP + "/messages"] = {"id": "private-receipt-value"}
     d.bot.responses[USER + "/messages"] = {"code": 304061, "message": "sensitive"}
     d.bot.block = GROUP + "/messages"
     task = asyncio.create_task(d.send())
@@ -212,10 +214,33 @@ async def test_one_material_until_last_target_and_real_keyboard(delivery, caplog
         {"type": 0, "permission": {"type": 2}, "data": url}
         for url in [ISSUE + "#issuecomment-9", ISSUE]
     ]
+    assert "scene=private msg_type=2 reason=send_failed qq_error=304061" in caplog.text
+    assert "scene=group msg_type=2 reason=qq_accepted" in caplog.text
+    assert caplog.text.count("reason=qq_accepted") == 1
+    assert caplog.text.index("reason=qq_accepted") < caplog.text.index(
+        "reason=material_deleted"
+    )
     assert all(
         value not in caplog.text
-        for value in (MEDIA, SIGNED_URL, "sensitive", "material_cleanup_failed")
+        for value in (
+            MEDIA,
+            SIGNED_URL,
+            "sensitive",
+            "material_cleanup_failed",
+            "private-receipt-value",
+        )
     )
+
+
+@pytest.mark.asyncio
+async def test_qq_business_error_does_not_expose_untrusted_values(delivery, caplog):
+    delivery.bot.responses[USER + "/messages"] = {
+        "code": "private-data\nreason=qq_accepted"
+    }
+    delivery.ep.targets.pop()
+    await delivery.send(image=False)
+    assert "scene=private msg_type=0 reason=send_failed qq_error=QQError" in caplog.text
+    assert "private-data" not in caplog.text and "qq_accepted" not in caplog.text
 
 
 @pytest.mark.asyncio

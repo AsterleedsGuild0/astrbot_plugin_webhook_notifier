@@ -217,15 +217,15 @@ class QQDelivery:
         self._image_id = image_id
         return completed
 
-    async def _delete(self) -> None:
+    async def _delete(self, context: str) -> None:
         try:
             await _finish_material(
                 self._request("DELETE", f"/v2/media-images/{self._image_id}/delete")
             )
         except Exception:
-            logger.warning(
-                "[WebhookNotifier] provider=github reason=material_cleanup_failed"
-            )
+            logger.warning(f"{context} reason=material_cleanup_failed")
+        else:
+            logger.info(f"{context} reason=material_deleted")
 
     async def deliver(
         self,
@@ -236,6 +236,12 @@ class QQDelivery:
     ) -> list[dict]:
         results: list[dict] = []
         ready: list[tuple[TargetAlias, str, float]] = []
+        # 关联 GitHub 的投递记录，不记录原始请求头、会话或 QQ 消息 ID。
+        delivery = hashlib.sha256(event.id.encode()).hexdigest()[:12]
+        context = (
+            f"[WebhookNotifier] provider=github phase=delivery event={event.event} "
+            f"delivery={delivery}"
+        )
 
         def skip(target: TargetAlias, reason: str) -> None:
             results.append(
@@ -247,9 +253,7 @@ class QQDelivery:
                     "retryable": False,
                 }
             )
-            logger.info(
-                f"[WebhookNotifier] provider=github skipped=true reason={reason} retryable=false"
-            )
+            logger.info(f"{context} skipped=true reason={reason} retryable=false")
 
         for target in targets:
             try:
@@ -284,7 +288,7 @@ class QQDelivery:
                     return results
                 except Exception as exc:
                     logger.warning(
-                        f"[WebhookNotifier] provider=github reason=card_failed type={type(exc).__name__}"
+                        f"{context} reason=card_failed type={type(exc).__name__}"
                     )
                     if not fallback_to_text:
                         results.extend(
@@ -294,6 +298,8 @@ class QQDelivery:
                         return results
             body = _message(event, text=render is None, image=image)
             for target, resource, expires in ready:
+                scene = "group" if resource.startswith("/v2/groups/") else "private"
+                details = f"{context} scene={scene} msg_type={body['msg_type']}"
                 try:
                     await self._relationship(target, resource, expires)
                     self._check(target)
@@ -302,15 +308,22 @@ class QQDelivery:
                     )
                     if not isinstance(response.get("id"), str) or not response["id"]:
                         raise QQError()
-                    results.append({"name": target.name, "ok": True})
                 except Skipped as exc:
                     skip(target, str(exc))
-                except Exception:
+                except Exception as exc:
                     results.append(
                         {"name": target.name, "ok": False, "error": "send_failed"}
                     )
-                    logger.error("[WebhookNotifier] provider=github reason=send_failed")
+                    error = type(exc).__name__
+                    if isinstance(exc, QQError) and re.fullmatch(
+                        r"[0-9]{1,8}", exc.code
+                    ):
+                        error = exc.code
+                    logger.error(f"{details} reason=send_failed qq_error={error}")
+                else:
+                    results.append({"name": target.name, "ok": True})
+                    logger.info(f"{details} reason=qq_accepted")
             return results
         finally:
             if self._image_id:
-                await self._delete()
+                await self._delete(context)

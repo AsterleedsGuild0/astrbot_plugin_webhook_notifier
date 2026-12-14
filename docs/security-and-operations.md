@@ -393,6 +393,8 @@ adapter 实例重建或迁移后，`platform_id` 可能变化。不要通过聊�
 
 Webhook 投递日志用于服务器本地排障。成功、会话不存在和发送异常会记录适用的 `request_id`、`phase=delivery`、Provider、Endpoint 名称、目标别名、稳定结果与 `elapsed_ms`，以便关联同一次请求的解析、渲染和投递阶段。
 
+GitHub 异步投递可按 `delivery`（`X-GitHub-Delivery` 的 SHA-256 前 12 位十六进制字符）关联。`202` 表示已入队；`qq_accepted` 表示 QQ 接口返回了消息 ID，不代表客户端已显示。`send_failed` 时查看 `scene` 和 `qq_error`（数字业务错误码或异常类型）。`material_deleted` 仅表示本次临时素材清理成功。
+
 意外发送异常会保留经过凭据过滤的异常消息与 traceback，包括本地文件路径、行号、函数名和非敏感诊断文本。凭据过滤失败时使用固定安全摘要，不影响原有发送结果或 Webhook 响应。
 
 运行时过滤器会将 Endpoint Token、Bearer/Token 认证值、API Key、密码、认证 Header、Cookie、URL userinfo 和常见敏感查询参数替换为 `[REDACTED]` 或 `[REDACTED_TOKEN]`。投递日志不会新增原始 Header、Webhook payload、消息正文、完整目标 UMO、任务正文、工具参数、二进制或 Base64 内容。
