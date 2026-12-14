@@ -211,7 +211,7 @@ def test_missing_or_ambiguous_timestamp_is_labeled_as_receipt(kind):
     "kind,action,headline,tone,actor",
     [
         ("ping", "", "Webhook 已连通", "green", None),
-        ("push", "", "分支推送", "blue", "Pusher"),
+        ("push", "", "stable 分支推送", "blue", "Pusher"),
         ("issues", "opened", "新建 Issue", "green", "Author"),
         ("issues", "reopened", "重新打开 Issue", "green", "Author"),
         ("issues", "closed", "Issue 已关闭", "purple", "Author"),
@@ -262,7 +262,7 @@ def test_github_card_leads_with_specific_action(
     if kind == "ping":
         assert "签名验证通过" in text
     elif kind == "push":
-        assert "stable · 12 条提交" in text and "另有 2 条" in text
+        assert text.count("stable") == 1 and "12 条提交 推送人 Pusher" in text
         assert html.count("<li>") == 10 and "0000009 Commit 9" in text
         assert "Details" not in text and "Commit 10" not in text
     else:
@@ -316,7 +316,8 @@ def test_push_card_counts_only_commits_not_shown(count):
     payload["commits"] = payload["commits"][:count]
     html = render_html_default(parse("push", payload))
     text = " ".join(re.sub(r"<[^>]+>", " ", html.split("<body>")[1]).split())
-    assert f"stable · {count} 条提交" in text
+    assert text.startswith("stable 分支推送")
+    assert f"<h2>{count} 条提交</h2>" in html
     assert re.findall(r"(\d{7}) Commit (\d+)", text) == [
         (f"{n:07d}", str(n)) for n in range(min(count, 10))
     ]
@@ -325,11 +326,13 @@ def test_push_card_counts_only_commits_not_shown(count):
 
 def test_push_uses_payload_branch_and_count_including_zero_and_truncated_lists():
     data = payload_for("push")
-    branch = "release/稳定版-2026"
+    branch = "release/稳定版-2026/<candidate>&next"
     data["repository"]["default_branch"] = branch
     data.update(ref=f"refs/heads/{branch}", commits=[], size=0)
     html = render_html_default(parse("push", data))
-    assert branch in html and "0 条提交" in html and "<li>" not in html
+    assert "<candidate>" not in html
+    assert f"{branch} 分支推送" in unescape(html)
+    assert "<h2>0 条提交</h2>" in html and "<li>" not in html
     data.update(
         size=22,
         commits=[{"id": "abcdef0123", "message": "fix <index> & cache\nprivate"}],

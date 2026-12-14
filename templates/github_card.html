@@ -72,6 +72,9 @@
     footer { margin-top: 24px; gap: 10px; }
 
     .push { padding: 20px 24px 16px; }
+    .push h1 { word-break: keep-all; }
+    .push h1 svg { align-self: flex-start; margin-top: 0.1em; }
+    .push .source { margin-left: auto; }
     .push-meta {
       display: flex;
       flex-wrap: wrap;
@@ -83,7 +86,6 @@
     .push-meta h2 { margin: 0; font-size: 27px; }
     .push-meta .byline { margin: 0; font-size: 23px; }
     .push-meta strong { white-space: pre-wrap; }
-    .branch { color: var(--accent); }
     .commits { padding: 0; list-style: none; margin-top: 12px; }
     .commits li {
       display: grid;
@@ -134,7 +136,7 @@
           {% else %}<circle cx="12" cy="12" r="1.6" fill="currentColor"/>{% endif %}
           {% endif %}
         </svg>
-        {{ card.headline|e }}
+        {% if event.event == 'push' %}{{ card.branch|e }} {% endif %}{{ card.headline|e }}
       </h1>
       <div class="source">GitHub{% if card.time %} · <time>{% if card.received %}接收时间 {% endif %}{{ card.time|e }}</time>{% endif %}</div>
     </header>
@@ -152,7 +154,7 @@
     </div>
     {% elif event.event == 'push' %}
     <div class="push-meta">
-      <h2><span class="branch">{{ card.branch|e }}</span> · {{ card.count }} 条提交</h2>
+      <h2>{{ card.count }} 条提交</h2>
       <p class="byline"><span class="role">推送人</span><strong>{{ card.author|e }}</strong></p>
     </div>
     {% if card.shown %}
