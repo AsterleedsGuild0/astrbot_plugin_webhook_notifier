@@ -10,6 +10,8 @@
 4. 在 Recent Deliveries 核对 `ping` 与 QQ「已连通」。用未被忽略的另一账号新增 Issue 评论，检查私聊和测试群的仓库名、编号、评论人、摘录。点击「查看评论」与「查看议题」，确认分别定位评论和整条 Issue。素材清理后换设备查看原消息，确认图片仍可见。
 5. 更换 Secret：在原 Bot 私聊执行 `/whn token rotate repo`，立即把新 Secret 填回 GitHub。旧值立即失效，轮换期间的失败请求需在 GitHub 手工重投。只改名无需修改 GitHub 配置；删除后同名重建须同时更新 Payload URL 和 Secret。
 
+**只忽略自己触发的通知**：找到自己触发的 Webhook 请求，在 Recent Deliveries 中读取 `sender.id`，然后在原 Bot 单聊发送 `/whn token ignore repo add id:12345`，把 `12345` 换成实际 ID。改名不影响匹配。已有按登录名过滤的规则时，可[查看和单独移除旧规则](command-reference.md#github-忽略名单)。
+
 **排障**：`401` 先检查 Secret 和代理是否改写正文；`413` 检查 256 KiB 默认上限；`415` 检查格式；`503` 待队列腾出空间后重投。`200 skipped` 表示过滤或重复；`202` 只表示入队，不代表 QQ 已收到。进程重启可能丢失待发消息和去重记录。发送前插件用当前 Bot 查询[私聊许可](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_info.get.html)或群内状态；无好友关系、未授权、超限、状态未知均跳过该目标，不试发、不自动重试。日志中 `bot_state_forbidden` 指群接口无权限，`proactive_messages_disabled` 指接收方关闭主动推送。
 
 **隐私与图片**：私仓的提交信息、标题和评论会发给目标会话，图片模式还会交给 T2I 服务。先确认群成员和服务可信，否则自建 T2I 或选 `text`（纯文本附链接）。AstrBot 4.29.3 按获准接收通知的会话选择 `t2i_endpoint`，未单独配置的会话可能使用公共服务。

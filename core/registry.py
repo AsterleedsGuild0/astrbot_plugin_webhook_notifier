@@ -1245,6 +1245,46 @@ class EndpointRegistry:
 
         return self._transaction(mutate)
 
+    def github_ignore_senders(
+        self,
+        owner_platform_id: str,
+        owner_user_id: str,
+        name: str,
+        action: str,
+        rules: list[str],
+    ) -> list[str]:
+        """原子更新单个 Endpoint。v3 中裸字符串仍是登录名，只有 ID 带 id: 前缀。"""
+        key = _record_key(owner_platform_id, owner_user_id, name)
+        with self._lock:
+            record = self._records.get(key)
+            if record is None:
+                raise RegistryConflictError("Endpoint 不存在。")
+            if record.provider != "github":
+                raise RegistryConflictError("忽略名单只适用于 GitHub Endpoint。")
+            if record.status != EndpointStatus.ACTIVE.value:
+                raise RegistryConflictError("只能管理已激活的 GitHub Endpoint 的忽略名单。")
+
+            current = record.ignore_senders
+            if action == "list":
+                return current.copy()
+            if action == "add":
+                updated = list(dict.fromkeys(chain(current, rules)))
+            elif action == "remove":
+                removed = set(rules)
+                updated = [rule for rule in current if rule not in removed]
+            elif action == "clear":
+                updated = []
+            else:
+                raise RegistryConflictError("不支持的忽略名单操作。")
+            if updated == current:
+                return updated
+
+            def mutate(records, quarantine, pending):
+                records[key].ignore_senders = updated
+                return updated
+
+            return self._transaction(mutate)
+
     def set_endpoint_theme(
         self, owner_platform_id: str, owner_user_id: str, name: str, theme: str
     ) -> tuple[bool, str]:

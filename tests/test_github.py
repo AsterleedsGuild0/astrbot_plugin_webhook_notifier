@@ -380,12 +380,26 @@ def test_filtered_events(kind, change):
         parse(kind, payload_for(kind) | change)
 
 
-def test_only_sender_login_filters_except_ping():
+def test_login_rule_matches_sender_not_comment_author_except_ping():
     comment = payload_for("issue_comment")
     assert parse("issue_comment", comment, ("writer",)).title.endswith("Issue #43")
     with pytest.raises(GitHubSkip, match="ignored_sender"):
         parse("issue_comment", comment, ("author",))
     assert "已连通" in parse("ping", payload_for("ping"), ("author",)).title
+
+
+@pytest.mark.parametrize("sender_id", [None, True, "1", 1.0, 12])
+def test_id_rule_requires_the_exact_numeric_sender_id(sender_id):
+    payload = payload_for("issue_comment")
+    payload["sender"] = {"login": "1", "name": "1", "id": sender_id}
+    payload["comment"]["user"]["id"] = 1
+    assert parse("issue_comment", payload, ("id:1",)).author == "Writer"
+
+
+def test_id_rule_cannot_be_matched_by_login_text():
+    payload = payload_for("issue_comment")
+    payload["sender"] = {"login": "id:1"}
+    assert parse("issue_comment", payload, ("id:1",)).author == "Writer"
 
 
 def test_comment_is_not_remote_media_or_executable_template():

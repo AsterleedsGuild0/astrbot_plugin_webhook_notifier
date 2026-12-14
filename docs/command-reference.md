@@ -37,6 +37,7 @@
 | `<唤醒词>whn token verify <request_id> <code>` | 仅目标群 | 群主或群管理员；`aiocqhttp` 还必须是原申请者 | `aiocqhttp`、`qq_official` | 新建时完成群管理员验证；迁移时直接切换目标 |
 | `<唤醒词>whn token confirm <request_id>` | 仅私聊 | QQ 官方原 C2C 申请者 | 仅 `qq_official` | 确认群绑定、激活并领取 Token |
 | `<唤醒词>whn token list` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 列出当前平台 scope 内可见 Endpoint |
+| `<唤醒词>whn token ignore <名称> <add\|remove\|list\|clear> [规则 ...]` | 原 Bot 单聊（C2C） | Endpoint owner | 仅 `qq_official` | [管理 GitHub 忽略名单](#github-忽略名单) |
 | `<唤醒词>whn token rename <原名称> <新名称>` | 仅私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 只改管理名称，URL 和凭据不变 |
 | `<唤醒词>whn token rotate <名称>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 生成新 Token，并立即使旧 Token 失效 |
 | `<唤醒词>whn token theme <名称> <light|dark>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 切换 OMP Endpoint 的通知卡片主题 |
@@ -65,7 +66,7 @@
 
 - 运行时支持集合以 `ProviderRegistry` 为权威；当前注册 `github`、`markdown`、`omp` 与 `opencode`。后三者使用 Bearer Token。
 - `github` 仅限 QQ 官方 Bot（WebSocket）。`new private` 和 `new group current` 都必须在 Bot 单聊（C2C）中发起；频道私信不能创建 Endpoint 或发起待验证申请。私聊创建成功，或群管理员 `verify` 后原申请者回到同一 Bot 单聊 `confirm`，凭据单独显示为 `GitHub Secret: <SECRET>`。普通群还需 `bot_state` 接口白名单；私聊主动通知需开启 `enable_private_notifications`。
-- `--ignore-sender` 只用于创建 GitHub Endpoint，可重复，填写不带 `@` 的登录名；每个 Endpoint 默认不过滤，`token list` 可查看。除 `ping` 外按 `sender.login` 匹配，忽略大小写。事件、按钮、私仓隐私和投递限制见[GitHub 配置](end-to-end-setup.md#github-仓库通知)。
+- `--ignore-sender` 只用于创建 GitHub Endpoint，可重复，填写不带 `@` 的登录名，按 `sender.login` 匹配，忽略大小写。创建后用 [`token ignore`](#github-忽略名单) 管理。事件、按钮、私仓隐私和投递限制见[GitHub 配置](end-to-end-setup.md#github-仓库通知)。
 - 自 `v2.0.0` 起，未提供 `--provider` 时默认 `markdown`。成功创建私聊 Endpoint 或两种平台的群待验证申请后，公开说明会提醒默认 `markdown`、`event=markdown.message`，以及 OMP/OpenCode 需显式 `--provider`；该提醒不进入独立 Token 消息，创建失败也不会提示成功。历史 `v1.3.0` 的默认行为不同，迁移边界见[公共契约](public-contract.md)。
 - 只要出现 `--provider`，就必须紧跟一个独立的非 flag 值；不支持的值、缺值、重复指定、`--provider=value` 或值以 `--` 开头都会明确拒绝，不会静默回退到默认值。
 - `--provider` 只用于 `token new`；move、rotate、revoke、delete、verify 和 confirm 不接受切换 provider 的参数。
@@ -74,6 +75,26 @@
 - Markdown Endpoint 只接受 `event=markdown.message`；调用方不能提交任意 UMO，`target_alias` 必须属于 Endpoint 已绑定的目标别名。
 - 旧记录仅在 `provider` key 缺失时按 `markdown` 读取；显式空字符串或 `null` 仍非法。显式历史 Provider 保留，不自动覆盖、不按 payload 猜协议；依赖缺失字段的旧 OMP 调用应新建 `--provider omp` 的 Endpoint 并更新 URL/Token。
 - Provider 决定请求协议，`render_mode=text|html_image` 决定展示方式，二者独立。以下省略 `--provider` 的通用创建流程均使用 Markdown；用于 OMP 或 OpenCode 时须分别追加 `--provider omp` 或 `--provider opencode`。
+
+---
+
+## GitHub 忽略名单
+
+在创建 Endpoint 的 QQ 官方 Bot 单聊中操作。只有所有者能管理已激活的 GitHub Endpoint。私聊和群各有一个 Endpoint 时，分别设置。改名单不需要重建 Webhook，URL、Secret 和接收会话不变。
+
+在 GitHub 仓库 **Settings → Webhooks → 对应 Webhook → Recent Deliveries** 中，打开该用户触发的请求，查看载荷里的 `sender.id`。也可在浏览器打开 `https://api.github.com/users/<登录名>`，读取[公开用户资料](https://docs.github.com/en/rest/users/users#get-a-user)顶层的 `id`，不是 `node_id`。插件不查询 GitHub，也不需要访问令牌。
+
+```text
+<唤醒词>whn token ignore repo add id:12345 id:67890
+<唤醒词>whn token ignore repo list
+<唤醒词>whn token ignore repo remove id:12345 id:67890
+<唤醒词>whn token ignore repo remove login:example-user login:12345
+<唤醒词>whn token ignore repo clear
+```
+
+- `add` 只接受 `id:` 加正整数，不带前导零。`list` 与 `token list` 用 `id:` 标记数字 ID，用 `login:` 标记创建时的登录名。`login:12345` 与 `id:12345` 互不替代。
+- `remove` 可混合多个 ID 和旧登录名规则。重复添加、移除不存在的规则不影响其他项；有任一参数格式错误，整批不改。`clear` 清空该 Endpoint 的两种规则。
+- 新名单对后续请求生效，重载后保留。除 `ping` 外，触发者命中任一规则就跳过整条通知。自己推送别人的提交也会跳过，别人推送你的提交或回复你的 Issue 仍会通知，除非对方也在名单里。
 
 ---
 

@@ -152,8 +152,14 @@ class GitHubProviderAdapter(ProviderAdapter):
                 raise GitHubSkip("action_filtered")
         sender = ""
         if kind != "ping":
-            sender = _text(_object(payload, "sender"), "login")
-            if sender.lower() in ignore_senders:
+            actor = _object(payload, "sender")
+            sender = _text(actor, "login")
+            sender_id = actor.get("id")
+            # 登录名不含冒号，纯数字登录名也不能匹配 ID 规则。
+            if ignore_senders and (
+                (":" not in sender and sender.lower() in ignore_senders)
+                or (type(sender_id) is int and f"id:{sender_id}" in ignore_senders)
+            ):
                 raise GitHubSkip("ignored_sender")
         repo = _object(payload, "repository")
         name = _text(repo, "full_name")
