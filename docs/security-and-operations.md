@@ -215,9 +215,9 @@ Registry v2 和 v3 都按平台实例隔离用户资产，核心 scope 为：
 
 ### pending
 
-群聊验证中的临时申请。`aiocqhttp` 验证成功后会清理 pending 并进入 tokenless active；`qq_official` 群验证后 pending 转为 `group_verified_waiting_owner`，直到原申请者私聊 confirm 才清理。
+群聊验证中的临时申请，过期或有效期无效时不再接受验证。新建时，`aiocqhttp` 验证成功后会清理 pending 并进入 tokenless active；`qq_official` 群验证后 pending 转为 `group_verified_waiting_owner`，直到原申请者私聊 confirm 才清理。新建申请超时会使待创建的 Endpoint 过期。
 
-pending 有不可延长的有效期。缺失、无时区或不可解析的 expiry 会 fail-closed：关联 Endpoint 过期并清理 pending，而不是继续接受验证。
+[迁移](command-reference.md#迁移-endpoint)申请为 `awaiting_move_admin`，原 Endpoint 保持 `active`。验证成功只换目标；超时只清理申请，不停用 Endpoint。重新申请、迁回本人私聊、撤销或离线 rebind 都会使旧申请失效。回装不支持迁移的旧版之前，先完成群验证，或等申请过期后用当前版本重载清理；旧版无法读取含迁移申请的 Registry。
 
 ### quarantine
 

@@ -151,7 +151,7 @@ class PendingVerification:
     owner_platform_id: str
     owner_user_id: str
     group_binding_mode: str  # prebound_group | bind_current_group
-    phase: str  # awaiting_group_admin | group_verified_waiting_owner
+    phase: str  # awaiting_group_admin | group_verified_waiting_owner | awaiting_move_admin
     target_group_id: str | None
     verified_group_id: str | None
     created_at: str  # ISO-8601 UTC

@@ -49,7 +49,9 @@ BIND_CURRENT_GROUP = "bind_current_group"
 GROUP_BINDING_MODES = {PREBOUND_GROUP, BIND_CURRENT_GROUP}
 AWAITING_GROUP_ADMIN = "awaiting_group_admin"
 GROUP_VERIFIED_WAITING_OWNER = "group_verified_waiting_owner"
-PENDING_PHASES = {AWAITING_GROUP_ADMIN, GROUP_VERIFIED_WAITING_OWNER}
+AWAITING_MOVE_ADMIN = "awaiting_move_admin"
+ADMIN_CHALLENGES = {AWAITING_GROUP_ADMIN, AWAITING_MOVE_ADMIN}
+PENDING_PHASES = ADMIN_CHALLENGES | {GROUP_VERIFIED_WAITING_OWNER}
 VISIBLE_STATUSES = {
     EndpointStatus.ACTIVE.value,
     EndpointStatus.PENDING_VERIFICATION.value,
@@ -69,7 +71,7 @@ class RegistryPersistenceError(RegistryError):
 
 
 class RegistryConflictError(RegistryError):
-    """创建操作违反唯一性约束。"""
+    """请求与 Endpoint 约束冲突。"""
 
 
 def normalize_endpoint_name(name: str, fallback: str = "default") -> str:
@@ -147,6 +149,22 @@ def _platform_from_targets(targets: list[TargetAlias]) -> str | None:
             return None
         platforms.add(parts[0])
     return next(iter(platforms)) if len(platforms) == 1 else None
+
+
+def _can_move(record: EndpointRecord) -> bool:
+    return bool(
+        record.status == EndpointStatus.ACTIVE.value
+        and record.revoked_at is None
+        and record.token_hash
+        and len(record.targets) == 1
+        and _platform_from_targets(record.targets) == record.owner_platform_id
+    )
+
+
+def _matches_pending(record: EndpointRecord, phase: str) -> bool:
+    if phase == AWAITING_MOVE_ADMIN:
+        return _can_move(record) and record.pending_code is None
+    return record.status == EndpointStatus.PENDING_VERIFICATION.value
 
 
 T = TypeVar("T")
@@ -407,14 +425,14 @@ class EndpointRegistry:
                 if not isinstance(target_group_id, str) or not target_group_id:
                     raise RegistryLoadError("prebound_group 必须包含 target_group_id")
                 if (
-                    phase != AWAITING_GROUP_ADMIN
+                    phase not in ADMIN_CHALLENGES
                     or verified_group_id is not None
                     or not code_hash
                 ):
                     raise RegistryLoadError("prebound_group phase 组合非法")
             elif target_group_id is not None:
                 raise RegistryLoadError("bind_current_group 不得预设 target_group_id")
-            elif phase == AWAITING_GROUP_ADMIN:
+            elif phase in ADMIN_CHALLENGES:
                 if verified_group_id is not None or not code_hash:
                     raise RegistryLoadError("awaiting_group_admin 组合非法")
             elif (
@@ -429,7 +447,7 @@ class EndpointRegistry:
             record = records.get(record_key)
             if (
                 record is None
-                or record.status != EndpointStatus.PENDING_VERIFICATION.value
+                or not _matches_pending(record, phase)
                 or record.pending_request_id != request_id
                 or record.owner_platform_id != platform_id
                 or record.owner_user_id != info["owner_user_id"]
@@ -439,10 +457,11 @@ class EndpointRegistry:
                 raise RegistryLoadError("pending 未绑定对应 record")
             pending_records.add(record_key)
         for key, record in records.items():
-            is_pending = record.status == EndpointStatus.PENDING_VERIFICATION.value
-            if is_pending != (key in pending_records):
+            if key in pending_records:
+                continue
+            if record.status == EndpointStatus.PENDING_VERIFICATION.value:
                 raise RegistryLoadError("pending record 双向绑定失败")
-            if not is_pending and any(
+            if any(
                 value is not None
                 for value in (
                     record.pending_request_id,
@@ -760,12 +779,6 @@ class EndpointRegistry:
         theme: str = DEFAULT_CARD_THEME,
         ignore_senders: tuple[str, ...] = (),
     ) -> tuple[EndpointRecord, str, str]:
-        request_id = generate_request_id()
-        code = generate_verification_code()
-        expires_at = datetime.fromtimestamp(
-            time.time() + PENDING_EXPIRY_SECONDS, tz=timezone.utc
-        )
-
         def mutate(records, quarantine, pending):
             key = _record_key(owner_platform_id, owner_user_id, name)
             path = build_endpoint_path(owner_platform_id, owner_user_id, name)
@@ -788,8 +801,6 @@ class EndpointRegistry:
                 targets=[],
                 status=EndpointStatus.PENDING_VERIFICATION.value,
                 created_at=datetime.now(timezone.utc).isoformat(),
-                pending_request_id=request_id,
-                pending_expires_at=expires_at.isoformat(),
                 description=description or f"群聊 endpoint for {owner_user_id}",
                 github_instance=generate_request_id() if provider == "github" else "",
                 ignore_senders=list(ignore_senders),
@@ -797,24 +808,92 @@ class EndpointRegistry:
                 theme=theme,
             )
             records[key] = record
-            pending[_pending_key(owner_platform_id, request_id)] = {
-                "owner_platform_id": owner_platform_id,
-                "endpoint_name": name,
-                "request_id": request_id,
-                "code_hash": hash_token(
-                    self._server_secret, f"pending:{request_id}:{code}"
-                ),
-                "owner_user_id": owner_user_id,
-                "group_binding_mode": group_binding_mode,
-                "phase": AWAITING_GROUP_ADMIN,
-                "target_group_id": target_group_id,
-                "verified_group_id": None,
-                "expires_at": expires_at.isoformat(),
-            }
-            return record
+            request_id, code = self._start_verification(
+                record, pending, group_binding_mode, target_group_id, AWAITING_GROUP_ADMIN
+            )
+            return record, request_id, code
 
-        record = self._transaction(mutate)
-        return record, request_id, code
+        return self._transaction(mutate)
+
+    def _start_verification(
+        self,
+        record: EndpointRecord,
+        pending: dict[str, dict[str, Any]],
+        binding_mode: str,
+        group_id: str | None,
+        phase: str,
+    ) -> tuple[str, str]:
+        request_id = generate_request_id()
+        code = generate_verification_code()
+        record.pending_request_id = request_id
+        record.pending_expires_at = datetime.fromtimestamp(
+            time.time() + PENDING_EXPIRY_SECONDS, tz=timezone.utc
+        ).isoformat()
+        pending[_pending_key(record.owner_platform_id, request_id)] = {
+            "owner_platform_id": record.owner_platform_id,
+            "endpoint_name": record.name,
+            "request_id": request_id,
+            "code_hash": hash_token(
+                self._server_secret, f"pending:{request_id}:{code}"
+            ),
+            "owner_user_id": record.owner_user_id,
+            "group_binding_mode": binding_mode,
+            "phase": phase,
+            "target_group_id": group_id,
+            "verified_group_id": None,
+            "expires_at": record.pending_expires_at,
+        }
+        return request_id, code
+
+    def move_endpoint(
+        self,
+        owner_platform_id: str,
+        owner_user_id: str,
+        name: str,
+        adapter_kind: str,
+        group: str | None,
+    ) -> tuple[str, str] | None:
+        """只换目标。群申请返回一次性挑战；迁回本人私聊立即生效。"""
+        if adapter_kind == "aiocqhttp":
+            if group is not None and not group.isdigit():
+                raise RegistryConflictError("OneBot 请指定数字群号。")
+            mode = PREBOUND_GROUP
+        elif adapter_kind == "qq_official":
+            if group is not None and group != "current":
+                raise RegistryConflictError("QQ 官方 Bot 请使用 group current。")
+            mode = BIND_CURRENT_GROUP
+        else:
+            raise RegistryConflictError("当前平台不支持迁移。")
+
+        def mutate(records, quarantine, pending):
+            record = records.get(_record_key(owner_platform_id, owner_user_id, name))
+            if not record:
+                raise RegistryConflictError("Endpoint 不存在。")
+            if not _can_move(record):
+                raise RegistryConflictError(
+                    "只能迁移已激活且已领取凭据的单目标 Endpoint。"
+                )
+            if record.provider == "github" and adapter_kind != "qq_official":
+                raise RegistryConflictError(
+                    "GitHub 通知仅支持 QQ 官方 Bot（WebSocket）。"
+                )
+
+            # 同一 Endpoint 只保留最后一次申请，包括直接迁回私聊的决定。
+            self._clear_pending(record, pending)
+            if group is None:
+                record.targets[
+                    0
+                ].umo = f"{owner_platform_id}:FriendMessage:{owner_user_id}"
+                return None
+            return self._start_verification(
+                record,
+                pending,
+                mode,
+                group if mode == PREBOUND_GROUP else None,
+                AWAITING_MOVE_ADMIN,
+            )
+
+        return self._transaction(mutate)
 
     def create_pending_verification(
         self,
@@ -868,12 +947,13 @@ class EndpointRegistry:
                 str(info.get("endpoint_name", "")),
             )
             record = records.get(record_key)
+            phase = info["phase"]
             if (
                 not record
                 or record.owner_platform_id != owner_platform_id
                 or record.owner_user_id != info.get("owner_user_id")
                 or record.name != info.get("endpoint_name")
-                or record.status != EndpointStatus.PENDING_VERIFICATION.value
+                or not _matches_pending(record, phase)
                 or record.pending_request_id != request_id
                 or record.pending_expires_at != info.get("expires_at")
             ):
@@ -889,7 +969,7 @@ class EndpointRegistry:
             if datetime.now(timezone.utc) > expires_at:
                 self._expire_pending_candidate(record, key, pending)
                 return ("error", "验证请求已过期", None)
-            if info.get("phase") != AWAITING_GROUP_ADMIN:
+            if phase not in ADMIN_CHALLENGES:
                 if info.get("phase") == GROUP_VERIFIED_WAITING_OWNER:
                     return (
                         "waiting_owner",
@@ -917,6 +997,12 @@ class EndpointRegistry:
                 return ("error", "验证请求数据无效，请重新申请", None)
             if binding_mode not in GROUP_BINDING_MODES:
                 return ("error", "验证请求数据无效，请重新申请", None)
+            if phase == AWAITING_MOVE_ADMIN:
+                if binding_mode == BIND_CURRENT_GROUP and stable_owner_user_id is not None:
+                    return ("error", "验证平台与迁移申请不一致", None)
+                record.targets[0].umo = f"{owner_platform_id}:GroupMessage:{group_id}"
+                self._clear_pending(record, pending)
+                return ("moved", "迁移成功，后续通知将发到本群。", None)
             if binding_mode == BIND_CURRENT_GROUP:
                 info["phase"] = GROUP_VERIFIED_WAITING_OWNER
                 info["verified_group_id"] = group_id
@@ -934,10 +1020,7 @@ class EndpointRegistry:
                 )
             ]
             record.token_hash = ""
-            record.pending_request_id = None
-            record.pending_code = None
-            record.pending_expires_at = None
-            pending.pop(key, None)
+            self._clear_pending(record, pending)
             return ("ok", "验证成功", None)
 
         result = self._transaction(mutate)
@@ -954,6 +1037,8 @@ class EndpointRegistry:
             info = pending.get(key)
             if not info:
                 return ("error", "验证请求不存在或已过期", None)
+            if info["phase"] == AWAITING_MOVE_ADMIN:
+                return ("error", "迁移只需在目标群验证，无需私聊确认", None)
             record = records.get(
                 _record_key(
                     owner_platform_id,
@@ -1003,10 +1088,7 @@ class EndpointRegistry:
                     umo=f"{owner_platform_id}:GroupMessage:{verified_group_id}",
                 )
             ]
-            record.pending_request_id = None
-            record.pending_code = None
-            record.pending_expires_at = None
-            pending.pop(key, None)
+            self._clear_pending(record, pending)
             return ("ok", "确认成功", record, token_plain)
 
         result = self._transaction(mutate)
@@ -1016,13 +1098,20 @@ class EndpointRegistry:
         return result
 
     @staticmethod
-    def _expire_pending_candidate(record, key, pending) -> None:
-        if record and record.status == EndpointStatus.PENDING_VERIFICATION.value:
-            record.status = EndpointStatus.EXPIRED.value
-            record.pending_request_id = None
-            record.pending_code = None
-            record.pending_expires_at = None
-        pending.pop(key, None)
+    def _clear_pending(record: EndpointRecord, pending: dict[str, dict[str, Any]]) -> None:
+        if record.pending_request_id:
+            pending.pop(_pending_key(record.owner_platform_id, record.pending_request_id), None)
+        record.pending_request_id = None
+        record.pending_code = None
+        record.pending_expires_at = None
+
+    def _expire_pending_candidate(self, record, key, pending) -> None:
+        if record:
+            if record.status == EndpointStatus.PENDING_VERIFICATION.value:
+                record.status = EndpointStatus.EXPIRED.value
+            self._clear_pending(record, pending)
+        else:
+            pending.pop(key, None)
 
     def get_scoped(
         self, owner_platform_id: str, owner_user_id: str, name: str
@@ -1203,11 +1292,7 @@ class EndpointRegistry:
                 return (False, "该 endpoint 已是终态，无法撤销")
             record.status = EndpointStatus.REVOKED.value
             record.revoked_at = datetime.now(timezone.utc).isoformat()
-            if record.pending_request_id:
-                pending.pop(_pending_key(platform_id, record.pending_request_id), None)
-                record.pending_request_id = None
-                record.pending_code = None
-                record.pending_expires_at = None
+            self._clear_pending(record, pending)
             return (True, "endpoint 已撤销")
 
         return self._transaction(mutate)
@@ -1241,16 +1326,7 @@ class EndpointRegistry:
             selected = records[key] if section == "records" else quarantine[key]
             selected.status = EndpointStatus.REVOKED.value
             selected.revoked_at = datetime.now(timezone.utc).isoformat()
-            if selected.pending_request_id and selected.owner_platform_id:
-                pending.pop(
-                    _pending_key(
-                        selected.owner_platform_id, selected.pending_request_id
-                    ),
-                    None,
-                )
-            selected.pending_request_id = None
-            selected.pending_code = None
-            selected.pending_expires_at = None
+            self._clear_pending(selected, pending)
             return (True, "endpoint 已撤销")
 
         return self._transaction(mutate)

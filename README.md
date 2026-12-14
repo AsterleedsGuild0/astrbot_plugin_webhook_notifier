@@ -154,6 +154,8 @@ JSON
 | 创建私聊 Endpoint | `<唤醒词>whn token new private [名称]` |
 | 申请群聊 Endpoint | `aiocqhttp: <唤醒词>whn token new group <数字群号> [名称]`；`qq_official: <唤醒词>whn token new group current [名称]` |
 | 查看自己的 Endpoint | `<唤醒词>whn token list` |
+| [转群或换群](docs/command-reference.md#迁移-endpoint) | `<唤醒词>whn token move <名称> group current`（OneBot 把 `current` 换成数字群号），目标群验证通过即切换 |
+| 迁回本人私聊 | `<唤醒词>whn token move <名称> private`，URL 和凭据不变 |
 | 轮换 Token 或 GitHub Secret | `<唤醒词>whn token rotate <名称>` |
 | 切换 OMP 卡片主题 | `<唤醒词>whn token theme <名称> <light或dark>` |
 | 撤销 Endpoint | `<唤醒词>whn token revoke <名称>` |

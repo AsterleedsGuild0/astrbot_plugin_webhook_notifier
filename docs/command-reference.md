@@ -31,7 +31,10 @@
 | `<唤醒词>whn token new private [名称] [--provider <provider>] [--theme <主题>] [--ignore-sender <账号>]` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 绑定当前私聊；GitHub 仅限 QQ 官方 Bot 单聊（C2C），不支持频道私信 |
 | `<唤醒词>whn token new group <数字群号> [名称] [--provider <omp|opencode|markdown>] [--theme <light|dark>]` | 仅私聊 | 当前用户 | 仅 `aiocqhttp` | 发起预绑定数字群号的群验证 |
 | `<唤醒词>whn token new group current [名称] [--provider <provider>] [--theme <主题>] [--ignore-sender <账号>]` | 仅私聊 | 当前用户 | 仅 `qq_official` | 发起“验证时绑定当前群”的群验证 |
-| `<唤醒词>whn token verify <request_id> <code>` | 仅目标群 | 群主或群管理员；`aiocqhttp` 还必须是原申请者 | `aiocqhttp`、`qq_official` | 完成群管理员验证阶段 |
+| `<唤醒词>whn token move <名称> group <数字群号>` | 仅私聊 | Endpoint owner | 仅 `aiocqhttp` | 申请迁往指定群 |
+| `<唤醒词>whn token move <名称> group current` | 仅单聊（C2C） | Endpoint owner | 仅 `qq_official` | 申请迁往执行验证的普通群 |
+| `<唤醒词>whn token move <名称> private` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 立即迁回本人私聊 |
+| `<唤醒词>whn token verify <request_id> <code>` | 仅目标群 | 群主或群管理员；`aiocqhttp` 还必须是原申请者 | `aiocqhttp`、`qq_official` | 新建时完成群管理员验证；迁移时直接切换目标 |
 | `<唤醒词>whn token confirm <request_id>` | 仅私聊 | QQ 官方原 C2C 申请者 | 仅 `qq_official` | 确认群绑定、激活并领取 Token |
 | `<唤醒词>whn token list` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 列出当前平台 scope 内可见 Endpoint |
 | `<唤醒词>whn token rotate <名称>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 生成新 Token，并立即使旧 Token 失效 |
@@ -64,7 +67,7 @@
 - `--ignore-sender` 只用于创建 GitHub Endpoint，可重复，填写不带 `@` 的登录名；每个 Endpoint 默认不过滤，`token list` 可查看。除 `ping` 外按 `sender.login` 匹配，忽略大小写。事件、按钮、私仓隐私和投递限制见[GitHub 配置](end-to-end-setup.md#github-仓库通知)。
 - 自 `v2.0.0` 起，未提供 `--provider` 时默认 `markdown`。成功创建私聊 Endpoint 或两种平台的群待验证申请后，公开说明会提醒默认 `markdown`、`event=markdown.message`，以及 OMP/OpenCode 需显式 `--provider`；该提醒不进入独立 Token 消息，创建失败也不会提示成功。历史 `v1.3.0` 的默认行为不同，迁移边界见[公共契约](public-contract.md)。
 - 只要出现 `--provider`，就必须紧跟一个独立的非 flag 值；不支持的值、缺值、重复指定、`--provider=value` 或值以 `--` 开头都会明确拒绝，不会静默回退到默认值。
-- `--provider` 只用于 `token new`；rotate、revoke、delete、verify 和 confirm 不接受切换 provider 的参数。
+- `--provider` 只用于 `token new`；move、rotate、revoke、delete、verify 和 confirm 不接受切换 provider 的参数。
 - provider 在 Endpoint 创建时写入记录并保持不可变；不能通过 rotate、直接编辑 Registry 或管理员选择器原位修改。
 - OpenCode 的 tuple、env/file 凭据、三事件和 CLI/Desktop smoke 见 [OpenCode 集成指南](opencode-integration.md)。
 - Markdown Endpoint 只接受 `event=markdown.message`；调用方不能提交任意 UMO，`target_alias` 必须属于 Endpoint 已绑定的目标别名。
@@ -218,6 +221,21 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 - 独立发送一次 Token。
 
 群内验证与私聊确认共用创建时的同一到期时间，不会因进入第二阶段而延长。若 confirm 已成功提交但 Token 消息发送失败，Endpoint 不回滚，用户应私聊执行 `rotate` 恢复凭据。
+
+---
+
+## 迁移 Endpoint
+
+如果只想换个地方收通知，不必新建 Endpoint。只有所有者能私聊原 Bot 迁移已激活、已领取凭据的单目标 Endpoint。名称、URL、Bearer Token 或 GitHub Secret、Provider、目标别名、卡片主题和过滤设置都不变，客户端不用改配置或重启。
+
+以名为 `omp` 的 Endpoint 为例，私聊转群和换群的步骤相同：
+
+1. 私聊原 Bot。QQ 官方 Bot 在单聊（C2C）发送 `<唤醒词>whn token move omp group current`；OneBot 发送 `<唤醒词>whn token move omp group <数字群号>`。
+2. 在 10 分钟内到目标群执行 Bot 返回的 `<唤醒词>whn token verify <请求ID> <验证码>`，换成该群的唤醒词。OneBot 必须由本人以群主或管理员身份在指定群验证；QQ 官方 Bot 允许任一群主或管理员验证，**在哪个普通群通过验证，就迁到哪个群**，不要把验证命令转给无关人员。
+
+验证前、验证失败或申请过期时，通知仍发往原会话。验证通过后，新通知只发往新群，不需要 `confirm` 或 `rotate`。迁回本人私聊只需私聊发送 `<唤醒词>whn token move omp private`，立即生效，不能指定其他人。同一 Endpoint 再次迁移或撤销后，旧验证命令失效。
+
+迁移不改变主动消息权限。未开启 `enable_private_notifications` 时，迁回私聊后通知会跳过。GitHub 仍只支持 QQ 官方 Bot WebSocket，群投递仍需 `bot_state` 接口权限；转群前请确认群成员可以查看仓库内容。
 
 ---
 

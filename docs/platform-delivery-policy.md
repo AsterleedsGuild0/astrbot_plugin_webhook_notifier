@@ -33,7 +33,7 @@ Webhook Notifier 会把外部系统的状态事件主动发送到 AstrBot 会话
 
 OneBot/NapCat 路径存在账号风控风险；QQ 官方 Bot 路径也受主动消息规则和额度约束。插件因此采用保守默认值：Webhook 状态通知默认不主动投递到 `FriendMessage`，由管理员在确认当前平台规则、额度和风险后显式开启。
 
-该限制只针对外部 Webhook 触发的状态通知，不影响用户已经发起交互后的命令回复。aiocqhttp 群验证后由创建者私聊 rotate；QQ 官方群 verify 后由原 C2C 申请者在同一 Bot 私聊 confirm，均不主动私聊发送凭据。
+该限制只针对外部 Webhook 触发的状态通知，不影响用户已经发起交互后的命令回复。新建群 Endpoint 时，aiocqhttp 群验证后由创建者私聊 rotate；QQ 官方群 verify 后由原 C2C 申请者在同一 Bot 私聊 confirm，均不主动私聊发送凭据。[迁移已有 Endpoint](command-reference.md#迁移-endpoint) 不发放凭据，群验证通过即切换目标，迁回本人私聊仍受主动通知开关限制。
 
 ---
 
@@ -106,8 +106,8 @@ enable_private_notifications: false
 
 - private create、rotate 与 QQ 官方 confirm 先 yield 无凭据摘要，再调用当前事件的 `event.send()` 一次，直接发送恰好一个关闭 T2I/Markdown、仅含 Bearer Token 的 Plain。敏感消息不得进入 RespondStage。
 - direct send await 期间仅按当前 Token 精确值过滤 root/AstrBot/botpy/aiocqhttp 日志；finally 移除。失败不回滚或重试，提示同平台私聊 rotate 恢复；不承诺网络 exactly-once。
-- aiocqhttp 必须由原申请者在预指定群以 owner/admin 身份 verify；成功后进入 tokenless `active`、清理 pending，并提示原申请者私聊 rotate。
-- QQ 官方允许目标群内任一 owner/admin 批准，不要求批准者是 C2C 申请者；群 verify 后 record 仍为 pending，pending 转为 `group_verified_waiting_owner` 且不清理。原申请者随后在同一 `platform_id` 私聊 confirm，才激活 endpoint、生成 Token、删除 pending。
+- aiocqhttp 必须由原申请者在预指定群以 owner/admin 身份 verify；新建时成功后进入 tokenless `active`、清理 pending，并提示原申请者私聊 rotate。
+- QQ 官方允许目标群内任一 owner/admin 批准，不要求批准者是 C2C 申请者；新建时群 verify 后 record 仍为 pending，pending 转为 `group_verified_waiting_owner` 且不清理。原申请者随后在同一 `platform_id` 私聊 confirm，才激活 endpoint、生成 Token、删除 pending。
 - group verify 只在当前群事件中返回无凭据摘要，不主动私聊发送 URL 或 Token。QQ 官方 confirm 与 private create、rotate 一样，通过当前私聊回复独立交付一次 Token。
 - QQ 官方两个 phase 共用创建时的不可延长 expiry。confirm 的 Token 消息发送失败不回滚、不延长或恢复 pending；原申请者通过私聊 rotate 恢复可用凭据。
 - 所有聊天回复不展示完整 URL、configured domain 或 URL 环境变量赋值；Base URL 只通过认证后的 Plugin Page bridge 展示。

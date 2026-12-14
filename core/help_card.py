@@ -60,18 +60,26 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
             },
             {
                 "syntax": "token confirm <request_id>",
-                "description": "qq_official：原申请者私聊激活并领取 Token；若 Token 消息发送失败可 rotate",
+                "description": "仅新建 QQ 官方群 Endpoint：原申请者私聊激活并领取凭据",
             },
         ),
     },
     {
         "number": "03",
         "title": "管理自己的 Endpoint",
-        "description": "列表、轮换、切换主题、撤销和永久删除均按当前平台与用户隔离，并在私聊中操作。",
+        "description": "在同一 Bot 私聊中管理。迁移只换接收会话，URL 和凭据不变。",
         "commands": (
             {
                 "syntax": "token list",
                 "description": "查看自己的可用 Endpoint",
+            },
+            {
+                "syntax": "token move <名称> group <数字群号|current>",
+                "description": "转群或换群：OneBot 用群号，QQ 官方用 current。目标群 verify 通过即切换",
+            },
+            {
+                "syntax": "token move <名称> private",
+                "description": "立即迁回本人私聊，保留 URL 和凭据",
             },
             {
                 "syntax": "token rotate <名称>",

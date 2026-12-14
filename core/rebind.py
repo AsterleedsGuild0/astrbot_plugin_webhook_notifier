@@ -110,10 +110,9 @@ def _expire_all_pending(
     quarantine: dict[str, EndpointRecord],
     pending: dict[str, dict[str, Any]],
 ) -> int:
-    count = 0
+    count = len(pending)
     for record in (*records.values(), *quarantine.values()):
         if record.status == EndpointStatus.PENDING_VERIFICATION.value:
-            count += 1
             record.status = EndpointStatus.EXPIRED.value
         record.pending_request_id = None
         record.pending_code = None

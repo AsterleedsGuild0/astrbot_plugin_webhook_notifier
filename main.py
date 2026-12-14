@@ -50,6 +50,8 @@ from .core.registry import (
     BIND_CURRENT_GROUP,
     PREBOUND_GROUP,
     EndpointRegistry,
+    RegistryConflictError,
+    RegistryPersistenceError,
     normalize_endpoint_name,
 )
 from .core.renderer import (
@@ -1037,12 +1039,15 @@ class WebhookNotifierPlugin(Star):
                 f"  {commands.short} token verify <request_id> <code>\n"
                 f"  {commands.short} token confirm <request_id>  (qq_official)\n"
                 f"  {commands.short} token list\n"
+                f"  {commands.short} token move <名称> group <数字群号|current>\n"
+                f"  {commands.short} token move <名称> private\n"
                 f"  {commands.short} token rotate <名称>\n"
                 f"  {commands.short} token theme <名称> <light|dark>  (omp)\n"
                 f"  {commands.short} token revoke <名称>\n"
                 f"  {commands.short} token delete <名称>\n\n"
-                "aiocqhttp：原申请者须在预指定群以群主/管理员身份 verify，随后私聊 rotate。\n"
-                "qq_official：当前群任一群主/管理员可 verify；原申请者随后同 Bot 私聊 confirm。\n"
+                "aiocqhttp：原申请者须在预指定群以群主/管理员身份 verify，新建时随后私聊 rotate。\n"
+                "qq_official：当前群任一群主/管理员可 verify；新建时原申请者随后同 Bot 私聊 confirm。\n"
+                "迁移：群验证通过即换绑，迁回本人私聊立即生效，URL 和凭据不变。\n"
                 "--theme 与 token theme 只适用于 omp endpoint，缺省为 light。\n"
                 "QQ 官方 Bot：--provider github 可重复加 --ignore-sender <账号>。\n"
                 "revoke 保留审计记录；delete 仅永久删除 revoked/expired 终态记录。"
@@ -1052,6 +1057,8 @@ class WebhookNotifierPlugin(Star):
 
         if action == "new":
             return await self._handle_token_new(event, args[1:], commands)
+        elif action == "move":
+            return self._handle_token_move(event, args[1:], commands)
         elif action == "verify":
             return await self._handle_token_verify(event, args[1:], commands)
         elif action == "confirm":
@@ -1110,15 +1117,7 @@ class WebhookNotifierPlugin(Star):
         if provider == "github":
             if self._get_adapter_kind(event) != "qq_official":
                 return "❌ GitHub 通知仅支持 QQ 官方 Bot（WebSocket）。"
-            # 频道私信同为 FriendMessage，但 author.id 不是可绑定或发起群验证的 C2C 身份。
-            raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
-            openid = getattr(getattr(raw, "author", None), "user_openid", None)
-            if (
-                not isinstance(openid, str)
-                or not openid.strip()
-                or openid != event.get_sender_id()
-                or event.unified_msg_origin != f"{event.get_platform_id()}:FriendMessage:{openid}"
-            ):
+            if not self._is_qq_c2c(event):
                 return "❌ 请在 QQ 官方 Bot 单聊（C2C）中创建 GitHub 通知，不支持频道私信。"
             if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*(?:\[bot\])?", login)
                    for login in ignore_senders):
@@ -1392,6 +1391,65 @@ class WebhookNotifierPlugin(Star):
             f"{provider_notice}"
         )
 
+    @staticmethod
+    def _is_qq_c2c(event: AstrMessageEvent) -> bool:
+        # 频道私信同为 FriendMessage，但 author.id 不是 C2C 身份。
+        raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
+        openid = getattr(getattr(raw, "author", None), "user_openid", None)
+        return (
+            isinstance(openid, str)
+            and bool(openid.strip())
+            and openid == event.get_sender_id()
+            and event.unified_msg_origin
+            == f"{event.get_platform_id()}:FriendMessage:{openid}"
+        )
+
+    def _handle_token_move(
+        self, event: AstrMessageEvent, args: list[str], commands: _CommandRoots
+    ) -> str:
+        if not self._is_private(event):
+            return "迁移必须由所有者在同一 Bot 私聊中发起。"
+        if len(args) == 2 and args[1] == "private":
+            group = None
+        elif len(args) == 3 and args[1] == "group":
+            group = args[2]
+        else:
+            return (
+                f"用法: {commands.short} token move <名称> group <数字群号|current>\n"
+                f"或 {commands.short} token move <名称> private"
+            )
+        registry = self._ensure_registry()
+        if not registry:
+            return "Registry 未初始化，请检查日志。"
+        adapter = self._get_adapter_kind(event)
+        if adapter == "qq_official" and not self._is_qq_c2c(event):
+            return "请在 QQ 官方 Bot 单聊（C2C）中迁移，不支持频道私信。"
+        try:
+            challenge = registry.move_endpoint(
+                event.get_platform_id(), event.get_sender_id(), args[0], adapter, group
+            )
+        except RegistryConflictError as exc:
+            return str(exc)
+        except RegistryPersistenceError:
+            return "迁移保存失败，原绑定不变，请稍后重试。"
+        if challenge is None:
+            result = "已迁回本人私聊，URL 和凭据不变。"
+            if not self.config.get("enable_private_notifications", False):
+                result += "当前未开启 enable_private_notifications，私聊通知将跳过。"
+            return result
+
+        request_id, code = challenge
+        instruction = (
+            "请本人以群主或管理员身份在指定群验证"
+            if adapter == "aiocqhttp"
+            else "仅将验证命令交给目标群的群主或管理员，验证所在群将成为新目标"
+        )
+        return (
+            f"{instruction}。请在 10 分钟内使用目标群的唤醒词执行：\n"
+            f"{commands.short} token verify {request_id} {code}\n"
+            "验证前继续投递到原会话，验证通过即换绑，URL 和凭据不变。"
+        )
+
     async def _handle_token_verify(
         self,
         event: AstrMessageEvent,
@@ -1435,15 +1493,20 @@ class WebhookNotifierPlugin(Star):
         if verified_role is None:
             return "❌ 当前平台无法校验群管理员身份，群聊 token 验证失败。"
 
-        result_status, result_msg, _ = registry.verify_group_endpoint(
-            owner_platform_id=platform_id,
-            request_id=request_id,
-            code=code,
-            stable_owner_user_id=stable_owner_user_id,
-            group_id=str(verify_group_id),
-            verified_role=verified_role,
-        )
+        try:
+            result_status, result_msg, _ = registry.verify_group_endpoint(
+                owner_platform_id=platform_id,
+                request_id=request_id,
+                code=code,
+                stable_owner_user_id=stable_owner_user_id,
+                group_id=str(verify_group_id),
+                verified_role=verified_role,
+            )
+        except RegistryPersistenceError:
+            return "验证结果保存失败，请稍后重试。"
 
+        if result_status == "moved":
+            return result_msg
         if result_status == "ok":
             await self._ensure_server_running()
 

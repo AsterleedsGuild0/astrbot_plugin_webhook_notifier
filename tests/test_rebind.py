@@ -63,6 +63,22 @@ def test_rebind_in_mixed_snapshot_preserves_unrelated_github_identity(tmp_path):
     assert rebound.get_scoped("new-bot", "owner", "plain").path == plain.path
 
 
+def test_rebind_discards_move_challenge_without_expiring_active_endpoint(tmp_path):
+    registry = EndpointRegistry(tmp_path)
+    record, token = registry.create_private_endpoint(
+        "old-bot", "owner", "name", "old-bot:FriendMessage:owner"
+    )
+    request, _ = registry.move_endpoint("old-bot", "owner", "name", "aiocqhttp", "123")
+    path = _registry_path(tmp_path)
+    assert plan_rebind(path, "old-bot", "new-bot").pending_expired_count == 1
+    execute_rebind(path, "old-bot", "new-bot", confirm_offline=True)
+    rebound = EndpointRegistry(tmp_path)
+    assert rebound.get_pending_descriptor("old-bot", request) is None
+    current = rebound.authenticate_delivery(record.path, f"Bearer {token}").record
+    assert current.targets[0].umo == "new-bot:FriendMessage:owner"
+    assert current.pending_request_id is None
+
+
 def test_execute_rebind_preserves_path_and_token_then_new_scope_can_manage(tmp_path):
     registry = EndpointRegistry(tmp_path)
     record, token = registry.create_private_endpoint(
