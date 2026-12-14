@@ -85,7 +85,7 @@ Token 由插件使用安全随机数生成。Registry 持久化只保存基于�
 - `revoke` 后 Endpoint 停止鉴权，但记录保留。
 - `delete` 后记录被永久移除，原 Path 返回 404，旧 Token 永久无效。
 - `rename` 不改变 Path 或凭据。释放的原名称可以立即复用，但新建 Endpoint 有独立的 UUIDv4 路径和凭据。
-- 终态记录删除后同名重建也会分配新路径和新凭据，须更新调用方的 URL 和凭据。
+- 删除后同名重建也会分配新路径和新凭据，须更新调用方的 URL 和凭据。
 
 ---
 
@@ -214,7 +214,7 @@ Registry v2 和 v3 都按平台实例隔离用户资产，核心 scope 为：
 
 ### managed
 
-正常创建并由当前平台 scope 管理的 Endpoint。用户可以按状态执行 list、rotate、revoke 或对终态记录执行 delete。
+正常创建并由当前平台 scope 管理的 Endpoint。所有者可以按状态执行 list、rotate、revoke，也可以直接删除任何状态的记录。
 
 ### pending
 
@@ -261,10 +261,10 @@ Registry 加载失败不是“忽略坏数据继续服务”的场景。应保�
 ### owner 操作
 
 - `rotate`：当前 scope 内轮换 Token，旧 Token 立即失效。
-- `revoke`：软撤销 Endpoint，保留终态记录与审计信息。
-- `delete`：仅永久删除当前 scope 内 `revoked` / `expired` managed Endpoint。
+- `revoke`：停用入口，保留原名称、撤销时间和审计记录，不能恢复使用。
+- `delete`：所有者私聊原 Bot，直接永久删除自己的 managed Endpoint，取消关联的创建或迁移申请并释放名称。无需先撤销，不再确认，无法恢复。
 
-`active` 必须先 revoke；`pending_verification` 不能强制 hard delete；quarantine 不可通过 owner 命令管理。
+删除权限不随管理员身份扩大。quarantine 不可通过 owner 命令管理。
 
 ### 管理员操作
 

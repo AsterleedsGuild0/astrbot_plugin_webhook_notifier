@@ -162,8 +162,8 @@ JSON
 | 迁回本人私聊 | `<唤醒词>whn token move <名称> private`，URL 和凭据不变 |
 | 轮换 Token 或 GitHub Secret | `<唤醒词>whn token rotate <名称>` |
 | 切换 OMP 卡片主题 | `<唤醒词>whn token theme <名称> <light或dark>` |
-| 撤销 Endpoint | `<唤醒词>whn token revoke <名称>` |
-| 永久删除终态 Endpoint | `<唤醒词>whn token delete <名称>` |
+| 撤销 Endpoint | `<唤醒词>whn token revoke <名称>`，停用并保留名称和撤销时间 |
+| [永久删除](docs/command-reference.md#永久删除) | 所有者私聊原 Bot 发送 `<唤醒词>whn token delete <名称>`，直接删除并释放名称，无需先撤销，不再确认 |
 
 ---
 

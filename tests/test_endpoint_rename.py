@@ -168,7 +168,7 @@ async def test_uncollected_expired_creation_cannot_release_name(whn, monkeypatch
     monkeypatch.setattr(registry_module, "datetime", AfterExpiry)
     text = await reply(whn, event("rename repo news"))
     assert "已过期" in text
-    assert text.splitlines()[-2:] == ["/whn token revoke repo", "/whn token delete repo"]
+    assert text.endswith("/whn token delete repo") and "revoke" not in text
     assert whn.record() == original and whn.record("news") is None
     assert path.read_bytes() == before
     assert "创建失败" in await reply(whn, event("new private repo"))
@@ -176,10 +176,7 @@ async def test_uncollected_expired_creation_cannot_release_name(whn, monkeypatch
         await reload_plugin(whn)
         assert whn.record().status == "expired" and whn.record("news") is None
         assert "不能改名" in await reply(whn, event("rename repo news"))
-    else:
-        await reply(whn, event("revoke repo"))
-        assert whn.record().status == "revoked"
-    await reply(whn, event("delete repo"))
+    assert "已永久删除" in await reply(whn, event("delete repo"))
     assert whn.record() is None
 
 

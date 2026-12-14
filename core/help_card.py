@@ -107,11 +107,11 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
             },
             {
                 "syntax": "token revoke <名称>",
-                "description": "撤销自己的 Endpoint，并保留审计记录",
+                "description": "停用且不可恢复，保留名称和撤销时间",
             },
             {
                 "syntax": "token delete <名称>",
-                "description": "永久删除 revoked/expired 终态 Endpoint；不可恢复",
+                "description": "直接永久删除并释放名称，无需先撤销，不再确认",
             },
         ),
     },

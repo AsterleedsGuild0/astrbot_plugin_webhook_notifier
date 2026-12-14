@@ -1064,7 +1064,7 @@ class WebhookNotifierPlugin(Star):
                 "--theme 与 token theme 只适用于 omp endpoint，缺省为 light。\n"
                 "GitHub：创建时可重复加 --ignore-sender <登录名>。之后在原 Bot 单聊管理忽略名单。\n"
                 "数字 ID 见 GitHub Webhook 投递记录的 sender.id；移除旧规则用 remove login:<登录名>。\n"
-                "revoke 保留审计记录；delete 仅永久删除 revoked/expired 终态记录。"
+                "revoke 停用并保留名称和撤销时间；delete 直接永久删除并释放名称，不再确认。"
             )
 
         action = args[0].lower()
@@ -1440,8 +1440,7 @@ class WebhookNotifierPlugin(Star):
             )
         except PendingCreationExpired as exc:
             return (
-                f"{exc}如需释放原名称，请先撤销申请，再永久删除记录：\n"
-                f"{commands.short} token revoke {name}\n"
+                f"{exc}如需释放原名称，可直接永久删除申请：\n"
                 f"{commands.short} token delete {name}"
             )
         except RegistryConflictError as exc:
@@ -1836,17 +1835,20 @@ class WebhookNotifierPlugin(Star):
         args: list[str],
         commands: _CommandRoots = PLACEHOLDER_COMMAND_ROOTS,
     ) -> str:
-        """永久删除用户自己的 revoked/expired endpoint。"""
+        """只有所有者能在原 Bot 私聊中永久删除自己的 Endpoint。"""
         if not self._is_private(event):
             return "❌ 永久删除 endpoint 请在私聊中执行。"
-        if not args:
-            return f"❌ 请指定 endpoint 名称: {commands.short} token delete <名称>"
+        if self._get_adapter_kind(event) == "qq_official" and not self._is_qq_c2c(event):
+            return "请在 QQ 官方 Bot 单聊（C2C）中删除，不支持频道私信。"
+        if len(args) != 1:
+            return f"❌ 请指定 endpoint 的准确名称: {commands.short} token delete <名称>"
 
         registry = self._ensure_registry()
         if not registry:
             return "❌ Registry 未初始化，请检查日志。"
 
-        name = normalize_endpoint_name(" ".join(args))
+        # 删除不可恢复，不能将拼写错误的参数转换成另一个名称或 default。
+        name = args[0]
         platform_id = event.get_platform_id()
         try:
             result, status = registry.delete_endpoint(
@@ -1870,23 +1872,11 @@ class WebhookNotifierPlugin(Star):
             return (
                 "✅ Endpoint 已永久删除\n"
                 f"名称: {name}\n"
-                "⚠️ 此操作不可恢复；原 Token 已失效。"
+                "⚠️ 此操作不可恢复；名称已释放，原地址和凭据已失效。"
             )
 
         logger.warning(log_message)
-        if result == "active":
-            return (
-                "❌ active endpoint 不能永久删除。请先执行 "
-                f"{commands.short} token revoke {name}。"
-            )
-        if result == "pending":
-            return (
-                "❌ pending_verification endpoint 不能永久删除。"
-                "请先完成验证、等待过期，或执行 revoke。"
-            )
-        if result == "not_found":
-            return "❌ endpoint 不存在（可能已永久删除）。"
-        return "❌ endpoint 状态不支持永久删除。"
+        return "❌ endpoint 不存在（可能已永久删除）。"
 
     # ─── 辅助方法 ───────────────────────────────────────────
 

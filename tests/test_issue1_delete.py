@@ -92,7 +92,7 @@ def test_delete_terminal_removes_record_and_allows_safe_recreate(tmp_path, termi
     assert EndpointRegistry(tmp_path).get_scoped(PLATFORM, "owner", "same") == recreated
 
 
-def test_delete_rejects_nonterminal_notfound_and_scope_mismatch(tmp_path):
+def test_delete_active_and_pending_preserves_same_name_in_other_scopes(tmp_path):
     registry = EndpointRegistry(tmp_path)
     registry.create_private_endpoint(
         PLATFORM, "owner", "name", f"{PLATFORM}:FriendMessage:1"
@@ -105,9 +105,9 @@ def test_delete_rejects_nonterminal_notfound_and_scope_mismatch(tmp_path):
         PLATFORM, "other-owner", "name", f"{PLATFORM}:FriendMessage:2"
     )
 
-    assert registry.delete_endpoint(PLATFORM, "owner", "name") == ("active", "active")
+    assert registry.delete_endpoint(PLATFORM, "owner", "name") == ("deleted", "active")
     assert registry.delete_endpoint(PLATFORM, "owner", "pending") == (
-        "pending",
+        "deleted",
         "pending_verification",
     )
     assert registry.delete_endpoint(PLATFORM, "missing", "name") == ("not_found", None)
@@ -285,13 +285,12 @@ async def test_delete_command_private_dynamic_safe_and_audit_redacted(tmp_path, 
     record, token = registry.create_private_endpoint(
         PLATFORM, "secret-owner", "Fancy-Name", f"{PLATFORM}:FriendMessage:secret-umo"
     )
-    registry.revoke_endpoint(PLATFORM, "secret-owner", "Fancy-Name")
     plugin._registry = registry
     caplog.set_level(logging.INFO, logger="astrbot")
 
     success = await plugin._handle_token_delete(
         DeleteEvent(owner="secret-owner"),
-        ["Fancy", "Name!!"],
+        ["Fancy-Name"],
         _CommandRoots(short="!whn", long="!webhook_notifier"),
     )
     output = success + caplog.text
@@ -299,7 +298,7 @@ async def test_delete_command_private_dynamic_safe_and_audit_redacted(tmp_path, 
     assert "不可恢复" in success
     for secret in (record.path, token, record.token_hash, "secret-owner", "secret-umo"):
         assert secret not in output
-    assert "operation=delete" in caplog.text
+    assert "operation=delete result=deleted status=active" in caplog.text
     assert "platform=aiocqhttp" in caplog.text
 
     group = await plugin._handle_token_delete(
@@ -312,24 +311,3 @@ async def test_delete_command_private_dynamic_safe_and_audit_redacted(tmp_path, 
     )
     assert "私聊" in group
     assert "!whn token delete <名称>" in usage
-
-
-@pytest.mark.asyncio
-async def test_delete_command_distinguishes_active_pending_and_not_found(tmp_path):
-    plugin = WebhookNotifierPlugin(Context(), AstrBotConfig())
-    registry = EndpointRegistry(tmp_path)
-    registry.create_private_endpoint(
-        PLATFORM, "owner", "active", f"{PLATFORM}:FriendMessage:owner"
-    )
-    registry.create_pending_verification(PLATFORM, "owner", "pending", "123")
-    plugin._registry = registry
-    commands = _CommandRoots(short="!whn", long="!webhook_notifier")
-    event = DeleteEvent()
-
-    active = await plugin._handle_token_delete(event, ["active"], commands)
-    pending = await plugin._handle_token_delete(event, ["pending"], commands)
-    missing = await plugin._handle_token_delete(event, ["missing"], commands)
-
-    assert "!whn token revoke active" in active
-    assert "pending_verification" in pending and "强制删除" not in pending
-    assert "不存在" in missing

@@ -104,6 +104,8 @@ async def test_super_admin_help_includes_private_admin_tools():
     assert "不要按名称拼接 URL" in text
     assert "/whn token move <名称> group <数字群号|current>" in text
     assert "/whn token move <名称> private" in text
+    assert "保留名称和撤销时间" in text
+    assert "直接永久删除并释放名称" in text
     assert "/whn admin token list" in text
     assert "/whn admin token revoke-path <endpoint-path>" in text
     assert "/whn admin token revoke-owner <platform_id> <owner_user_id> <名称>" in text
@@ -141,6 +143,7 @@ async def test_help_render_failure_falls_back_to_plain_text(
     assert f"{command_root} token move <名称> group <数字群号|current>" in result.text
     assert f"{command_root} token move <名称> private" in result.text
     assert f"{command_root} token delete <名称>" in result.text
+    assert "无需先撤销，不再确认" in result.text
     assert result.text == build_help_text(
         super_admin, command_root, config_error,
         providers=plugin._ensure_provider_registry().providers,

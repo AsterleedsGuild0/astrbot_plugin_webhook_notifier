@@ -136,7 +136,7 @@ Registry v1 到 v2 的首次加载会另行执行透明、幂等迁移：可安�
 - UMO 统一路由。
 - Sender 集中执行投递策略与最终兜底。
 - Endpoint Registry 继续只负责鉴权、owner、provider 与目标白名单，不保存临时平台投递开关。
-- 用户永久删除 Endpoint 时严格按当前 `platform_id + owner_user_id + name` 隔离，仅允许 `revoked` / `expired` managed record；不会跨平台清理 pending，不会删除 quarantine。删除后该 path 的投递鉴权统一返回 404 `not_found`，同名重建的新 Token 不会恢复旧 Token 的权限。
+- 所有者可在原 Bot 私聊中直接永久删除任意状态的 managed Endpoint。按当前 `platform_id + owner_user_id + name` 精确定位，只清理该记录的创建或迁移申请，不删除 quarantine。原路径返回 404 `not_found`；旧凭据和旧 GitHub 排队通知不能用于同名新记录。只需停用并保留记录时使用 `revoke`。
 
 Webhook handler 在渲染前执行 preflight，避免全 skipped 请求产生无意义的 HTML/T2I 成本。Sender 在实际发送入口再次检查策略，防止未来调用方绕过 preflight。Renderer 不负责平台判断。
 

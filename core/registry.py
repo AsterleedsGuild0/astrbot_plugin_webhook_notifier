@@ -1317,42 +1317,18 @@ class EndpointRegistry:
     def delete_endpoint(
         self, owner_platform_id: str, owner_user_id: str, name: str
     ) -> tuple[str, str | None]:
-        """永久删除当前 scope 中的终态 managed endpoint。"""
+        """原子删除所有者的 managed Endpoint 和关联的创建或迁移申请。"""
+        key = _record_key(owner_platform_id, owner_user_id, name)
 
         def mutate(records, quarantine, pending):
-            key = _record_key(owner_platform_id, owner_user_id, name)
-            record = records.get(key)
-            if record is None:
-                return ("not_found", None)
-            if record.status == EndpointStatus.ACTIVE.value:
-                return ("active", record.status)
-            if record.status == EndpointStatus.PENDING_VERIFICATION.value:
-                return ("pending", record.status)
-            if record.status not in {
-                EndpointStatus.REVOKED.value,
-                EndpointStatus.EXPIRED.value,
-            }:
-                return ("unsupported_status", record.status)
-
-            request_id = record.pending_request_id
-            stale_pending_keys = [
-                pending_key
-                for pending_key, info in pending.items()
-                if info.get("owner_platform_id") == owner_platform_id
-                and (
-                    (request_id is not None and info.get("request_id") == request_id)
-                    or (
-                        info.get("owner_user_id") == owner_user_id
-                        and info.get("endpoint_name") == name
-                    )
-                )
-            ]
-            for pending_key in stale_pending_keys:
-                pending.pop(pending_key, None)
-            records.pop(key)
+            record = records.pop(key)
+            self._clear_pending(record, pending)
             return ("deleted", record.status)
 
-        return self._transaction(mutate)
+        with self._lock:
+            if key not in self._records:
+                return ("not_found", None)
+            return self._transaction(mutate)
 
     def revoke_endpoint_by_owner_name(
         self, owner_platform_id: str, owner_user_id: str, name: str

@@ -42,7 +42,7 @@
 | `<唤醒词>whn token rotate <名称>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 生成新 Token，并立即使旧 Token 失效 |
 | `<唤醒词>whn token theme <名称> <light|dark>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 切换 OMP Endpoint 的通知卡片主题 |
 | `<唤醒词>whn token revoke <名称>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 软撤销并保留审计记录 |
-| `<唤醒词>whn token delete <名称>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 永久删除终态记录 |
+| `<唤醒词>whn token delete <名称>` | 仅私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 直接永久删除并释放名称，不再确认 |
 | `<唤醒词>whn admin token list` | 仅私聊 | 全局超级管理员 | `aiocqhttp`、`qq_official` | 查看 managed Endpoint 的最小管理元数据 |
 | `<唤醒词>whn admin token revoke-path <endpoint-path>` | 仅私聊 | 全局超级管理员 | `aiocqhttp`、`qq_official` | 按完整 Path 精确撤销，包括 quarantine kill switch |
 | `<唤醒词>whn admin token revoke-owner <platform_id> <owner_user_id> <名称>` | 仅私聊 | 全局超级管理员 | `aiocqhttp`、`qq_official` | 按平台、owner 与名称精确撤销 managed Endpoint |
@@ -286,7 +286,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 
 - 原名称照列表填写。新名称仅用英文字母、数字、点、下划线和短横线，首尾须为字母或数字。区分大小写，同一用户在同一 Bot 下不能重名。
 - 已激活的 Endpoint 和有效期内的群创建申请可以改名。原验证命令和有效期不变；验证后如需 `rotate`，请用新名称。迁移申请过期不影响已激活的 Endpoint 改名。
-- 群创建申请超过 10 分钟，即使列表仍显示待验证或正在等待本人确认，也不能改名。要释放名称，可先用 `<唤醒词>whn token revoke <名称>` 撤销，再用 `<唤醒词>whn token delete <名称>` 永久删除。
+- 群创建申请超过 10 分钟，即使列表仍显示待验证或正在等待本人确认，也不能改名。要释放名称，可直接用 `<唤醒词>whn token delete <名称>` 永久删除。
 - 已撤销或已过期的记录不能改名，仍占用原名称。要释放名称，须先[永久删除](#永久删除)该记录。
 
 ### 轮换
@@ -314,7 +314,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 <唤醒词>whn token revoke <ENDPOINT_NAME>
 ```
 
-这是软撤销：Endpoint 停止鉴权和投递，但保留终态记录与审计信息。需要彻底移除记录时，再执行 `delete`。
+需要停用入口并留下记录时，用 `revoke`。撤销后不能恢复使用，普通列表不再显示该 Endpoint，但仍保留原名称和撤销时间。名称会一直占用，直到所有者删除记录。
 
 ### 永久删除
 
@@ -322,14 +322,12 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 <唤醒词>whn token delete <ENDPOINT_NAME>
 ```
 
-`delete` 是不可恢复的 hard delete，仅允许删除当前 scope 内状态为 `revoked` 或 `expired` 的 managed Endpoint。
+所有者私聊原 Bot（QQ 官方 Bot 使用单聊 C2C），例如 `<唤醒词>whn token delete demo`。请填写准确名称，区分大小写。**立即永久删除，不再确认，也无法恢复。** 不必先撤销；已激活、待群验证、待本人确认、已撤销和已过期的 Endpoint 均可删除。
 
-- `active`：必须先执行 `revoke`。
-- `pending_verification`：不能强制删除；应完成验证、等待过期，或先撤销。
-- quarantine：普通用户不能发现、管理或删除。
-- 其他平台或其他 owner 的同名记录：按不存在处理，不会跨 scope 推断。
-
-删除后原 Path 返回 404，旧凭据永久无效。同名重建会分配新路径和新凭据，调用方必须同时更新 URL 和 Bearer Token 或 GitHub Secret。
+- 删除同时取消该 Endpoint 的创建或迁移申请。旧 `verify`、`confirm` 命令失效，不会影响同名新记录。
+- 原地址返回 404，旧凭据失效。名称立即释放；同名重建后，调用方须同时更新 URL 和 Bearer Token 或 GitHub Secret。旧 GitHub 通知不会转投新目标。
+- `delete` 只按名称查找你在当前 Bot 上的 Endpoint。名称尚未复用时，重复删除会提示不存在；**同名重建后，重发旧删除命令会删除新记录。**
+- 群聊不能删除，管理员也不能代删他人记录。无法确定归属的隔离记录（quarantine）不接受此命令。
 
 ---
 
@@ -389,7 +387,6 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 | --- | --- | --- |
 | 创建、confirm 或 rotate 后未收到 Token | direct send 失败或送达状态不确定；操作不会回滚，也不会自动重试 | 在同一平台私聊执行 `<唤醒词>whn token rotate <ENDPOINT_NAME>` |
 | aiocqhttp 群验证后请求返回 `token_unclaimed` | Endpoint 已 tokenless active，但尚未领取 Token | 原申请者私聊执行 `rotate` |
-| `active endpoint 不能永久删除` | hard delete 只接受终态记录 | 先执行 `revoke`，再执行 `delete` |
 | `endpoint 不存在` 或管理员选择器未命中 | 当前平台、owner 或名称 scope 不一致，或记录已删除 | 回到创建 Endpoint 的同一 Bot/adapter；核对精确名称，不要尝试跨 scope 猜测 |
 | `验证请求不存在或已过期` | request 不属于当前 `platform_id`，已消费，或超过有效期 | 重新发起群聊申请；旧验证码不能复用 |
 | QQ 官方群已批准但 confirm 失败 | 非原申请者、不同 `platform_id`、phase 不正确或共同 expiry 已过期 | 由原申请者回到同一 Bot 私聊；若已过期则重新申请 |
