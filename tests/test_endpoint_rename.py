@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -15,6 +16,7 @@ from .test_endpoint_move import apply, onebot, reload_plugin, reply
 from .test_github_http import BOT, event, issue, whn as whn
 from .test_github_qq import GROUP, USER
 from .test_omp_v2 import envelope
+from astrbot_plugin_webhook_notifier.core import registry as registry_module
 from astrbot_plugin_webhook_notifier.core.registry import (
     REGISTRY_FILENAME,
     RegistryPersistenceError,
@@ -145,6 +147,56 @@ async def test_pending_github_creation_keeps_challenge_and_owner_confirmation(wh
     assert (await whn.post(secret, name="alerts"))[0] == 202
     await whn.drain()
     assert whn.http.paths == [GROUP + "/bot_state", GROUP + "/messages"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waiting_owner", [False, True])
+async def test_uncollected_expired_creation_cannot_release_name(whn, monkeypatch, waiting_owner):
+    await whn.create("anchor")
+    verify = await apply(whn, event("new group current repo"))
+    if waiting_owner:
+        assert "token confirm" in await reply(whn, event(verify, group=True))
+    original = whn.record()
+    path = whn.path / REGISTRY_FILENAME
+    before = path.read_bytes()
+
+    class AfterExpiry(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(original.pending_expires_at) + timedelta(seconds=1)
+
+    monkeypatch.setattr(registry_module, "datetime", AfterExpiry)
+    text = await reply(whn, event("rename repo news"))
+    assert "已过期" in text
+    assert text.splitlines()[-2:] == ["/whn token revoke repo", "/whn token delete repo"]
+    assert whn.record() == original and whn.record("news") is None
+    assert path.read_bytes() == before
+    assert "创建失败" in await reply(whn, event("new private repo"))
+    if waiting_owner:
+        await reload_plugin(whn)
+        assert whn.record().status == "expired" and whn.record("news") is None
+        assert "不能改名" in await reply(whn, event("rename repo news"))
+    else:
+        await reply(whn, event("revoke repo"))
+        assert whn.record().status == "revoked"
+    await reply(whn, event("delete repo"))
+    assert whn.record() is None
+
+
+@pytest.mark.asyncio
+async def test_expired_move_does_not_block_rename_or_change_delivery(whn, monkeypatch):
+    secret = await whn.create()
+    original = whn.record()
+    monkeypatch.setattr(registry_module, "PENDING_EXPIRY_SECONDS", -1)
+    verify = await apply(whn, event("move repo group current"))
+    assert "已改名为 news" in await reply(whn, event("rename repo news"))
+    assert whn.record() is None and whn.record("news").path == original.path
+    await reload_plugin(whn)
+    assert whn.record("news") == replace(original, name="news")
+    assert "不存在" in await reply(whn, event(verify, group=True))
+    assert (await whn.post(secret, name="news"))[0] == 202
+    await whn.drain()
+    assert whn.http.paths == [USER + "/info", USER + "/messages"]
 
 
 @pytest.mark.asyncio

@@ -50,6 +50,7 @@ from .core.registry import (
     BIND_CURRENT_GROUP,
     PREBOUND_GROUP,
     EndpointRegistry,
+    PendingCreationExpired,
     RegistryConflictError,
     RegistryPersistenceError,
     normalize_endpoint_name,
@@ -1424,6 +1425,12 @@ class WebhookNotifierPlugin(Star):
         try:
             registry.rename_endpoint(
                 event.get_platform_id(), event.get_sender_id(), name, new_name
+            )
+        except PendingCreationExpired as exc:
+            return (
+                f"{exc}如需释放原名称，请先撤销申请，再永久删除记录：\n"
+                f"{commands.short} token revoke {name}\n"
+                f"{commands.short} token delete {name}"
             )
         except RegistryConflictError as exc:
             return str(exc)

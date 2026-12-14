@@ -76,6 +76,10 @@ class RegistryConflictError(RegistryError):
     """请求与 Endpoint 约束冲突。"""
 
 
+class PendingCreationExpired(RegistryConflictError):
+    """群创建申请已到期，但尚未清理为终态。"""
+
+
 def normalize_endpoint_name(name: str, fallback: str = "default") -> str:
     normalized = re.sub(r"[^A-Za-z0-9_.-]+", "-", name.strip())
     normalized = normalized.strip("-._")
@@ -168,6 +172,14 @@ def _can_move(record: EndpointRecord) -> bool:
         and len(record.targets) == 1
         and _platform_from_targets(record.targets) == record.owner_platform_id
     )
+
+
+def _pending_expired(expires_at: str | None, now: datetime) -> bool:
+    try:
+        expires = datetime.fromisoformat(expires_at or "")
+    except (TypeError, ValueError):
+        return True
+    return expires.tzinfo is None or now > expires
 
 
 def _matches_pending(record: EndpointRecord, phase: str) -> bool:
@@ -858,6 +870,12 @@ class EndpointRegistry:
                 raise RegistryConflictError("Endpoint 不存在。")
             if record.status not in VISIBLE_STATUSES:
                 raise RegistryConflictError("已撤销或已过期的 Endpoint 不能改名。")
+            # 创建申请到期后可能尚未清理；迁移申请到期不影响原 Endpoint。
+            if (
+                record.status == EndpointStatus.PENDING_VERIFICATION.value
+                and _pending_expired(record.pending_expires_at, datetime.now(timezone.utc))
+            ):
+                raise PendingCreationExpired("群验证申请已过期，不能改名。")
             new_key = _record_key(owner_platform_id, owner_user_id, new_name)
             if new_key in records:
                 raise RegistryConflictError("该名称已被占用。")
@@ -1361,14 +1379,10 @@ class EndpointRegistry:
         now = datetime.now(timezone.utc)
 
         def mutate(records, quarantine, pending):
-            stale = []
-            for key, info in pending.items():
-                try:
-                    expires = datetime.fromisoformat(str(info.get("expires_at", "")))
-                    if expires.tzinfo is None or now > expires:
-                        stale.append(key)
-                except (TypeError, ValueError):
-                    stale.append(key)
+            stale = [
+                key for key, info in pending.items()
+                if _pending_expired(info.get("expires_at"), now)
+            ]
             if not stale:
                 return 0
             for key in stale:
