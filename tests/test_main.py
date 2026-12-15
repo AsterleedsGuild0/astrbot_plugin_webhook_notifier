@@ -13,6 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from .group_creation import delivered_group
+
 PLUGIN_PARENT = Path(__file__).resolve().parents[2]
 if str(PLUGIN_PARENT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_PARENT))
@@ -140,7 +142,8 @@ def admin_plugin(tmp_path):
         owner_user_id="owner-a",
         target_umo="aiocqhttp:FriendMessage:secret-umo-id",
     )
-    pending, _, pending_code = registry.create_pending_verification(
+    pending, _, pending_code = delivered_group(
+        registry,
         owner_platform_id="aiocqhttp",
         name="admin-pending",
         owner_user_id="owner-b",

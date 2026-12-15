@@ -73,31 +73,24 @@ async def test_omitted_provider_persists_markdown_and_explains_protocol(
     plugin, tmp_path, platform, args, name, pending
 ):
     result = await plugin._handle_token_new(_PrivateEventStub(platform), args)
+    summary, token_message = result
+    if pending:
+        assert plugin._registry.record_group_delivery(token_message.group_draft)
     saved = EndpointRegistry(tmp_path)
     record = saved.get_scoped(platform, "user", name)
 
     assert record is not None
     assert record.provider == "markdown"
     assert record.status == ("pending_verification" if pending else "active")
+    _assert_default_notice(summary)
+    assert "Bearer Token" not in summary
+    assert token_message.startswith("Bearer Token: ")
+    token = token_message.removeprefix("Bearer Token: ")
+    assert token not in summary
+    assert saved.authenticate_delivery(record.path, f"Bearer {token}").authorized is not pending
+    assert "markdown.message" not in token_message and "--provider" not in token_message
     if pending:
-        assert isinstance(result, str)
-        _assert_default_notice(result)
-        assert "Bearer Token" not in result
-        assert saved.get_pending_descriptor(
-            platform, record.pending_request_id or ""
-        ) is not None
-    else:
-        assert isinstance(result, list) and len(result) == 2
-        summary, token_message = result
-        _assert_default_notice(summary)
-        assert "Bearer Token" not in summary
-        assert token_message.startswith("Bearer Token: ")
-        token = token_message.removeprefix("Bearer Token: ")
-        assert token not in summary
-        assert saved.authenticate_delivery(record.path, f"Bearer {token}").authorized
-        assert "markdown.message" not in token_message
-        assert "--provider" not in token_message
-        assert "默认" not in token_message
+        assert saved.get_pending_descriptor(platform, record.pending_request_id)
 
 
 @pytest.mark.asyncio

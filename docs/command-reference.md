@@ -35,7 +35,6 @@
 | `<唤醒词>whn token move <名称> group current` | 仅单聊（C2C） | Endpoint owner | 仅 `qq_official` | 申请迁往执行验证的普通群 |
 | `<唤醒词>whn token move <名称> private` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 立即迁回本人私聊 |
 | `<唤醒词>whn token verify <request_id> <code>` | 仅目标群 | 群主或群管理员；`aiocqhttp` 还必须是原申请者 | `aiocqhttp`、`qq_official` | 新建时完成群管理员验证；迁移时直接切换目标 |
-| `<唤醒词>whn token confirm <request_id>` | 仅私聊 | QQ 官方原 C2C 申请者 | 仅 `qq_official` | 确认群绑定、激活并领取 Token |
 | `<唤醒词>whn token list` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 列出当前平台 scope 内可见 Endpoint |
 | `<唤醒词>whn token ignore <名称> <add\|remove\|list\|clear> [规则 ...]` | 原 Bot 单聊（C2C） | Endpoint owner | 仅 `qq_official` | [管理 GitHub 忽略名单](#github-忽略名单) |
 | `<唤醒词>whn token rename <原名称> <新名称>` | 仅私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 只改管理名称，URL 和凭据不变 |
@@ -65,11 +64,11 @@
 ```
 
 - 运行时支持集合以 `ProviderRegistry` 为权威；当前注册 `github`、`markdown`、`omp` 与 `opencode`。后三者使用 Bearer Token。
-- `github` 仅限 QQ 官方 Bot（WebSocket）。`new private` 和 `new group current` 都必须在 Bot 单聊（C2C）中发起；频道私信不能创建 Endpoint 或发起待验证申请。私聊创建成功，或群管理员 `verify` 后原申请者回到同一 Bot 单聊 `confirm`，凭据单独显示为 `GitHub Secret: <SECRET>`。普通群还需 `bot_state` 接口白名单；私聊主动通知需开启 `enable_private_notifications`。
+- `github` 仅限 QQ 官方 Bot（WebSocket）。`new private` 和 `new group current` 都必须在 Bot 单聊（C2C）中发起；频道私信不能创建 Endpoint 或发起待验证申请。私聊申请时，凭据单独显示为 `GitHub Secret: <SECRET>`。普通群还需 `bot_state` 接口白名单；私聊主动通知需开启 `enable_private_notifications`。
 - 创建 GitHub Endpoint 时可重复加 `--ignore-sender`，每次填一个用户名或 `id:数字`。与 [`token ignore add`](#github-忽略名单) 一样，用户名会先解析为数字 ID；查询失败时不创建 Endpoint 或群验证申请。事件、按钮、私仓隐私和投递限制见[GitHub 配置](end-to-end-setup.md#github-仓库通知)。
 - 自 `v2.0.0` 起，未提供 `--provider` 时默认 `markdown`。成功创建私聊 Endpoint 或两种平台的群待验证申请后，公开说明会提醒默认 `markdown`、`event=markdown.message`，以及 OMP/OpenCode 需显式 `--provider`；该提醒不进入独立 Token 消息，创建失败也不会提示成功。历史 `v1.3.0` 的默认行为不同，迁移边界见[公共契约](public-contract.md)。
 - 只要出现 `--provider`，就必须紧跟一个独立的非 flag 值；不支持的值、缺值、重复指定、`--provider=value` 或值以 `--` 开头都会明确拒绝，不会静默回退到默认值。
-- `--provider` 只用于 `token new`；move、rotate、revoke、delete、verify 和 confirm 不接受切换 provider 的参数。
+- `--provider` 只用于 `token new`；move、rotate、revoke、delete、和 verify 不接受切换 provider 的参数。
 - provider 在 Endpoint 创建时写入记录并保持不可变；不能通过 rotate、直接编辑 Registry 或管理员选择器原位修改。
 - OpenCode 的 tuple、env/file 凭据、三事件和 CLI/Desktop smoke 见 [OpenCode 集成指南](opencode-integration.md)。
 - Markdown Endpoint 只接受 `event=markdown.message`；调用方不能提交任意 UMO，`target_alias` 必须属于 Endpoint 已绑定的目标别名。
@@ -183,7 +182,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 ```
 
 - 群号必须全部为数字。
-- 命令返回一次性的 `<REQUEST_ID>` 与 `<VERIFICATION_CODE>`。
+- 私聊回复包含 Endpoint Path 和一次性验证命令，另发一条消息给出 Bearer Token。
 - 此时 Endpoint 为 `pending_verification`，尚无可用 Token。
 
 ### 2. 原申请者到预指定群验证
@@ -198,21 +197,13 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 - 当前群就是预指定群；
 - 在当前群具有群主或群管理员身份。
 
-验证成功后，pending 被清理，Endpoint 进入 **tokenless `active`**：记录已经激活，但尚未领取 Token，因此 Webhook 鉴权会返回 `403 token_unclaimed`。
-
-### 3. 原申请者私聊领取 Token
-
-```text
-<唤醒词>whn token rotate <ENDPOINT_NAME>
-```
-
-`rotate` 生成首个可用 Token。凭据只在当前私聊中独立发送，不会在群内出现。
+申请后 10 分钟内向同一 Bot 验证。通过后，私聊收到的 Token 立即生效。不要将凭据转发到群里。
 
 ---
 
 ## qq_official 普通群双通道流程
 
-`qq_official` 不接受数字群号或手工填写的群标识，只接受字面量 `current`，并把群管理员批准与原申请者确认拆成两个通道。
+`qq_official` 不接受数字群号或手工填写的群标识，只接受字面量 `current`。
 
 ### 1. 原 C2C 申请者私聊发起申请
 
@@ -220,7 +211,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 <唤醒词>whn token new group current <ENDPOINT_NAME>
 ```
 
-命令返回 `<REQUEST_ID>` 与 `<VERIFICATION_CODE>`。目标群将在下一阶段按实际群消息绑定。
+私聊回复包含 Endpoint Path 和一次性验证命令，另发一条消息给出 Bearer Token 或 GitHub Secret。请妥善保存，切勿转发凭据。
 
 ### 2. 目标群管理员批准当前群
 
@@ -232,22 +223,9 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 
 - 批准者不要求是原 C2C 申请者。
 - 插件只依据当前 QQ 官方群事件中的群标识与 `owner` / `admin` 角色进行校验；缺失或未知角色会拒绝验证。
-- 验证后 Endpoint **仍是 `pending_verification`**，pending 进入 `group_verified_waiting_owner`，不生成 Token，也不清理 pending。
+- 申请后 10 分钟内向同一 Bot 验证。在哪个普通群验证，就绑定哪个群。验证通过后，私聊收到的凭据立即生效。群里只回复结果，Bot 不会再私聊补发。
 
-### 3. 原申请者回到同一 Bot 私聊确认
-
-```text
-<唤醒词>whn token confirm <REQUEST_ID>
-```
-
-只有原 C2C 申请者能在同一 `platform_id` scope 内确认。成功后才会：
-
-- 绑定已批准的普通群；
-- 激活 Endpoint；
-- 删除 pending；
-- 独立发送一次 Token。
-
-群内验证与私聊确认共用创建时的同一到期时间，不会因进入第二阶段而延长。若 confirm 已成功提交但 Token 消息发送失败，Endpoint 不回滚，用户应私聊执行 `rotate` 恢复凭据。
+**绑错群怎么办？** 私聊原 Bot 执行 `<唤醒词>whn token revoke <名称>` 停止投递。要复用名称，再执行 `<唤醒词>whn token delete <名称>` 并重新申请，更新调用方的 Path 和凭据。
 
 ---
 
@@ -260,7 +238,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 1. 私聊原 Bot。QQ 官方 Bot 在单聊（C2C）发送 `<唤醒词>whn token move omp group current`；OneBot 发送 `<唤醒词>whn token move omp group <数字群号>`。
 2. 在 10 分钟内到目标群执行 Bot 返回的 `<唤醒词>whn token verify <请求ID> <验证码>`，换成该群的唤醒词。OneBot 必须由本人以群主或管理员身份在指定群验证；QQ 官方 Bot 允许任一群主或管理员验证，**在哪个普通群通过验证，就迁到哪个群**，不要把验证命令转给无关人员。
 
-验证前、验证失败或申请过期时，通知仍发往原会话。验证通过后，新通知只发往新群，不需要 `confirm` 或 `rotate`。迁回本人私聊只需私聊发送 `<唤醒词>whn token move omp private`，立即生效，不能指定其他人。同一 Endpoint 再次迁移或撤销后，旧验证命令失效。
+验证前、验证失败或申请过期时，通知仍发往原会话。验证通过后，新通知只发往新群，无需再执行其他命令。迁回本人私聊只需私聊发送 `<唤醒词>whn token move omp private`，立即生效，不能指定其他人。同一 Endpoint 再次迁移或撤销后，旧验证命令失效。
 
 迁移不改变主动消息权限。未开启 `enable_private_notifications` 时，迁回私聊后通知会跳过。GitHub 仍只支持 QQ 官方 Bot WebSocket，群投递仍需 `bot_state` 接口权限；转群前请确认群成员可以查看仓库内容。
 
@@ -291,7 +269,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 
 - 原名称照列表填写。新名称仅用英文字母、数字、点、下划线和短横线，首尾须为字母或数字。区分大小写，同一用户在同一 Bot 下不能重名。
 - 已激活的 Endpoint 和有效期内的群创建申请可以改名。原验证命令和有效期不变；验证后如需 `rotate`，请用新名称。迁移申请过期不影响已激活的 Endpoint 改名。
-- 群创建申请超过 10 分钟，即使列表仍显示待验证或正在等待本人确认，也不能改名。要释放名称，可直接用 `<唤醒词>whn token delete <名称>` 永久删除。
+- 群创建申请超过 10 分钟，即使列表仍显示待验证，也不能改名。要释放名称，可直接用 `<唤醒词>whn token delete <名称>` 永久删除。
 - 已撤销或已过期的记录不能改名，仍占用原名称。要释放名称，须先[永久删除](#永久删除)该记录。
 
 ### 轮换
@@ -302,8 +280,8 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 
 成功后旧凭据立即失效，新凭据通过独立纯文本消息交付。GitHub Endpoint 须同步更新仓库 Webhook 的 Secret，不要改 URL。该命令也用于：
 
-- aiocqhttp 群验证后的首次 Token 领取；
-- 创建、confirm 或上次 rotate 的 Token 消息发送失败后的恢复。
+- 旧版已验证但尚未领取 Token 的 aiocqhttp 群 Endpoint；
+- 私聊 Endpoint 创建或上次轮换时未收到凭据。
 
 ### 切换卡片主题
 
@@ -327,9 +305,9 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 <唤醒词>whn token delete <ENDPOINT_NAME>
 ```
 
-所有者私聊原 Bot（QQ 官方 Bot 使用单聊 C2C），例如 `<唤醒词>whn token delete demo`。请填写准确名称，区分大小写。**立即永久删除，不再确认，也无法恢复。** 不必先撤销；已激活、待群验证、待本人确认、已撤销和已过期的 Endpoint 均可删除。
+所有者私聊原 Bot（QQ 官方 Bot 使用单聊 C2C），例如 `<唤醒词>whn token delete demo`。请填写准确名称，区分大小写。**立即永久删除，不再确认，也无法恢复。** 不必先撤销；已激活、待群验证、已撤销和已过期的 Endpoint 均可删除。
 
-- 删除同时取消该 Endpoint 的创建或迁移申请。旧 `verify`、`confirm` 命令失效，不会影响同名新记录。
+- 删除同时取消该 Endpoint 的创建或迁移申请。旧 `verify` 命令失效，不会影响同名新记录。
 - 原地址返回 404，旧凭据失效。名称立即释放；同名重建后，调用方须同时更新 URL 和 Bearer Token 或 GitHub Secret。旧 GitHub 通知不会转投新目标。
 - `delete` 只按名称查找你在当前 Bot 上的 Endpoint。名称尚未复用时，重复删除会提示不存在；**同名重建后，重发旧删除命令会删除新记录。**
 - 群聊不能删除，管理员也不能代删他人记录。无法确定归属的隔离记录（quarantine）不接受此命令。
@@ -390,11 +368,10 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 
 | 现象 | 原因 | 恢复方式 |
 | --- | --- | --- |
-| 创建、confirm 或 rotate 后未收到 Token | direct send 失败或送达状态不确定；操作不会回滚，也不会自动重试 | 在同一平台私聊执行 `<唤醒词>whn token rotate <ENDPOINT_NAME>` |
-| aiocqhttp 群验证后请求返回 `token_unclaimed` | Endpoint 已 tokenless active，但尚未领取 Token | 原申请者私聊执行 `rotate` |
+| 已激活的 Endpoint 未收到凭据 | 发送失败或送达状态不确定 | 在同一 Bot 私聊执行 `<唤醒词>whn token rotate <ENDPOINT_NAME>` |
+| 群申请时未收到凭据或申请已过期 | 申请无法完成，不会主动补发 | 在同一 Bot 私聊执行 `<唤醒词>whn token delete <ENDPOINT_NAME>` 后重新申请 |
 | `endpoint 不存在` 或管理员选择器未命中 | 当前平台、owner 或名称 scope 不一致，或记录已删除 | 回到创建 Endpoint 的同一 Bot/adapter；核对精确名称，不要尝试跨 scope 猜测 |
 | `验证请求不存在或已过期` | request 不属于当前 `platform_id`，已消费，或超过有效期 | 重新发起群聊申请；旧验证码不能复用 |
-| QQ 官方群已批准但 confirm 失败 | 非原申请者、不同 `platform_id`、phase 不正确或共同 expiry 已过期 | 由原申请者回到同一 Bot 私聊；若已过期则重新申请 |
 | aiocqhttp verify 被拒绝 | 群不匹配、执行者不是原申请者，或不是群主/管理员 | 由原申请者在预指定群以正确角色重新执行 |
 | QQ 官方 verify 被拒绝 | 不是普通群事件，或群身份字段/角色无法安全校验 | 确认使用受支持的 `qq_official` WebSocket 普通群，并由群主/管理员执行 |
 
@@ -409,7 +386,6 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 <唤醒词>whn token new group <NUMERIC_GROUP_ID> <ENDPOINT_NAME> [--provider <omp|opencode|markdown>]
 <唤醒词>whn token new group current <ENDPOINT_NAME> [--provider <github|omp|opencode|markdown>]
 <唤醒词>whn token verify <REQUEST_ID> <VERIFICATION_CODE>
-<唤醒词>whn token confirm <REQUEST_ID>
 <唤醒词>whn token rename <OLD_NAME> <NEW_NAME>
 <唤醒词>whn token rotate <ENDPOINT_NAME>
 <唤醒词>whn admin token revoke-path <ENDPOINT_PATH>

@@ -161,7 +161,7 @@ async def test_respond_stage_like_prepare_to_send_contains_summary_only(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["create", "rotate", "qq_official-confirm"])
+@pytest.mark.parametrize("operation", ["create", "rotate", "qq_official-group"])
 async def test_token_commands_direct_send_each_credential_once(
     tmp_path, caplog, operation
 ):
@@ -174,7 +174,7 @@ async def test_token_commands_direct_send_each_credential_once(
     plugin._ensure_server_running = no_start  # type: ignore[method-assign]
     caplog.set_level(logging.DEBUG, logger="astrbot")
     previous_token = None
-    if operation == "qq_official-confirm":
+    if operation == "qq_official-group":
         event = QQOfficialCommandEvent(
             "whn token new group current once", private=True
         )
@@ -193,10 +193,9 @@ async def test_token_commands_direct_send_each_credential_once(
             },
         )
         verified = await collect(plugin, group)
-        assert "token confirm" in verified[0].text
-        assert not event.sent_chains
+        assert "已生效" in verified[0].text
         assert not group.sent_chains
-        event.message_str = f"whn token confirm {request_id}"
+        results = pending
     else:
         event = CommandEvent("whn token new private once", private=True)
         if operation == "rotate":
@@ -205,7 +204,7 @@ async def test_token_commands_direct_send_each_credential_once(
             assert all(previous_token not in result.text for result in created)
             event = CommandEvent("whn token rotate once", private=True)
 
-    results = await collect(plugin, event)
+        results = await collect(plugin, event)
 
     credential = sent_credential(event)
     assert re.fullmatch(r"Bearer Token: whn_[A-Za-z0-9_-]+", credential)

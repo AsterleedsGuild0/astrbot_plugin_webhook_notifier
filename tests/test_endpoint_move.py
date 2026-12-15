@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from .group_creation import delivered_group
+
 from .test_command_security import CommandEvent, collect, sent_credential
 from .test_github_http import BOT, event, whn as whn
 from .test_github_qq import GROUP, STATE, USER
@@ -50,7 +52,12 @@ async def reply(app, item):
 
 
 async def apply(app, item):
-    text = await reply(app, item)
+    if "token new group" in item.message_str:
+        (summary,) = await collect(app.plugin, item)
+        text = summary.text
+        assert sent_credential(item).split()[-1] not in text
+    else:
+        text = await reply(app, item)
     match = re.search(r"whn token (verify \S+ \S+)", text)
     assert match, text
     return match[1]
@@ -245,7 +252,6 @@ async def test_official_owner_scope_pending_replacement_and_failed_write(
         event(verify, group=True, role="member"),
         event(verify, group=True, role="unknown"),
         event(verify),
-        event(f"confirm {pending.pending_request_id}"),
     ):
         assert "迁移成功" not in await reply(whn, item)
         assert whn.record() == pending
@@ -327,13 +333,15 @@ def test_revocation_and_same_name_recreation_invalidate_move(tmp_path, revoke):
 def test_creation_and_tokenless_are_not_movable(tmp_path):
     registry = EndpointRegistry(tmp_path)
     scope = ("bot", "user", "work")
-    _, request, code = registry.create_pending_verification(*scope, "123")
+    _, request, code = delivered_group(registry, *scope, "123")
     with pytest.raises(RegistryConflictError):
         registry.move_endpoint(*scope, "aiocqhttp", "456")
     assert (
         registry.verify_group_endpoint("bot", request, code, "user", "123", "owner")[0]
         == "ok"
     )
+    # 旧版已验证但尚未领取凭据的 OneBot 记录。
+    next(iter(registry._records.values())).token_hash = ""
     with pytest.raises(RegistryConflictError):
         registry.move_endpoint(*scope, "aiocqhttp", None)
     assert registry.rotate_token(*scope)[0]

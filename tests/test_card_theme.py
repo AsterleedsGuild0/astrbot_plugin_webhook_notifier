@@ -97,10 +97,11 @@ async def test_omp_creation_persists_requested_theme(plugin, tmp_path, flags, ex
 
 @pytest.mark.asyncio
 async def test_group_pending_keeps_theme_until_activation(plugin, tmp_path):
-    await plugin._handle_token_new(
+    _, delivery = await plugin._handle_token_new(
         _PrivateEvent(), ["group", "123456", "grp", "--theme", "dark", "--provider", "omp"]
     )
 
+    assert plugin._registry.record_group_delivery(delivery.group_draft)
     record = EndpointRegistry(tmp_path).get_scoped(PLATFORM, "owner", "grp")
     assert record is not None
     assert (record.status, record.theme) == ("pending_verification", "dark")

@@ -5,7 +5,7 @@ import threading
 import time
 from typing import Any, Callable
 
-import core.registry as registry_module
+from .group_creation import delivered_group
 from core.registry import (
     BIND_CURRENT_GROUP,
     REGISTRY_FILENAME,
@@ -80,7 +80,8 @@ def test_threaded_cross_platform_same_owner_name_both_succeed(tmp_path):
 
 def test_threaded_double_verify_consumes_pending_once(tmp_path):
     registry = EndpointRegistry(tmp_path)
-    _, request_id, code = registry.create_pending_verification(
+    _, request_id, code = delivered_group(
+        registry,
         "bot-a", "owner", "group", "123"
     )
     results = _race(
@@ -102,35 +103,22 @@ def test_threaded_double_verify_consumes_pending_once(tmp_path):
     assert record is not None and record.status == "active"
 
 
-def test_threaded_qq_confirm_generates_one_plain_token(tmp_path, monkeypatch):
+def test_threaded_qq_verify_binds_only_one_group(tmp_path):
     registry = EndpointRegistry(tmp_path)
-    _, request_id, code = registry.create_group_pending(
+    draft, request, code, token = registry.create_group_pending(
         "qq-bot", "owner", "group", BIND_CURRENT_GROUP, None
     )
-    registry.verify_group_endpoint(
-        "qq-bot", request_id, code, None, "group-openid", "admin"
-    )
-    generated: list[str] = []
-    real_generate = registry_module.generate_token
-
-    def spy_generate():
-        token = real_generate()
-        generated.append(token)
-        return token
-
-    monkeypatch.setattr(registry_module, "generate_token", spy_generate)
-    results = _race(
-        [
-            lambda: registry.confirm_group_endpoint("qq-bot", request_id, "owner"),
-            lambda: registry.confirm_group_endpoint("qq-bot", request_id, "owner"),
-        ]
-    )
-
-    values = [result[1] for result in results]
-    assert [value[0] for value in values].count("ok") == 1
-    assert len(generated) == 1
-    returned = [value[3] for value in values if value[3] is not None]
-    assert returned == generated
+    assert registry.record_group_delivery(draft)
+    results = _race([
+        lambda group=group: registry.verify_group_endpoint(
+            "qq-bot", request, code, None, group, "admin"
+        ) for group in ("first", "second")
+    ])
+    statuses = [result[1][0] for result in results]
+    assert sorted(statuses) == ["error", "ok"]
+    winner = ("first", "second")[statuses.index("ok")]
+    auth = EndpointRegistry(tmp_path).authenticate_delivery(draft.path, f"Bearer {token}")
+    assert auth.authorized and auth.record.targets[0].umo == f"qq-bot:GroupMessage:{winner}"
 
 
 def test_threaded_rotates_are_linearizable_and_reload_matches(tmp_path):

@@ -325,46 +325,56 @@ async def test_rotate_recreate_and_endpoint_dedupe_identity(whn):
 async def test_official_group_verification_and_owner_only_secret(whn):
     request = event("new group current team --provider github --ignore-sender Me")
     (summary,) = await collect(whn.plugin, request)
-    assert not request.sent_chains
-    assert "Me（id:102）" in summary.text
-    request_id = re.search(r"请求 ID: (\S+)", summary.text)[1]
-    code = re.search(r"验证码: (\S+)", summary.text)[1]
-    assert not whn.record("team").token_hash
-    assert json.loads((whn.path / "webhook_tokens.json").read_text())["version"] == 3
+    secret = sent_credential(request).removeprefix("GitHub Secret: ")
+    assert request.actions == ["result", "send"] and secret not in summary.text
+    assert "Me（id:102）" in summary.text and "群验证通过后生效" in summary.text
+    verify = re.search(r"whn token (verify \S+ \S+)", summary.text)[1]
+    pending = whn.record("team")
+    assert pending.token_hash and not pending.targets
+    saved = (whn.path / "webhook_tokens.json").read_text()
+    assert secret not in saved and json.loads(saved)["version"] == 3
+    await whn.create("anchor")
+    assert (await whn.post(secret, name="team"))[0] == 403
     await whn.plugin.terminate()
     await whn.start()
-    verify = f"verify {request_id} {code}"
-    confirm = f"confirm {request_id}"
     for target in [
         event(verify, bot="other", group=True),
         event(verify, group=True, role="member"),
-        event(confirm),
+        event(verify + "x", group=True),
     ]:
         (result,) = await collect(whn.plugin, target)
         assert "❌" in result.text and not target.sent_chains
+        assert whn.record("team") == pending
     admin = event(verify, group=True, user="admin")
     (result,) = await collect(whn.plugin, admin)
-    assert (
-        confirm in result.text
-        and not admin.sent_chains
-        and not whn.record("team").token_hash
-    )
-    for target in [
-        event(confirm, group=True),
-        event(confirm, user="other"),
-        event(confirm, bot="other"),
-    ]:
-        await collect(whn.plugin, target)
-        assert not target.sent_chains
-    secret = await issue(whn.plugin, confirm)
+    assert "已生效" in result.text and secret not in result.text and not admin.sent_chains
+    assert not whn.context._sent_messages and not whn.http.calls
+    assert whn.record("team").token_hash == pending.token_hash
     assert whn.record("team").ignore_senders == ["id:102"]
     assert whn.record("team").ignore_sender_logins == {"id:102": "Me"}
     assert (await whn.post(secret, name="team"))[0] == 202
     await whn.drain()
     assert whn.http.paths == [GROUP + "/bot_state", GROUP + "/messages"]
-    again = event(confirm)
-    await collect(whn.plugin, again)
-    assert not again.sent_chains
+    again = event(verify, group=True)
+    again.message_obj.raw_message.raw_data["group_openid"] = "wrong"
+    assert "不存在" in (await collect(whn.plugin, again))[0].text
+    assert not again.sent_chains and whn.record("team").targets[0].umo == f"{BOT}:GroupMessage:group-id"
+    rotated = await issue(whn.plugin, "rotate team")
+    assert (await whn.post(secret, name="team"))[0] == 401
+    assert (await whn.post(rotated, name="team", delivery="rotated"))[0] == 202
+    await whn.drain()
+    await collect(whn.plugin, event("revoke team"))
+    assert (await whn.post(rotated, name="team"))[0] == 403
+    await collect(whn.plugin, event("delete team"))
+    fresh = event("new group current team --provider github")
+    (summary,) = await collect(whn.plugin, fresh)
+    next_verify = re.search(r"whn token (verify \S+ \S+)", summary.text)[1]
+    await collect(whn.plugin, event(next_verify, group=True, role="owner"))
+    assert whn.record("team").path != pending.path
+    assert (await whn.post(rotated, name="team"))[0] == 401
+    key = sent_credential(fresh).removeprefix("GitHub Secret: ")
+    assert (await whn.post(key, name="team"))[0] == 202
+    await whn.drain()
 
 
 @pytest.mark.asyncio

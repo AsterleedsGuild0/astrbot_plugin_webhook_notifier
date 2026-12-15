@@ -163,7 +163,7 @@ omp -e /path/to/integrations/omp
 ## 配置步骤
 
 1. 在已认证的 AstrBot Plugin Page 获取 Base URL。
-2. 在与 Bot 的聊天中创建或查看 Endpoint，取得 Endpoint Path；Token 仅在创建、轮换或确认成功时独立交付。
+2. 私聊 Bot 创建或查看 Endpoint，取得 Endpoint Path。创建或轮换时，Token 会单独发送一次。群通知的 Token 在群验证通过后生效。
 3. 在受控环境中组合 Base URL 与 Endpoint Path，避免在聊天、Issue、截图或 shell history 中公开完整 URL。
 4. 将完整 URL 配置到客户端的 URL 环境变量，将 Token 配置到独立 Token 环境变量。
 5. 如需调整请求超时，设置毫秒值；未设置时默认 30 秒。服务端同步渲染图片并投递，单图约 10 秒、主卡加时间线附图约 20 秒；超时过短会在已送达后触发重试，只得到幂等回放。

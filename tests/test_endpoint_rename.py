@@ -13,7 +13,7 @@ import pytest
 
 from .test_command_security import collect, sent_credential
 from .test_endpoint_move import apply, onebot, reload_plugin, reply
-from .test_github_http import BOT, event, issue, whn as whn
+from .test_github_http import BOT, event, whn as whn
 from .test_github_qq import GROUP, USER
 from .test_omp_v2 import envelope
 from astrbot_plugin_webhook_notifier.core import registry as registry_module
@@ -134,8 +134,9 @@ async def test_github_queue_follows_instance_not_reused_name(whn, move_original)
 
 
 @pytest.mark.asyncio
-async def test_pending_github_creation_keeps_challenge_and_owner_confirmation(whn):
-    verify = await apply(whn, event("new group current repo --provider github"))
+async def test_pending_github_creation_keeps_challenge_and_secret(whn):
+    create = event("new group current repo --provider github")
+    verify = await apply(whn, create)
     pending = whn.record()
     assert UUID(pending.path.removeprefix("u/")).version == 4
     await reply(whn, event("rename repo team"))
@@ -146,9 +147,7 @@ async def test_pending_github_creation_keeps_challenge_and_owner_confirmation(wh
     assert "名称: team" in await reply(whn, event(verify, group=True))
     await reply(whn, event("rename team alerts"))
     await reload_plugin(whn)
-    confirm = f"confirm {pending.pending_request_id}"
-    assert "不是原申请者" in await reply(whn, event(confirm, user="other"))
-    secret = await issue(whn.plugin, confirm)
+    secret = sent_credential(create).removeprefix("GitHub Secret: ")
     assert whn.record() == fresh and whn.record("alerts").path == pending.path
     assert (await whn.post(secret, name="alerts"))[0] == 202
     await whn.drain()
@@ -156,12 +155,9 @@ async def test_pending_github_creation_keeps_challenge_and_owner_confirmation(wh
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("waiting_owner", [False, True])
-async def test_uncollected_expired_creation_cannot_release_name(whn, monkeypatch, waiting_owner):
+async def test_uncollected_expired_creation_cannot_release_name(whn, monkeypatch):
     await whn.create("anchor")
     verify = await apply(whn, event("new group current repo"))
-    if waiting_owner:
-        assert "token confirm" in await reply(whn, event(verify, group=True))
     original = whn.record()
     path = whn.path / REGISTRY_FILENAME
     before = path.read_bytes()
@@ -178,10 +174,10 @@ async def test_uncollected_expired_creation_cannot_release_name(whn, monkeypatch
     assert whn.record() == original and whn.record("news") is None
     assert path.read_bytes() == before
     assert "创建失败" in await reply(whn, event("new private repo"))
-    if waiting_owner:
-        await reload_plugin(whn)
-        assert whn.record().status == "expired" and whn.record("news") is None
-        assert "不能改名" in await reply(whn, event("rename repo news"))
+    assert "已过期" in await reply(whn, event(verify, group=True))
+    await reload_plugin(whn)
+    assert whn.record().status == "expired" and whn.record("news") is None
+    assert "不能改名" in await reply(whn, event("rename repo news"))
     assert "已永久删除" in await reply(whn, event("delete repo"))
     assert whn.record() is None
 
@@ -203,8 +199,9 @@ async def test_expired_move_does_not_block_rename_or_change_delivery(whn, monkey
 
 
 @pytest.mark.asyncio
-async def test_onebot_rename_during_role_lookup_uses_current_name_for_claim(whn):
-    verify = await apply(whn, onebot("new group 123 old"))
+async def test_onebot_rename_during_role_lookup_keeps_original_credential(whn):
+    claim = onebot("new group 123 old")
+    verify = await apply(whn, claim)
     item = onebot(verify, group="123")
 
     async def get_group():
@@ -213,9 +210,7 @@ async def test_onebot_rename_during_role_lookup_uses_current_name_for_claim(whn)
         return SimpleNamespace(group_owner="10001")
 
     item.get_group = get_group
-    assert "token rotate new" in await reply(whn, item)
-    claim = onebot("rotate new")
-    await collect(whn.plugin, claim)
+    assert "名称: new" in await reply(whn, item)
     token = sent_credential(claim).removeprefix("Bearer Token: ")
     await reload_plugin(whn)
     registry = whn.plugin._registry

@@ -11,7 +11,7 @@ import pytest
 from astrbot_plugin_webhook_notifier.core import registry as registry_module
 from .test_command_security import collect, sent_credential
 from .test_endpoint_move import apply, onebot, reload_plugin, reply
-from .test_github_http import BOT, event, issue, whn as whn
+from .test_github_http import BOT, event, whn as whn
 from .test_github_qq import GROUP, USER
 from .test_markdown import _payload
 
@@ -21,9 +21,9 @@ def url(app, path):
     return f"http://127.0.0.1:{port}/webhook/{path}"
 
 
-async def post(app, address, token, status):
+async def post(app, address, token, status, *, delivery="initial"):
     async with app.session.post(
-        address, headers={"Authorization": f"Bearer {token}"}, json=_payload()
+        address, headers={"Authorization": f"Bearer {token}"}, json=_payload(id=delivery)
     ) as response:
         assert response.status == status
         body = await response.json()
@@ -31,6 +31,64 @@ async def post(app, address, token, status):
             assert body["data"]["error"] == "not_found"
         elif status == 200:
             assert body["data"]["delivered"]
+
+
+@pytest.mark.asyncio
+async def test_onebot_group_credential_lifecycle_over_http(whn):
+    await whn.create("anchor")
+    del whn.context.get_platform_inst
+    scope = ("aiocqhttp", "10001", "demo")
+    create = onebot("new group 20002 demo")
+    verify = await apply(whn, create)
+    key = sent_credential(create).removeprefix("Bearer Token: ")
+    pending = whn.plugin._registry.get_scoped(*scope)
+    address = url(whn, pending.path)
+    await post(whn, address, key, 403)
+    await reload_plugin(whn)
+    for item in (
+        onebot(verify, group="30003"),
+        onebot(verify, group="20002", user="other"),
+        onebot(verify + "x", group="20002"),
+    ):
+        assert "已生效" not in await reply(whn, item)
+        assert whn.plugin._registry.get_scoped(*scope) == pending
+    assert "已生效" in await reply(whn, onebot(verify, group="20002"))
+    await post(whn, address, key, 200)
+    assert whn.context._sent_messages[-1][0] == "aiocqhttp:GroupMessage:20002"
+    rotate = onebot("rotate demo")
+    await collect(whn.plugin, rotate)
+    rotated = sent_credential(rotate).removeprefix("Bearer Token: ")
+    await post(whn, address, key, 401)
+    await post(whn, address, rotated, 200, delivery="rotated")
+    await reply(whn, onebot("revoke demo"))
+    await post(whn, address, rotated, 403)
+    await reply(whn, onebot("delete demo"))
+    await post(whn, address, rotated, 404)
+    fresh = onebot("new group 20002 demo")
+    next_verify = await apply(whn, fresh)
+    assert "不存在" in await reply(whn, onebot(verify, group="20002"))
+    assert "已生效" in await reply(whn, onebot(next_verify, group="20002"))
+    new_address = url(whn, whn.plugin._registry.get_scoped(*scope).path)
+    assert address != new_address
+    await post(whn, new_address, rotated, 401)
+    await post(whn, new_address, sent_credential(fresh).removeprefix("Bearer Token: "), 200)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["expire", "revoke"])
+async def test_unused_credential_cannot_activate_after_expiry_or_revoke(whn, monkeypatch, action):
+    await whn.create("anchor")
+    if action == "expire":
+        monkeypatch.setattr(registry_module, "PENDING_EXPIRY_SECONDS", -1)
+    create = event("new group current repo --provider github")
+    verify = await apply(whn, create)
+    secret = sent_credential(create).removeprefix("GitHub Secret: ")
+    if action == "revoke":
+        assert "已撤销" in await reply(whn, event("revoke repo"))
+    await reload_plugin(whn)
+    assert "不存在" in await reply(whn, event(verify, group=True))
+    assert (await whn.post(secret))[0] == 403
+    assert not whn.http.calls
 
 
 @pytest.mark.asyncio
@@ -70,7 +128,7 @@ async def test_owner_can_delete_without_losing_independent_revoke_semantics(whn,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["verify", "confirm", "expired", "move"])
+@pytest.mark.parametrize("stage", ["verify", "expired", "move"])
 async def test_delete_cancels_only_its_own_request_and_survives_reload(whn, monkeypatch, stage):
     await whn.create("anchor")
     other_verify = await apply(whn, event("new group current repo", bot="other"))
@@ -83,9 +141,6 @@ async def test_delete_cancels_only_its_own_request_and_survives_reload(whn, monk
                 patch.setattr(registry_module, "PENDING_EXPIRY_SECONDS", -1)
             verify = await apply(whn, event("new group current repo"))
     request_id = verify.split()[1]
-    confirm = f"confirm {request_id}"
-    if stage == "confirm":
-        assert confirm in await reply(whn, event(verify, group=True))
     if stage == "expired":
         await reload_plugin(whn)
         assert whn.record().status == "expired"
@@ -98,20 +153,15 @@ async def test_delete_cancels_only_its_own_request_and_survives_reload(whn, monk
     await post(whn, old_url, "invalid", 404)
     await reload_plugin(whn)
     assert whn.record() is None
-    assert "不存在" in await reply(whn, event(confirm))
     assert "不存在" in await reply(whn, event(verify, group=True))
     fresh_verify = await apply(whn, event("new group current repo --provider github"))
     fresh = whn.record()
     assert "不存在" in await reply(whn, event(verify, group=True))
     assert whn.record() == fresh
-    assert "token confirm" in await reply(whn, event(fresh_verify, group=True))
-    waiting = whn.record()
-    assert "不存在" in await reply(whn, event(confirm))
-    assert whn.record() == waiting
-    await issue(whn.plugin, f"confirm {waiting.pending_request_id}")
+    assert "已生效" in await reply(whn, event(fresh_verify, group=True))
     assert whn.record().status == "active"
     await post(whn, old_url, "invalid", 404)
-    assert "token confirm" in await reply(whn, event(other_verify, group=True, bot="other"))
+    assert "已生效" in await reply(whn, event(other_verify, group=True, bot="other"))
 
 
 @pytest.mark.asyncio
@@ -168,9 +218,10 @@ async def test_deleted_github_queue_and_secret_cannot_reach_same_name_group(whn)
     await asyncio.wait_for(whn.http.entered.wait(), 2)
     assert (await whn.post(secret, delivery="queued"))[0] == 202
     assert "已永久删除" in await reply(whn, event("delete repo"))
-    verify = await apply(whn, event("new group current repo --provider github"))
-    assert "token confirm" in await reply(whn, event(verify, group=True))
-    fresh = await issue(whn.plugin, f"confirm {whn.record().pending_request_id}")
+    create = event("new group current repo --provider github")
+    verify = await apply(whn, create)
+    assert "已生效" in await reply(whn, event(verify, group=True))
+    fresh = sent_credential(create).removeprefix("GitHub Secret: ")
     assert fresh != secret and whn.record().path != old.path
     whn.http.resume.set()
     await whn.drain()

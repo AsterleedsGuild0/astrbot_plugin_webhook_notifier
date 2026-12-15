@@ -40,7 +40,7 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
     {
         "number": "02",
         "title": "创建与验证",
-        "description": "创建操作从私聊发起；群聊 Endpoint 需要在目标群完成验证。",
+        "description": "私聊领取凭据，10 分钟内向同一 Bot 验证，群验证通过后生效。误绑先 revoke，复用名称再 delete 后重建。",
         "commands": (
             {
                 "syntax": "token new private [名称] [--provider <{providers}>]",
@@ -56,11 +56,7 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
             },
             {
                 "syntax": "token verify <request_id> <code>",
-                "description": "aiocqhttp 须原申请者管理验证；QQ 官方可由任一群管理批准",
-            },
-            {
-                "syntax": "token confirm <request_id>",
-                "description": "仅新建 QQ 官方群 Endpoint：原申请者私聊激活并领取凭据",
+                "description": "aiocqhttp 须原申请者在指定群以群主或管理员身份验证；QQ 官方允许目标普通群任一群主或管理员批准",
             },
         ),
     },
@@ -232,8 +228,7 @@ def build_help_text(
 
     for section in sections:
         lines.extend(("", f"【{section['title']}】"))
-        if section is ADMIN_HELP_SECTION:
-            lines.append(str(section["description"]))
+        lines.append(str(section["description"]))
         for command in section["commands"]:
             syntax = command["syntax"].format(providers=provider_choices)
             lines.append(

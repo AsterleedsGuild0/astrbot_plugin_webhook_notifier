@@ -110,9 +110,9 @@ JSON
 
 ### 2. 绑定 QQ 群
 
-示例中私聊免唤醒，群唤醒词为 `!`。如果你的 Bot 用 `/`，就写成 `/whn …`。**从申请到确认共 10 分钟**，过期需重新申请。
+示例中私聊免唤醒，群唤醒词为 `!`。如果你的 Bot 用 `/`，就写成 `/whn …`。**从申请到群验证共 10 分钟**，过期需重新申请。
 
-1. **申请人私聊 Bot**，发送下面的命令。`current` 原样保留，不填群号。Bot 会返回请求 ID 和验证码。
+1. **申请人私聊 Bot**，发送下面的命令。`current` 原样保留，不填群号。保存 Bot 返回的 **Endpoint Path** 和另一条私聊消息里的 **GitHub Secret**。群里只发验证命令，切勿转发 Secret。
 
    ```text
    whn token new group current repo --provider github
@@ -124,13 +124,7 @@ JSON
    !whn token verify <请求ID> <验证码>
    ```
 
-3. **原申请人回到同一个 Bot 的私聊**，用同一请求 ID 确认。群里提示验证成功时还没激活，必须完成这一步。
-
-   ```text
-   whn token confirm <请求ID>
-   ```
-
-确认后，保存私聊回复里的 **Endpoint Path** 和另一条消息里的 **GitHub Secret**。不要把 Secret 发到群里。
+群验证通过后，刚才收到的 Secret 立即生效。若绑错群，私聊发送 `whn token revoke repo` 停止投递。要复用原名，再执行 `whn token delete repo` 并重新申请，配置时使用新的 Path 和 Secret。
 
 **只想收私聊？** 开启私聊主动通知后，在官方 Bot 单聊发送 `whn token new private repo --provider github`，无需群验证，直接继续下一步。群聊和私聊都要收时，用不同名称分别创建 Endpoint，在 GitHub 分别添加 Webhook。
 

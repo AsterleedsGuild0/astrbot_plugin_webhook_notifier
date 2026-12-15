@@ -144,23 +144,6 @@ class DisplayContext:
 
 
 @dataclass
-class PendingVerification:
-    """群聊 token 待验证申请。"""
-
-    request_id: str  # UUID4
-    code: str  # 6 位小写十六进制
-    endpoint_name: str
-    owner_platform_id: str
-    owner_user_id: str
-    group_binding_mode: str  # prebound_group | bind_current_group
-    phase: str  # awaiting_group_admin | group_verified_waiting_owner | awaiting_move_admin
-    target_group_id: str | None
-    verified_group_id: str | None
-    created_at: str  # ISO-8601 UTC
-    expires_at: str  # ISO-8601 UTC
-
-
-@dataclass
 class ServerConfig:
     """Webhook 服务器配置。"""
 

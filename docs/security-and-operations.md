@@ -27,14 +27,14 @@ Token 不从 URL query 读取。公网暴露时应由反向代理或隧道层提
 三类信息分开获取和保管：
 
 - **Base URL**：仅通过已认证的 AstrBot Plugin Page 获取。
-- **Endpoint Path**：在创建、确认、列表或状态相关的安全聊天摘要中展示。
-- **Bearer Token 或 GitHub Secret**：仅在 private create、rotate 或 QQ 官方 confirm 成功时独立发送一次。
+- **Endpoint Path**：在创建、申请或列表的安全聊天摘要中展示。
+- **Bearer Token 或 GitHub Secret**：仅在私聊创建、申请群通知或轮换时独立发送一次。
 
 Plugin Page 的 Base URL 接口只返回 Base URL 与是否已配置，不返回 Token、Registry、owner、Endpoint、目标 UMO 或服务端密钥。配置了 `public_base_url` 时，该值被视为已经包含所需基础路径语义；页面不会再次自动拼接 `base_path`。
 
 ### Token direct send 边界
 
-创建、轮换或 QQ 官方确认成功时：
+在私聊中创建、申请群通知或轮换凭据时：
 
 1. 插件先产生不含 Token 的正常安全摘要。
 2. 随后通过当前事件的 `event.send()` 直接发送一个关闭 T2I 与 Markdown 的 Plain，内容为 `Bearer Token: <TOKEN>` 或 `GitHub Secret: <SECRET>`。下文的 Trace 风险同样适用于 Secret。
@@ -44,9 +44,9 @@ Plugin Page 的 Base URL 接口只返回 Base URL 与是否已配置，不返回
 插件只承诺对 adapter 发起一次 direct send，不承诺网络 exactly-once。若发送抛出异常或送达状态不确定：
 
 - 不自动重试；
-- 不回滚已经提交的 create、confirm 或 rotate；
+- 群申请未收到凭据时不要验证；在原 Bot 私聊执行 `token delete <名称>` 后重新申请；
 - 不恢复旧 Token；
-- 用户应在同一平台私聊执行 `token rotate <名称>` 生成新凭据。
+- 已激活的 Endpoint 不回滚，在原 Bot 私聊执行 `token rotate <名称>` 生成新凭据。
 
 普通命令、异常和兼容文本若意外包含插件 Token 格式，会被替换为 `[Token 已隐藏]`。
 
@@ -103,7 +103,7 @@ enable_private_notifications: false
 - private Endpoint 创建；
 - Token 验证与交付；
 - rotate、revoke、delete；
-- QQ 官方 confirm；
+- 群申请和群验证；
 - 群聊通知。
 
 ### 响应语义
@@ -218,7 +218,9 @@ Registry v2 和 v3 都按平台实例隔离用户资产，核心 scope 为：
 
 ### pending
 
-群聊验证中的临时申请，过期或有效期无效时不再接受验证。新建时，`aiocqhttp` 验证成功后会清理 pending 并进入 tokenless active；`qq_official` 群验证后 pending 转为 `group_verified_waiting_owner`，直到原申请者私聊 confirm 才清理。新建申请超时会使待创建的 Endpoint 过期。
+新建群通知时，凭据在私聊申请时单独交付，尚不能用于投递。10 分钟内向同一 Bot 完成群验证后，原凭据立即生效。超时或撤销后，验证码和凭据均不能再用。
+
+**升级提示**：旧版未发放凭据的群申请（含 QQ 官方群已批准、仍待私聊确认的申请）在加载时转为 `expired`。私聊原 Bot 执行 `token delete <名称>` 后重新申请。已交付凭据的新申请重载后仍沿用原截止时间。已激活的 Endpoint 和迁移申请不受影响；旧版 OneBot 群已验证但尚未领取 Token 的，仍可私聊 `token rotate <名称>`。
 
 [迁移](command-reference.md#迁移-endpoint)申请为 `awaiting_move_admin`，原 Endpoint 保持 `active`。验证成功只换目标；超时只清理申请，不停用 Endpoint。重新申请、迁回本人私聊、撤销或离线 rebind 都会使旧申请失效。回装不支持迁移的旧版之前，先完成群验证，或等申请过期后用当前版本重载清理；旧版无法读取含迁移申请的 Registry。
 
@@ -283,7 +285,7 @@ Registry 加载失败不是“忽略坏数据继续服务”的场景。应保�
 
 `platform_id` 表示具体 adapter 实例的管理边界，不只是 adapter 类型名称。多 Bot 环境中：
 
-- managed、pending、owner 管理和 QQ 官方 confirm 都按 `platform_id` 隔离；
+- managed、pending、owner 管理和群验证都按 `platform_id` 隔离；
 - 其他 Bot 实例中的同名 Endpoint 对当前实例表现为不存在；
 - 管理员 `revoke-owner` 必须显式给出平台、owner 与名称，不能只按名称处理；
 - target UMO 的平台前缀必须与记录所属 `platform_id` 一致。
@@ -314,8 +316,8 @@ adapter 实例重建或迁移后，`platform_id` 可能变化。不要通过聊�
 ### Token 未收到
 
 1. 不要要求 Bot 重发旧明文 Token，也不要从日志或 Registry 中寻找明文。
-2. 确认创建、confirm 或 rotate 的安全摘要是否已经成功。
-3. 在创建 Endpoint 的同一平台私聊执行 `token rotate <名称>`。
+2. 若是待验证群申请，私聊原 Bot 执行 `token delete <名称>` 后重新申请。
+3. 若已激活，私聊原 Bot 执行 `token rotate <名称>`。
 4. 立即更新外部系统；上一个 Token 已失效或送达状态不可确认。
 
 ### Base URL 未配置或不知道在哪里获取

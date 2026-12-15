@@ -10,6 +10,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from .group_creation import delivered_group
+
 import core.registry as registry_module
 from core.models import EndpointStatus
 from core.registry import (
@@ -180,7 +182,7 @@ def test_path_collision_skips_quarantine_and_managed_records(tmp_path, monkeypat
     candidates = iter((quarantined, UUID(existing.path.removeprefix("u/")), available))
     monkeypatch.setattr(registry_module, "uuid4", lambda: next(candidates))
     if group:
-        created, _, _ = registry.create_pending_verification(PLATFORM, "owner", "work", "123")
+        created, _, _ = delivered_group(registry, PLATFORM, "owner", "work", "123")
     else:
         created, _ = registry.create_private_endpoint(
             PLATFORM, "owner", "work", f"{PLATFORM}:FriendMessage:owner"
@@ -634,10 +636,11 @@ def test_backup_failure_keeps_v1_file_and_does_not_publish_candidate(
 
 def test_pending_keys_are_platform_scoped_and_verify_is_one_time(tmp_path):
     registry = EndpointRegistry(tmp_path)
-    record, request_id, code = registry.create_pending_verification(
+    record, request_id, code = delivered_group(
+        registry,
         PLATFORM, "owner", "group", "123456"
     )
-    assert registry.get_pending_verification("qq_official", request_id) is None
+    assert registry.get_pending_descriptor("qq_official", request_id) is None
     assert (
         registry.verify_group_endpoint(
             "qq_official",
@@ -678,7 +681,8 @@ def test_verify_constructs_target_umo_from_pending_platform_and_verified_group(
     tmp_path,
 ):
     registry = EndpointRegistry(tmp_path)
-    _, request_id, code = registry.create_pending_verification(
+    _, request_id, code = delivered_group(
+        registry,
         PLATFORM, "owner", "group", "123456"
     )
     assert (
@@ -785,7 +789,8 @@ def test_v2_persistence_shape_and_keys_are_unambiguous(tmp_path):
     registry.create_private_endpoint(
         PLATFORM, "owner\x1fwith-separator", "name", "aiocqhttp:FriendMessage:1"
     )
-    _, request_id, _ = registry.create_pending_verification(
+    _, request_id, _ = delivered_group(
+        registry,
         PLATFORM, "owner", "pending", "123"
     )
     saved = json.loads((tmp_path / REGISTRY_FILENAME).read_text())
@@ -808,7 +813,8 @@ def test_pending_verification_rejects_wrong_binding(
     tmp_path, code, owner, group, message
 ):
     registry = EndpointRegistry(tmp_path)
-    _, request_id, valid_code = registry.create_pending_verification(
+    _, request_id, valid_code = delivered_group(
+        registry,
         PLATFORM, "owner", "pending", "123"
     )
     result = registry.verify_group_endpoint(
@@ -820,19 +826,20 @@ def test_pending_verification_rejects_wrong_binding(
         "owner",
     )
     assert result[0] == "error" and message in result[1]
-    assert registry.get_pending_verification(PLATFORM, request_id) is not None
+    assert registry.get_pending_descriptor(PLATFORM, request_id) is not None
 
 
 @pytest.mark.parametrize("expires_at", ["not-a-date", "2020-01-01T00:00:00+00:00"])
 def test_expire_stale_pending_is_atomic(tmp_path, expires_at):
     registry = EndpointRegistry(tmp_path)
-    _, request_id, _ = registry.create_pending_verification(
+    _, request_id, _ = delivered_group(
+        registry,
         PLATFORM, "owner", "pending", "123"
     )
     key = next(iter(registry._pending))
     registry._pending[key]["expires_at"] = expires_at
     assert registry.expire_stale_pending() == 1
-    assert registry.get_pending_verification(PLATFORM, request_id) is None
+    assert registry.get_pending_descriptor(PLATFORM, request_id) is None
     assert registry.get_scoped(PLATFORM, "owner", "pending").status == "expired"
     assert (
         EndpointRegistry(tmp_path).get_scoped(PLATFORM, "owner", "pending").status
@@ -877,7 +884,7 @@ def test_rotate_revoked_and_pending_records_is_rejected(tmp_path):
         PLATFORM, "owner", "revoked", "aiocqhttp:FriendMessage:1"
     )
     registry.revoke_endpoint(PLATFORM, "owner", "revoked")
-    registry.create_pending_verification(PLATFORM, "owner", "pending", "123")
+    delivered_group(registry, PLATFORM, "owner", "pending", "123")
     assert registry.rotate_token(PLATFORM, "owner", "revoked")[0] is False
     assert registry.rotate_token(PLATFORM, "owner", "pending")[0] is False
 
@@ -920,9 +927,10 @@ def test_owner_name_apis_require_explicit_platform_scope():
         assert platform.default is inspect.Parameter.empty
 
 
-def test_count_deliverable_excludes_tokenless_active_until_rotate(tmp_path):
+def test_count_deliverable_includes_verified_group_immediately(tmp_path):
     registry = EndpointRegistry(tmp_path)
-    _, request_id, code = registry.create_pending_verification(
+    _, request_id, code = delivered_group(
+        registry,
         PLATFORM, "owner", "pending", "123"
     )
     registry.verify_group_endpoint(
@@ -934,8 +942,6 @@ def test_count_deliverable_excludes_tokenless_active_until_rotate(tmp_path):
         "owner",
     )
     assert registry.count_active() == 1
-    assert registry.count_deliverable() == 0
-    assert registry.rotate_token(PLATFORM, "owner", "pending")[0] is True
     assert registry.count_deliverable() == 1
 
 
@@ -1024,7 +1030,8 @@ def test_native_v2_noncanonical_mismatch_and_empty_scope_fail_closed(tmp_path, m
 
 def test_native_v2_dangling_pending_and_quarantine_mismatch_fail_closed(tmp_path):
     registry = EndpointRegistry(tmp_path)
-    _, request_id, _ = registry.create_pending_verification(
+    _, request_id, _ = delivered_group(
+        registry,
         PLATFORM, "owner", "pending", "123"
     )
     path = tmp_path / REGISTRY_FILENAME

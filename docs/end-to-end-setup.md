@@ -5,7 +5,7 @@
 以下流程使用 QQ 官方 Bot（WebSocket）。先确认插件已启用，Plugin Page 的 Base URL 对 GitHub 可达，HTTPS 代理保留路径、原始请求体和 `X-GitHub-*`、`X-Hub-Signature-256` 请求头。详细的监听与代理示例见下方 OMP 教程；GitHub 不用其中的 Bearer 或客户端 Hook。
 
 1. 确认接收权限。私聊需要管理员开启 `enable_private_notifications`，且用户允许主动消息。普通群需 Bot 有 [bot_state 白名单](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html)；该接口目前限制 30 QPM，`11253` 表示无权限。群管理员批准 Endpoint 不会授予接口权限。
-2. [备份 Registry 和密钥](security-and-operations.md#github-secret-与备份)后，在 Bot 单聊（C2C，非频道私信）执行 `/whn token new private repo --provider github`。群通知也从单聊发起，改用 `/whn token new group current team --provider github`，让群主或管理员在目标群执行提示中的 `verify`，原申请者回到同一 Bot 单聊 `confirm`。如需过滤，可在创建命令后重复追加 `--ignore-sender example-user`。私聊和群分别创建 Endpoint 时，在 GitHub 分别配置 Webhook。
+2. [备份 Registry 和密钥](security-and-operations.md#github-secret-与备份)后，在 Bot 单聊（C2C，非频道私信）执行 `/whn token new private repo --provider github`。群通知也从单聊发起，改用 `/whn token new group current team --provider github`，保存私聊返回的 Endpoint Path 和单独发来的 GitHub Secret。10 分钟内由群主或管理员在目标普通群向同一 Bot 执行 `verify`，通过后这份 Secret 立即生效。误绑先私聊 `whn token revoke team`，需复用名称再 `whn token delete team` 后重建。如需过滤，可在创建命令后重复追加 `--ignore-sender example-user`。私聊和群分别创建 Endpoint 时，在 GitHub 分别配置 Webhook。
 3. 在仓库 **Settings → Webhooks → Add webhook** 中，Payload URL 填 Base URL 加 `/` 和原样复制的 Endpoint Path，不要按名称拼接。Content type 推荐 `application/json`，也支持表单 `payload`。Secret 填独立私聊消息中 `GitHub Secret: ` 后的值，不放入 URL。保留 SSL 校验，按需勾选 Pushes、Issues、Issue comments、Pull requests、Pull request reviews、Pull request review comments，启用并保存。具体动作见[事件表](public-contract.md#github-仓库-webhook)。
 4. 在 Recent Deliveries 核对 `ping`，确认目标会话收到「已连通」。订阅了 **Issue comments** 时，用未被该 Endpoint 忽略的账号（可以是自己的账号）在已有 Issue 下新增评论，检查仓库名、编号、评论人和摘录。点击「查看评论」与「查看议题」，确认分别定位评论和整条 Issue。使用图片模式时，可换设备查看原消息，确认图片仍可见。
 5. 更换 Secret：在原 Bot 私聊执行 `/whn token rotate repo`，立即把新 Secret 填回 GitHub。旧值立即失效，轮换期间的失败请求需在 GitHub 手工重投。只改名无需修改 GitHub 配置；删除后同名重建须同时更新 Payload URL 和 Secret。
@@ -167,7 +167,7 @@ Caddy 自动 TLS 需要真实、可解析且满足签发条件的 DNS 域名。`
 <唤醒词>whn token new private demo --provider omp
 ```
 
-普通 QQ 群需要额外的群验证流程；`aiocqhttp` 与 `qq_official` 的命令和确认步骤不同，请严格按[命令参考](command-reference.md)执行。
+普通 QQ 群须在私聊申请后 10 分钟内向同一 Bot 验证。`aiocqhttp` 要求原申请者在指定群以群主或管理员身份验证；`qq_official` 允许目标群任一群主或管理员验证。详见[命令参考](command-reference.md)。
 
 群创建命令也须追加 `--provider omp`。自 `v2.0.0` 起未指定 flag 默认 `markdown`，成功创建会提醒使用 `event=markdown.message`，错误 flag 不回退默认值；不能将默认 Markdown Endpoint 用于本教程。旧记录缺少 `provider` key 也按 Markdown 读取，而显式历史 Provider 不变；依赖缺失字段的旧 OMP 调用应新建显式 OMP Endpoint 并更新 URL/Token，不自动覆盖或根据 payload 猜协议。版本与迁移边界见[公共契约](public-contract.md)。
 
@@ -175,7 +175,7 @@ Caddy 自动 TLS 需要真实、可解析且满足签发条件的 DNS 域名。`
 
 1. **Base URL**：从已认证的 AstrBot Plugin Page 复制，例如 `https://hooks.example.invalid/webhook`。
 2. **Endpoint Path**：直接复制创建回复或 `whn token list` 中的完整路径，不要按名称拼接 URL。新建路径为 `u/<UUIDv4>`，旧路径保持原样。
-3. **Bearer Token**：创建、确认或轮换成功后，通过独立私聊消息只交付一次。
+3. **Bearer Token**：申请或轮换时通过独立私聊消息交付一次。群通知的 Token 在群验证通过后生效。
 
 三者必须分开保管。最终 URL 的组成仅作结构示意：
 
@@ -234,7 +234,7 @@ JSON
 - `message=partial_delivery`：部分目标成功，部分目标被跳过；查看脱敏后的逐目标结果。
 - `message=partial_failure`：有目标发送失败，服务端可能已终结幂等记录；不承诺自动补齐。
 - `401`：通常是 Bearer Token 缺失、格式错误或已经轮换失效。
-- `403`：Endpoint 可能被撤销、禁用，或群 Endpoint 尚未领取 Token。
+- `403`：Endpoint 可能被撤销、禁用，或群 Endpoint 尚未验证。
 - `404`：通常是 Endpoint Path 不存在，或反向代理与 `base_path` 的路径组合错误。
 
 若 `html_image` 渲染失败且 `fallback_to_text=true`，插件会尝试回退为文本；响应中的 `requested_render_mode`、`render_mode` 和 `fallback_reason` 可用于判断是否发生降级。

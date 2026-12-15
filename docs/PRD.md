@@ -119,10 +119,10 @@ OpenCode 或相关工具在任务结束时发送类似 `opencode.session_stop` �
 由于跨适配器在私聊上下文中查询群成员角色不一定可靠，MVP 推荐使用两步验证：
 
 1. 用户私聊 Bot 发起群聊 Webhook Token 申请。
-2. 插件生成一次性验证请求。
+2. 插件在私聊返回 Endpoint Path 和一次性验证命令，另发一条消息交付凭据。
 3. 群管理员到目标群内发送验证命令。
 4. `aiocqhttp` 确认执行者既是原申请者，也是预指定群的群主或群管理员；`qq_official` 仅确认当前目标群执行者是 owner/admin，不要求其是原 C2C 申请者。
-5. aiocqhttp 校验后进入 tokenless active、清理 pending，并提示原申请者私聊 rotate；QQ 官方群校验后仍保持 pending，将 phase 转为 waiting-owner，提示原 C2C 申请者在同 platform 私聊 confirm。群内不发送 URL 或 Token。
+5. 群验证成功即清理申请并激活原凭据。群内只回复结果。
 
 ---
 
@@ -155,7 +155,7 @@ Bot 先通过正常结果返回安全摘要，再绕过 RespondStage 单次 dire
 
 产品要求：
 
-- token 明文只在 private create、rotate 或 QQ 官方 confirm 成功时展示一次。
+- 凭据只在私聊创建、群申请或轮换时单独展示一次。
 - 第一条创建摘要不得包含 Token 明文或完整 URL；第二条只能包含 `Bearer Token: <token>`。
 - 所有聊天输出不得包含 URL scheme、host、domain、`public_base_url` 值或 Webhook URL 环境变量赋值。
 - 私聊 token 只能投递到申请者私聊。
@@ -171,7 +171,7 @@ aiocqhttp 用户私聊 Bot：<唤醒词>whn token new group <数字群号> my-gr
   ↓
 Bot 创建待验证申请
   ↓
-Bot 私聊返回 request_id、code 和群内验证命令
+Bot 私聊返回 Endpoint Path 和群内验证命令，另发一条私聊消息交付凭据
   ↓
 群主或群管理员到目标群发送：<唤醒词>whn token verify <request_id> <code>
   ↓
@@ -180,13 +180,7 @@ Bot 在群消息事件中校验：
   - aiocqhttp：执行者是原申请者，且是预指定群群主或群管理员
   - qq_official：执行者是当前群任一群主或群管理员，不要求是 C2C 申请者
   ↓
-aiocqhttp：激活为 tokenless endpoint 并清理 pending，不生成 Token
-qq_official：record 仍为 pending，pending 转 waiting-owner，不生成 Token、不清理 pending
-  ↓
-aiocqhttp：Bot 提示创建者主动私聊 rotate
-qq_official：Bot 提示原申请者同平台私聊 <唤醒词>whn token confirm <request_id>
-  ↓
-私聊 rotate/confirm 成功后，先收到摘要，凭据由单次 direct send 独立发送
+验证通过后，立即绑定群并激活私聊收到的凭据；群内只回复结果
   ↓
 后续 OMP `session_stop` 由社区 Hook 发送 HTTP POST，会通知到该 QQ 群
 ```
@@ -194,16 +188,14 @@ qq_official：Bot 提示原申请者同平台私聊 <唤醒词>whn token confirm
 产品要求：
 
 - `aiocqhttp` 的 `<数字群号>` 直接填写目标 QQ 群号，并在申请时预绑定。
-- `qq_official` 只接受字面量 `current`，不接受数字群号或 `group_openid`；群 verify 只批准并暂存原始 `group_openid`，private confirm 才完成绑定。
+- `qq_official` 只接受字面量 `current`，验证时绑定普通群事件中的 `group_openid`。
 - QQ 官方群验证只读取原始 `author.member_openid` 与 `author.member_role`；仅 `owner`、`admin` 通过，缺失或未知角色 fail-closed。`member_openid` 不与 private owner 比较或建立映射。
-- `<唤醒词>whn token confirm <request_id>` 必须由原 C2C 申请者在同一 `platform_id` 私聊执行；成功后直接领取一次 Token。
-- 验证码默认 10 分钟有效；QQ 官方群 verify 与 private confirm 共用创建时的同一不可延长 expiry。
-- 验证失败时不创建 token。
-- `aiocqhttp` 非申请者不能代替申请者完成 verify；QQ 官方允许目标群任一 owner/admin 批准，但不能代替原申请者 private confirm。
+- 验证码自申请起 10 分钟有效，必须向同一 Bot 验证。验证失败不激活凭据。
+- `aiocqhttp` 非申请者不能代替申请者完成 verify；QQ 官方允许目标群任一 owner/admin 批准。
 - 非群主/群管理员不能完成群 verify。
 - token 明文不在群聊中展示，验证成功后也不主动私聊发送凭据。
-- pending 验证码只以哈希形式持久化；aiocqhttp verify 成功后清理 pending，QQ 官方 verify 只清 challenge 并转 waiting-owner，confirm 成功才删除 pending。
-- QQ 官方 confirm 已提交后若 Token 消息发送失败，不回滚、不延长 expiry；原申请者通过私聊 rotate 恢复凭据。
+- 验证码只以哈希形式持久化；群验证成功后立即清理申请。
+- 群申请凭据交付失败不得激活。原申请者可删除后重新申请。
 
 ### 后续机机交互流程
 
@@ -325,11 +317,8 @@ MVP 需要支持用户自助申请 token。
 
 群聊目标申请：
 
-- 用户在私聊中指定目标群。
-- 插件生成待验证申请。
-- 用户需要在目标群中完成验证命令。
-- 插件确认用户和 Bot 都在群内，且用户是群主或群管理员。
-- 校验通过后，插件把 endpoint/token 私聊发给用户。
+- 用户私聊申请，保存 Path 和单独发来的凭据。
+- 目标群按平台规则验证，成功即绑定并激活。
 
 目标绑定原则：
 
@@ -347,7 +336,7 @@ MVP 选择 endpoint/token 绑定目标白名单，而不是单全局 token。
 - 泄露隔离：某个用户 token 泄露时，只影响该 endpoint 的目标白名单。
 - 独立撤销：可以单独 revoke 或 rotate 某个用户的 endpoint token。
 - 名称复用：已撤销或已过期的 endpoint 不应继续占用用户命名空间；用户可以用相同名称重新创建 endpoint。
-- 永久删除：用户可在私聊执行 `<唤醒词>whn token delete <名称>`，仅删除当前 platform + owner scope 内的 `revoked` / `expired` managed record。删除不可恢复，删除后 Path 返回 404、旧 Token 永久无效；`active` 必须先 revoke，`pending_verification` 不提供强制删除，quarantine 与其他平台/owner 的同名记录不可见且不受影响。
+- 永久删除：所有者可在原 Bot 私聊直接删除任何状态的 managed Endpoint，取消申请并释放名称。旧 Path 和凭据失效，不影响其他平台或所有者的同名记录。
 - 管理员 Registry 操作仅允许 AstrBot 全局超级管理员在私聊执行。`list` 只展示 managed 最小元数据且绝不展示 Token；`revoke-path` 按完整 Path 精确撤销；`revoke-owner` 按 platform、owner 与名称精确撤销。所有结果和审计均脱敏，不允许模糊匹配或跨平台推断。
 - 可审计：每次请求都能关联 endpoint、owner、provider 和目标。
 - 防越权：payload 即使携带 target alias，也只能选择白名单内目标。
@@ -661,7 +650,7 @@ MVP 中 `webhook_token` 不应作为全局共享 token 长期使用。更推荐�
 `enable_private_notifications` 是 Webhook 状态通知的全局安全开关：
 
 - 默认 `false`，所有 `FriendMessage` 通知目标在发送前被标记为 `skipped`。
-- 不影响命令回复、private create、rotate、QQ 官方 confirm 的 Token 交付、Token 验证、endpoint 创建与群聊通知。
+- 不影响命令回复、私聊凭据交付、Token 验证、Endpoint 创建与群聊通知。
 - 升级时保留现有 endpoint registry 与 Token；开启配置并 reload 后即可恢复私聊通知，无需重建 endpoint。
 - 混合目标继续投递群聊，私聊目标跳过，整体结果为 `partial_delivery`。
 
@@ -677,19 +666,18 @@ MVP 中 `webhook_token` 不应作为全局共享 token 长期使用。更推荐�
 - 不支持 URL query token。
 - 日志中不得打印 token 原文。
 - README 和示例中不得包含真实 token。
-- token 明文只在 private create、rotate 或 QQ 官方 confirm 成功时通过私聊发送给申请者。
-- private create、rotate 与 QQ 官方 confirm 的摘要可进入 `MessageEventResult`；凭据不得进入该结果或 RespondStage，只能由一次 `event.send()` 发送恰好一个关闭 T2I/Markdown 的 Plain，内容仅为 `Bearer Token: <token>`。
-- direct send 期间日志只按当前 Token 精确值脱敏；失败不回滚、不重试，用户通过同平台私聊 rotate 恢复。
-- 群聊 verify 不生成、暂存或主动发送 token 明文；aiocqhttp 通过私聊 rotate 领取，QQ 官方通过原申请者私聊 confirm 领取。
+- 私聊创建、群申请和轮换先返回摘要，再通过一次 `event.send()` 发送一个关闭 T2I/Markdown 的 Plain，内容仅为 Bearer Token 或 GitHub Secret。凭据不进入 `MessageEventResult` 或 RespondStage。
+- 发送失败不自动重试。未验证申请可删除重建，已激活的 Endpoint 可私聊轮换凭据。
+- 群验证不生成、暂存或主动发送凭据。
 - 聊天输出允许展示不含 scheme、host、domain 的 `Endpoint Path`，但不得展示任何完整 URL 或 configured domain。
-- 普通聊天文本意外包含符合 `whn_` 明文格式的 Token 时必须替换为 `[Token 已隐藏]`；只有 private create、rotate、QQ 官方 confirm 的专用第二条凭据结果允许原样交付。
-- aiocqhttp 验证后的 tokenless active endpoint 在 rotate 前返回稳定的 `403 token_unclaimed`；QQ 官方 confirm 前保持 pending，不进入 active。
+- 普通聊天文本中的 `whn_` Token 明文替换为 `[Token 已隐藏]`；仅专用私聊凭据消息允许原样交付。
+- 群验证前不接受投递，成功后同一份凭据立即生效。
 
 ### 目标权限安全
 
 - 私聊 token 只能推送到申请者私聊。
 - 群聊 token 只能推送到通过验证的目标群。
-- 群聊验证按 adapter 分流：aiocqhttp 要求原申请者在预指定群为 owner/admin；QQ 官方允许目标群任一 owner/admin 批准，原申请者控制权由后续同平台 private confirm 单独校验。
+- aiocqhttp 要求原申请者在预指定群为 owner/admin；QQ 官方允许目标普通群任一 owner/admin 批准。
 - 群聊验证使用一次性 `request_id + code`，默认 10 分钟有效，验证成功、过期或取消后失效。
 - 群管理员识别基于目标群的群消息事件：读取 AstrBot OneBot v11 群对象中的群主和管理员字段，并结合 AstrBot 管理员判断。
 - payload 不允许指定任意 UMO，只能在 endpoint 白名单范围内选择 target alias。

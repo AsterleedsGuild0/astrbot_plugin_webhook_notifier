@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from .group_creation import delivered_group
+
 PLUGIN_PARENT = Path(__file__).resolve().parents[2]
 if str(PLUGIN_PARENT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_PARENT))
@@ -42,7 +44,8 @@ class DeleteEvent:
 
 
 def _expire(registry: EndpointRegistry, owner: str, name: str) -> tuple[str, str]:
-    record, request_id, _ = registry.create_pending_verification(
+    record, request_id, _ = delivered_group(
+        registry,
         PLATFORM, owner, name, "123"
     )
     pending_key = next(
@@ -97,7 +100,7 @@ def test_delete_active_and_pending_preserves_same_name_in_other_scopes(tmp_path)
     registry.create_private_endpoint(
         PLATFORM, "owner", "name", f"{PLATFORM}:FriendMessage:1"
     )
-    registry.create_pending_verification(PLATFORM, "owner", "pending", "123")
+    delivered_group(registry, PLATFORM, "owner", "pending", "123")
     registry.create_private_endpoint(
         "other-platform", "owner", "name", "other-platform:FriendMessage:1"
     )
@@ -137,7 +140,8 @@ def test_delete_quarantine_is_not_discoverable(tmp_path):
 def test_delete_defensively_cleans_only_matching_platform_pending(tmp_path):
     registry = EndpointRegistry(tmp_path)
     _, current_request = _expire(registry, "owner", "terminal")
-    other_record, other_request, _ = registry.create_pending_verification(
+    other_record, other_request, _ = delivered_group(
+        registry,
         "other-platform", "owner", "terminal", "456"
     )
     current_key = next(

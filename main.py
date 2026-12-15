@@ -31,6 +31,7 @@ from .core.models import (
     CARD_THEMES,
     DEFAULT_CARD_THEME,
     THEMED_PROVIDER,
+    EndpointRecord,
     EndpointStatus,
     ServerConfig,
 )
@@ -106,6 +107,7 @@ class _TokenDeliveryText(str):
     """仅用于 direct send 的敏感 Token 文本，禁止转为 yield result。"""
 
     endpoint_name: str
+    group_draft: EndpointRecord | None = None
 
     def __new__(cls, value: str, endpoint_name: str):
         instance = super().__new__(cls, value)
@@ -489,7 +491,23 @@ class WebhookNotifierPlugin(Star):
             for item in result:
                 if isinstance(item, _TokenDeliveryText):
                     sent = await self._send_sensitive_plain(event, item)
-                    if not sent:
+                    if item.group_draft is not None:
+                        registry = self._registry
+                        try:
+                            ready = (
+                                sent and registry is not None
+                                and registry.record_group_delivery(item.group_draft)
+                            )
+                        except RegistryPersistenceError:
+                            ready = False
+                        if not ready:
+                            yield self._plain_text_result(
+                                event,
+                                "群申请凭据交付未完成，不能验证。请核对原申请名称，"
+                                f"在同一 Bot 私聊执行 {commands.short} token delete "
+                                f"{item.endpoint_name} 后重新申请。",
+                            )
+                    elif not sent:
                         yield self._credential_delivery_failure_result(
                             event, item.endpoint_name, commands
                         )
@@ -1041,7 +1059,6 @@ class WebhookNotifierPlugin(Star):
                 f"  {commands.short} token new group <数字群号> [名称]  (aiocqhttp)\n"
                 f"  {commands.short} token new group current [名称]  (qq_official)\n"
                 f"  {commands.short} token verify <request_id> <code>\n"
-                f"  {commands.short} token confirm <request_id>  (qq_official)\n"
                 f"  {commands.short} token list\n"
                 f"  {commands.short} token ignore <名称> <add|remove|list|clear> [账号 ...]  (github)\n"
                 f"  {commands.short} token rename <原名称> <新名称>\n"
@@ -1051,8 +1068,10 @@ class WebhookNotifierPlugin(Star):
                 f"  {commands.short} token theme <名称> <light|dark>  (omp)\n"
                 f"  {commands.short} token revoke <名称>\n"
                 f"  {commands.short} token delete <名称>\n\n"
-                "aiocqhttp：原申请者须在预指定群以群主/管理员身份 verify，新建时随后私聊 rotate。\n"
-                "qq_official：当前群任一群主/管理员可 verify；新建时原申请者随后同 Bot 私聊 confirm。\n"
+                "新建群通知：私聊领取凭据，10 分钟内在目标群向同一 Bot 验证，群验证通过后生效。\n"
+                "aiocqhttp：原申请者须在预指定群以群主/管理员身份 verify。\n"
+                "qq_official：目标普通群任一群主/管理员可 verify。\n"
+                "误绑先 revoke 停止投递，需复用名称再 delete 后重新申请。\n"
                 "改名：所有者私聊原 Bot，URL 和凭据不变。请复制完整 Endpoint Path，不要按名称拼接 URL。\n"
                 "迁移：群验证通过即换绑，迁回本人私聊立即生效，URL 和凭据不变。\n"
                 "--theme 与 token theme 只适用于 omp endpoint，缺省为 light。\n"
@@ -1072,8 +1091,6 @@ class WebhookNotifierPlugin(Star):
             return self._handle_token_move(event, args[1:], commands)
         elif action == "verify":
             return await self._handle_token_verify(event, args[1:], commands)
-        elif action == "confirm":
-            return await self._handle_token_confirm(event, args[1:], commands)
         elif action == "list":
             return self._handle_token_list(event, commands)
         elif action == "ignore":
@@ -1340,7 +1357,7 @@ class WebhookNotifierPlugin(Star):
         provider_notice: str = "",
         theme: str = DEFAULT_CARD_THEME,
         ignore_senders: tuple[str, ...] = (),
-    ) -> str:
+    ) -> list[str] | str:
         """创建群聊待验证 endpoint。"""
         registry = self._ensure_registry()
         if not registry:
@@ -1379,7 +1396,7 @@ class WebhookNotifierPlugin(Star):
             rules, logins = await self._resolve_github_senders(
                 registry, ignore_senders, creating=(platform_id, owner_id, endpoint_name)
             )
-            record, request_id, code = registry.create_group_pending(
+            record, request_id, code, credential = registry.create_group_pending(
                 owner_platform_id=platform_id,
                 name=endpoint_name,
                 owner_user_id=owner_id,
@@ -1406,15 +1423,10 @@ class WebhookNotifierPlugin(Star):
         binding_notice = (
             "请在目标群中由群主或群管理员执行以下命令批准当前群。\n"
             if binding_mode == BIND_CURRENT_GROUP
-            else "请在目标群中发送以下命令完成验证：\n"
-        )
-        completion_notice = (
-            "群管理员批准后，请由原申请者在同一 QQ 官方 Bot 私聊执行消息中提示的 confirm 命令。"
-            if binding_mode == BIND_CURRENT_GROUP
-            else f"验证通过后，请由创建者主动私聊执行 {commands.short} token rotate {endpoint_name} 领取新 Token。"
+            else "请本人在指定群以群主或管理员身份执行以下命令：\n"
         )
         ignored = f"忽略账号: {ignore_text(record)}\n" if rules else ""
-        return (
+        summary = (
             f"✅ 待验证申请已创建\n\n"
             f"名称: {endpoint_name}\n"
             f"Provider: {record.provider}\n"
@@ -1427,9 +1439,12 @@ class WebhookNotifierPlugin(Star):
             f"有效期: 10 分钟\n\n"
             f"{binding_notice}"
             f"  {commands.short} token verify {request_id} {code}\n\n"
-            f"{completion_notice}"
+            "凭据另发一条私聊消息，群验证通过后生效。只在目标群向同一 Bot 发送验证命令，切勿转发凭据。"
             f"{provider_notice}"
         )
+        delivery = _credential_message(provider, credential, endpoint_name)
+        delivery.group_draft = record
+        return [summary, delivery]
 
     @staticmethod
     def _is_qq_c2c(event: AstrMessageEvent) -> bool:
@@ -1561,7 +1576,6 @@ class WebhookNotifierPlugin(Star):
             return "❌ 当前平台无法校验群管理员身份，群聊 token 验证失败。"
 
         try:
-            # 查询群角色期间可能改名，领取提示必须使用验证事务中的名称。
             result_status, result_msg, endpoint_name = registry.verify_group_endpoint(
                 owner_platform_id=platform_id,
                 request_id=request_id,
@@ -1578,60 +1592,8 @@ class WebhookNotifierPlugin(Star):
         if result_status == "ok":
             await self._ensure_server_running()
 
-            return (
-                "✅ 群聊 endpoint 验证成功！\n"
-                f"名称: {endpoint_name}\n"
-                "Token 尚未发放。请由创建者主动私聊执行 "
-                f"{commands.short} token rotate {endpoint_name} 领取新 Token。"
-            )
-        elif result_status == "waiting_owner":
-            return (
-                "✅ 群管理员验证成功！\n"
-                f"名称: {endpoint_name}\n"
-                "Endpoint 仍在等待原申请者确认，尚未生成 Token。\n"
-                "请原申请者在同一 QQ 官方 Bot 私聊执行：\n"
-                f"  {commands.short} token confirm {request_id}"
-            )
-        else:
-            return f"❌ {result_msg}"
-
-    async def _handle_token_confirm(
-        self,
-        event: AstrMessageEvent,
-        args: list[str],
-        commands: _CommandRoots = PLACEHOLDER_COMMAND_ROOTS,
-    ) -> list[str] | str:
-        """由 QQ 官方原 C2C 申请者私聊完成群绑定并领取 Token。"""
-        registry = self._ensure_registry()
-        if not registry:
-            return "❌ Registry 未初始化，请检查日志。"
-        if not self._is_private(event):
-            return "❌ confirm 必须由原申请者在同一 Bot 私聊中执行。"
-        if len(args) != 1 or not args[0].strip():
-            return f"❌ 用法: {commands.short} token confirm <request_id>"
-
-        request_id = args[0].strip()
-        platform_id = event.get_platform_id()
-        pending_info = registry.get_pending_descriptor(platform_id, request_id)
-        if pending_info is None:
-            return "❌ 验证请求不存在或已过期"
-
-        status, message, record, token = registry.confirm_group_endpoint(
-            platform_id,
-            request_id,
-            event.get_sender_id(),
-        )
-        if status != "ok" or record is None or token is None:
-            return f"❌ {message}"
-
-        await self._ensure_server_running()
-        summary = (
-            "✅ QQ 官方群聊 endpoint 确认成功\n"
-            f"名称: {record.name}\n"
-            f"Endpoint Path: {record.path}\n"
-            "Base URL：请在 Plugin Page 中复制"
-        )
-        return [summary, _credential_message(record.provider, token, record.name)]
+            return f"✅ 群聊验证成功，Endpoint 已生效。\n名称: {endpoint_name}"
+        return f"❌ {result_msg}"
 
     async def _handle_token_ignore(
         self, event: AstrMessageEvent, args: list[str], commands: _CommandRoots

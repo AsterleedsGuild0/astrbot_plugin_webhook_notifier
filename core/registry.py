@@ -235,6 +235,20 @@ class EndpointRegistry:
                 else:
                     records, quarantine, pending = self._parse_snapshot(raw)
                     self._validate_snapshot(records, quarantine, pending)
+                    # 旧版申请（含已批准待领取）及中断的私聊发送都没有交付哈希。
+                    before = len(pending)
+                    for key, info in list(pending.items()):
+                        if info["phase"] == AWAITING_MOVE_ADMIN:
+                            continue
+                        record = records[_record_key(
+                            info["owner_platform_id"], info["owner_user_id"], info["endpoint_name"]
+                        )]
+                        if not record.token_hash or info["phase"] == GROUP_VERIFIED_WAITING_OWNER:
+                            self._expire_pending_candidate(record, key, pending)
+                    if len(pending) != before:
+                        self._atomic_write_bytes(
+                            self._serialize(records, quarantine, pending), rollback_bytes=original
+                        )
             except RegistryLoadError:
                 raise
             except RegistryPersistenceError as exc:
@@ -805,7 +819,7 @@ class EndpointRegistry:
         theme: str = DEFAULT_CARD_THEME,
         ignore_senders: tuple[str, ...] = (),
         ignore_sender_logins: dict[str, str] | None = None,
-    ) -> tuple[EndpointRecord, str, str]:
+    ) -> tuple[EndpointRecord, str, str, str]:
         def mutate(records, quarantine, pending):
             key = _record_key(owner_platform_id, owner_user_id, name)
             if key in records:
@@ -834,6 +848,28 @@ class EndpointRegistry:
                 record, pending, group_binding_mode, target_group_id, AWAITING_GROUP_ADMIN
             )
             return record, request_id, code
+
+        # 只在返回给命令层的副本上签发。私聊发送成功前，磁盘和内存都不能验证。
+        draft, request_id, code = self._transaction(mutate)
+        credential = self._issue_credential(draft)
+        return draft, request_id, code, credential
+
+    def record_group_delivery(self, draft: EndpointRecord) -> bool:
+        """按原申请提交凭据哈希，不延长有效期，也不覆盖同名重建的记录。"""
+        def mutate(records, quarantine, pending):
+            info = pending.get(_pending_key(draft.owner_platform_id, draft.pending_request_id))
+            if (
+                not info or info["phase"] != AWAITING_GROUP_ADMIN
+                or info["owner_user_id"] != draft.owner_user_id
+            ):
+                return False
+            record = records[_record_key(
+                draft.owner_platform_id, draft.owner_user_id, info["endpoint_name"]
+            )]
+            if record.path != draft.path or record.token_hash:
+                return False
+            record.token_hash = draft.token_hash
+            return True
 
         return self._transaction(mutate)
 
@@ -952,35 +988,11 @@ class EndpointRegistry:
 
         return self._transaction(mutate)
 
-    def create_pending_verification(
-        self,
-        owner_platform_id: str,
-        owner_user_id: str,
-        name: str,
-        target_group_id: str,
-        description: str | None = None,
-    ) -> tuple[EndpointRecord, str, str]:
-        """兼容 Phase 1 调用；新代码应使用 create_group_pending。"""
-        return self.create_group_pending(
-            owner_platform_id,
-            owner_user_id,
-            name,
-            PREBOUND_GROUP,
-            target_group_id,
-            description,
-        )
-
-    def get_pending_verification(
-        self, owner_platform_id: str, request_id: str
-    ) -> dict[str, Any] | None:
-        with self._lock:
-            value = self._pending.get(_pending_key(owner_platform_id, request_id))
-            return deepcopy(value)
-
     def get_pending_descriptor(
         self, owner_platform_id: str, request_id: str
     ) -> dict[str, Any] | None:
-        return self.get_pending_verification(owner_platform_id, request_id)
+        with self._lock:
+            return deepcopy(self._pending.get(_pending_key(owner_platform_id, request_id)))
 
     def verify_group_endpoint(
         self,
@@ -991,8 +1003,6 @@ class EndpointRegistry:
         group_id: str,
         verified_role: str,
     ) -> tuple[str, str, str | None]:
-        result: tuple[str, str, str | None]
-
         def mutate(records, quarantine, pending):
             key = _pending_key(owner_platform_id, request_id)
             info = pending.get(key)
@@ -1026,14 +1036,8 @@ class EndpointRegistry:
             if datetime.now(timezone.utc) > expires_at:
                 self._expire_pending_candidate(record, key, pending)
                 return ("error", "验证请求已过期", None)
-            if phase not in ADMIN_CHALLENGES:
-                if info.get("phase") == GROUP_VERIFIED_WAITING_OWNER:
-                    return (
-                        "waiting_owner",
-                        "群管理员验证已完成，请由原申请者私聊 confirm",
-                        record.name,
-                    )
-                return ("error", "验证请求数据无效，请重新申请", None)
+            if not record.token_hash:
+                return ("error", "私聊凭据尚未交付，暂不能验证", None)
             supplied = hash_token(self._server_secret, f"pending:{request_id}:{code}")
             if not hmac.compare_digest(str(info.get("code_hash", "")), supplied):
                 return ("error", "验证码不匹配", None)
@@ -1054,21 +1058,12 @@ class EndpointRegistry:
                 return ("error", "验证请求数据无效，请重新申请", None)
             if binding_mode not in GROUP_BINDING_MODES:
                 return ("error", "验证请求数据无效，请重新申请", None)
+            if binding_mode == BIND_CURRENT_GROUP and stable_owner_user_id is not None:
+                return ("error", "验证平台与申请不一致", None)
             if phase == AWAITING_MOVE_ADMIN:
-                if binding_mode == BIND_CURRENT_GROUP and stable_owner_user_id is not None:
-                    return ("error", "验证平台与迁移申请不一致", None)
                 record.targets[0].umo = f"{owner_platform_id}:GroupMessage:{group_id}"
                 self._clear_pending(record, pending)
                 return ("moved", "迁移成功，后续通知将发到本群。", None)
-            if binding_mode == BIND_CURRENT_GROUP:
-                info["phase"] = GROUP_VERIFIED_WAITING_OWNER
-                info["verified_group_id"] = group_id
-                info["code_hash"] = ""
-                return (
-                    "waiting_owner",
-                    "群管理员验证成功，等待原申请者私聊确认",
-                    record.name,
-                )
             record.status = EndpointStatus.ACTIVE.value
             record.targets = [
                 TargetAlias(
@@ -1076,83 +1071,10 @@ class EndpointRegistry:
                     umo=f"{owner_platform_id}:GroupMessage:{group_id}",
                 )
             ]
-            record.token_hash = ""
             self._clear_pending(record, pending)
             return ("ok", "验证成功", record.name)
 
-        result = self._transaction(mutate)
-        return result
-
-    def confirm_group_endpoint(
-        self,
-        owner_platform_id: str,
-        request_id: str,
-        owner_user_id: str,
-    ) -> tuple[str, str, EndpointRecord | None, str | None]:
-        def mutate(records, quarantine, pending):
-            key = _pending_key(owner_platform_id, request_id)
-            info = pending.get(key)
-            if not info:
-                return ("error", "验证请求不存在或已过期", None)
-            if info["phase"] == AWAITING_MOVE_ADMIN:
-                return ("error", "迁移只需在目标群验证，无需私聊确认", None)
-            record = records.get(
-                _record_key(
-                    owner_platform_id,
-                    str(info.get("owner_user_id", "")),
-                    str(info.get("endpoint_name", "")),
-                )
-            )
-            if (
-                not record
-                or record.owner_platform_id != owner_platform_id
-                or record.owner_user_id != info.get("owner_user_id")
-                or record.name != info.get("endpoint_name")
-                or record.status != EndpointStatus.PENDING_VERIFICATION.value
-                or record.pending_request_id != request_id
-                or record.pending_expires_at != info.get("expires_at")
-            ):
-                pending.pop(key, None)
-                return ("error", "验证请求已失效", None)
-            try:
-                expires_at = datetime.fromisoformat(str(info.get("expires_at", "")))
-                if expires_at.tzinfo is None:
-                    raise ValueError
-            except (TypeError, ValueError):
-                self._expire_pending_candidate(record, key, pending)
-                return ("error", "验证请求数据无效，请重新申请", None)
-            if datetime.now(timezone.utc) > expires_at:
-                self._expire_pending_candidate(record, key, pending)
-                return ("error", "验证请求已过期", None)
-            if info.get("phase") != GROUP_VERIFIED_WAITING_OWNER:
-                return ("error", "验证请求尚未完成群管理员验证", None)
-            if info.get("owner_user_id") != owner_user_id:
-                return ("error", "确认失败：当前用户不是原申请者", None)
-            verified_group_id = info.get("verified_group_id")
-            if (
-                info.get("group_binding_mode") != BIND_CURRENT_GROUP
-                or info.get("target_group_id") is not None
-                or not isinstance(verified_group_id, str)
-                or not verified_group_id
-                or info.get("code_hash") != ""
-            ):
-                return ("error", "验证请求数据无效，请重新申请", None)
-            token_plain = self._issue_credential(record)
-            record.status = EndpointStatus.ACTIVE.value
-            record.targets = [
-                TargetAlias(
-                    name="default",
-                    umo=f"{owner_platform_id}:GroupMessage:{verified_group_id}",
-                )
-            ]
-            self._clear_pending(record, pending)
-            return ("ok", "确认成功", record, token_plain)
-
-        result = self._transaction(mutate)
-        if result[0] != "ok":
-            status, message, record = result
-            return status, message, record, None
-        return result
+        return self._transaction(mutate)
 
     @staticmethod
     def _clear_pending(record: EndpointRecord, pending: dict[str, dict[str, Any]]) -> None:

@@ -20,7 +20,7 @@ from core.security import hash_token
 from core.sender import Sender
 from core.server import WebhookServer
 
-from .test_command_security import collect, sent_credential
+from .test_command_security import sent_credential
 from .test_endpoint_move import apply, reload_plugin, reply
 from .test_github_http import BOT, event, whn as whn
 from .test_github_qq import BotHTTP, GROUP, STATE, platform, png_bytes
@@ -77,11 +77,10 @@ async def test_v1_cross_instance_alias_keeps_only_verified_onebot_route(tmp_path
 
 @pytest_asyncio.fixture
 async def group(whn):
-    verify = await apply(whn, event("new group current work --provider omp --theme dark"))
-    assert "confirm" in await reply(whn, event(verify, group=True, user="admin"))
-    confirm = event("confirm " + verify.split()[1])
-    await collect(whn.plugin, confirm)
-    key = sent_credential(confirm).removeprefix("Bearer Token: ")
+    create = event("new group current work --provider omp --theme dark")
+    verify = await apply(whn, create)
+    assert "已生效" in await reply(whn, event(verify, group=True, user="admin"))
+    key = sent_credential(create).removeprefix("Bearer Token: ")
     whn.config["render_mode"] = "html_image"
     await reload_plugin(whn)
     adapter = platform(whn.http, BOT)

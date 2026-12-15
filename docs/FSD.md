@@ -143,7 +143,7 @@ Authorization: Bearer <token>
 - 持久化时保存 token 哈希，不保存明文 token。
 - token 哈希算法使用 `HMAC-SHA256(server_secret, token)`，其中 `server_secret` 为插件首次初始化时生成并保存在插件数据目录中的本地密钥；日志和状态命令不得展示该密钥。
 - token 校验使用 constant-time compare。
-- token 明文只在 private create、rotate 或 QQ 官方 confirm 成功时通过私聊展示一次。
+- 凭据仅在私聊创建、群申请或轮换时单独发送一次。
 - endpoint 无 token 哈希时不应处理外部请求。
 - 不支持 URL query token。
 - 不在日志中打印 token 原文。
@@ -214,14 +214,13 @@ MVP 支持两类申请：
 - 插件创建待验证申请和一次性验证码。
 - aiocqhttp 由原申请者到预指定群发送验证命令，插件确认其是该群 owner/admin。
 - QQ 官方可由目标群任一 owner/admin 发送验证命令，不要求批准者是 C2C 申请者，也不比较 `member_openid` 与 private owner。
-- aiocqhttp 验证通过后不生成 token，提示原申请者私聊 rotate；QQ 官方群管理员 verify 后只转 waiting-owner，提示原 C2C 申请者同平台私聊 confirm。
+- 两个平台均在私聊申请时单独交付凭据，群验证通过后立即生效。
 
 群聊验证成功后的凭据约束：
 
 - 不调用 `Context.send_message()` 主动私聊发送凭据，避免平台主动私聊限制与凭据误投递。
-- aiocqhttp endpoint 进入 tokenless `active`，在 rotate 前不接受鉴权；QQ 官方在 confirm 前保持 `pending_verification`。
-- aiocqhttp verify 成功后清理 pending；QQ 官方 verify 只清 challenge 并转 `group_verified_waiting_owner`，confirm 成功才删除 pending。验证码只以 HMAC hash 持久化，不保存 pending code 或 token 明文。
-- QQ 官方 confirm 成功时生成并独立交付一次 Token；若 Token 消息发送失败，不回滚 active 状态，原 owner 通过同平台私聊 rotate 恢复。
+- 申请时先返回 Path 和验证命令，再单独交付凭据。发送成功后才提交凭据哈希；交付未完成则不可激活，删除后重新申请。
+- 验证码只保存哈希。验证成功时在同一事务中写入群目标、激活并清除申请。
 
 待验证申请格式：
 
@@ -234,10 +233,10 @@ MVP 支持两类申请：
 Token 生命周期：
 
 - 创建：private endpoint 生成 token 明文并保存哈希，以独立 Plain 消息返回明文；group verify 不生成 token。
-- QQ 官方确认：原 C2C owner 在同 platform private confirm 后生成 token、保存哈希、激活 endpoint、删除 pending，并以独立 Plain 消息返回明文。
+- 群申请：私聊交付的凭据在验证前不接受鉴权，验证不重新签发。
 - 轮换：生成新 token 并替换 token hash，旧 token 立即失效，无宽限期。
 - 撤销：使用软删除，设置 `revoked_at` 并保留记录用于审计。
-- 永久删除：`<唤醒词>whn token delete <名称>` 仅允许 owner 在私聊删除同 platform + owner + name scope 的 `revoked` / `expired` managed record；操作不可恢复。`active` 必须先 revoke，`pending_verification` 只能完成、过期或 revoke，不提供强制删除；quarantine 不可通过 owner/name 发现或删除。
+- 永久删除：所有者可私聊原 Bot 直接删除任何状态的 managed Endpoint，取消申请并释放名称，不可恢复。
 - 同名重建：终态记录永久删除后不再占用 `owner_platform_id + owner_user_id + endpoint_name` 命名空间及 deterministic path；同名重建可复用 path，但必须生成新 Token，旧 Token 保持无效。
 - 列表：普通 `<唤醒词>whn token list` 默认只展示 active 和 pending_verification endpoint 的 name、path、provider、target aliases、created_at，不展示 token 明文和完整 token hash；revoked/expired 记录保留在持久化数据中用于审计，但不在默认列表中展示。
 - 已撤销 endpoint 的请求返回 403 `endpoint_revoked`。
@@ -255,15 +254,15 @@ Endpoint / token 申请记录使用以下状态：
 
 | 状态 | 含义 | 可进入方式 | 可退出到 |
 | --- | --- | --- | --- |
-| `pending_verification` | 群聊申请尚未完成可用凭据流程；QQ 官方群 verify 后仍保持该状态 | 私聊按平台执行 `new group` | `active`、`expired`、`revoked` |
-| `active` | endpoint 已激活；aiocqhttp 群 endpoint 可处于 tokenless active | private create、aiocqhttp verify 或 QQ 官方 confirm | `revoked` |
+| `pending_verification` | 等待群验证，不能投递 | 私聊按平台执行 `new group` | `active`、`expired`、`revoked` |
+| `active` | 已激活 | 私聊创建或群验证成功 | `revoked` |
 | `expired` | 待验证申请过期 | 超过验证有效期 | 终态 |
 | `revoked` | endpoint 已撤销 | 用户撤销、管理员撤销或安全策略撤销 | 终态 |
 
 状态规则：
 
 - 私聊 token 不进入 `pending_verification`，创建成功后直接进入 `active`。
-- 群聊 token 必须先进入 `pending_verification`；aiocqhttp verify 后进入 tokenless `active`，QQ 官方 verify 后仍 pending，直到 private confirm 才进入 `active`。
+- 群申请进入 `pending_verification`；交付凭据后，在同一 Bot 群验证成功即进入 `active`。
 - `pending_verification` 记录不得接受 Webhook 请求。
 - `expired` 和 `revoked` 记录不得接受 Webhook 请求。
 - `expired` 和 `revoked` 记录不得阻止同 owner 使用相同 endpoint name 和 path 重新创建 endpoint。
@@ -273,9 +272,7 @@ Endpoint / token 申请记录使用以下状态：
 QQ 官方 `bind_current_group` pending 内部 phase：
 
 - `awaiting_group_admin`：`verified_group_id=null` 且 `code_hash` 非空，等待群 owner/admin verify。
-- `group_verified_waiting_owner`：`verified_group_id` 非空且 `code_hash=""`，record 仍为 `pending_verification`，等待原 C2C owner 私聊 confirm。
-- 两个 phase 共用创建时的同一个 `expires_at`，任何转换不得延长或刷新。
-- waiting-owner 过期后删除 pending，并将关联 record 标记为 `expired`、清除 pending 字段。
+- 旧版未交付凭据的申请（含 `group_verified_waiting_owner`）在加载时过期。已交付凭据的申请保留原 `expires_at`。
 
 #### 私聊目标申请序列
 
@@ -302,14 +299,12 @@ Bot -> User(private): event.send 单次发送仅含 Bearer Token 的 Plain
 User -> Bot(private): aiocqhttp 使用 group <数字群号>；qq_official 使用 group current
 Bot -> Bot: 校验命令来自私聊
 Bot -> Endpoint Registry: create pending verification(request_id, code, expires_at)
-Bot -> User(private): 返回 request_id、code、过期时间和群内 verify 命令
+Bot -> User(private): 返回 Path、过期时间和验证命令；另发一条消息交付凭据
 User -> Bot(group): <唤醒词>whn token verify <request_id> <code>
 Bot -> Bot: 校验 request_id/code、phase 与不可延长 expiry
 Bot -> adapter event: aiocqhttp 校验预绑定群、原申请者与群资料；qq_official 校验 raw 当前群任一 owner/admin
-Bot -> Endpoint Registry: aiocqhttp 直接 tokenless active；qq_official 转 group_verified_waiting_owner
-Bot -> Group: aiocqhttp 提示 rotate；qq_official 提示原申请者私聊 confirm
-User -> Bot(private): qq_official <唤醒词>whn token confirm <request_id>
-Bot -> Endpoint Registry: 校验原 private owner 后 active、写 target/token hash、删除 pending
+Bot -> Endpoint Registry: 写入目标、激活同份凭据并删除 pending
+Bot -> Group: 仅回复验证结果
 ```
 
 群聊验证失败分支：
@@ -326,7 +321,7 @@ Bot -> Endpoint Registry: 校验原 private owner 后 active、写 target/token 
 
 - `aiocqhttp` 的 `<数字群号>` 是用户可见的目标 QQ 群号，对应 `group_binding_mode=prebound_group`。
 - `qq_official` 使用 `current`，对应 `group_binding_mode=bind_current_group` 且申请时 `target_group_id=null`。
-- pending phase 从 `awaiting_group_admin` 转为 `group_verified_waiting_owner`；`expires_at` 始终沿用创建值，不刷新。
+- `expires_at` 始终沿用创建值，不刷新。
 - target UMO 始终由 Registry 使用 pending 的 `platform_id` 与验证后的 group id 构造，命令层不得传入任意 UMO。
 
 #### Token 管理序列
@@ -380,7 +375,7 @@ Registry v2 的主键与隔离边界固定为：
 
 - managed key：`(owner_platform_id, owner_user_id, endpoint_name)`。
 - pending key：`(owner_platform_id, request_id)`。
-- 所有普通 owner 查询、轮换、撤销、永久删除和 QQ 官方 confirm 都不得跨 `owner_platform_id` 推断记录。
+- 普通所有者管理和群验证均不得跨 `owner_platform_id` 推断记录。
 
 v1 加载时执行透明、幂等、fail-closed 迁移：可唯一推断平台的 legacy record 进入 managed 区；无法安全推断归属的记录进入 quarantine；v1 pending 不延续为可验证凭据。发布迁移结果前必须先创建私有 v1 backup，再以 candidate transaction、临时文件、file `fsync`、原子 replace 与目录 `fsync` 提交。任何校验、备份或提交前失败都不得发布部分内存状态；重复加载 canonical v2 不重复迁移或覆盖备份。
 
@@ -407,7 +402,7 @@ quarantine 仅兼容既有 Path/Token 的 Webhook 投递，不参与普通用户
 持久化绑定要求：
 
 - 私聊 token 创建后，registry 记录必须绑定申请者 `owner_user_id` 和申请者私聊 UMO。
-- aiocqhttp verify 或 QQ 官方 private confirm 完成后，registry 记录必须绑定申请者 `owner_platform_id`、`owner_user_id`、验证后的目标群和由 Registry 生成的群聊 UMO；QQ 官方群 verify 阶段仍保持 pending record。
+- 群验证后由 Registry 根据原申请实例和验证群生成 UMO，保留原申请者和凭据。
 - token 明文不得持久化；registry 只保存 token hash 和 hash algorithm。
 - endpoint `status=active` 且 `revoked_at=null` 时才可接受 Webhook 请求。
 
@@ -768,7 +763,7 @@ MVP 不接受：
 | 401 | `invalid_token` | Authorization 不是 Bearer 格式，或 Bearer Token 不匹配 |
 | 403 | `endpoint_disabled` | endpoint 不是可投递的 active 状态 |
 | 403 | `endpoint_revoked` | endpoint 已撤销 |
-| 403 | `token_unclaimed` | 群聊 endpoint 已验证，但创建者尚未主动私聊 rotate 领取 Token |
+| 403 | `token_unclaimed` | 旧版已激活但无凭据的 Endpoint 需私聊 rotate |
 | 404 | `not_found` | Endpoint Path 不存在或已永久删除 |
 | 413 | `payload_too_large` | 请求体超过限制 |
 | 415 | `unsupported_media_type` | Content-Type 不支持 |
@@ -1469,7 +1464,6 @@ MVP 推荐命令形态：
 <唤醒词>whn token new group <数字群号> [name] --provider omp  # aiocqhttp
 <唤醒词>whn token new group current [name] --provider omp     # qq_official
 <唤醒词>whn token verify <request_id> <code>
-<唤醒词>whn token confirm <request_id>
 <唤醒词>whn token list
 <唤醒词>whn token revoke <endpoint_name>
 <唤醒词>whn token rotate <endpoint_name>
@@ -1479,7 +1473,7 @@ MVP 推荐命令形态：
 
 - `new private` 必须在私聊中执行。
 - `new group` 必须在私聊中执行；`aiocqhttp` 只接受数字群号，`qq_official` 只接受 `current`。
-- `confirm` 仅用于 QQ 官方，必须由原申请者在同 `platform_id` 私聊执行。
+- 新建群通知时，凭据由私聊申请者领取，群验证成功即生效。
 - `list` 只展示申请者自己的 endpoint 摘要，不展示 token 明文。
 - `revoke` 和 `rotate` 只能操作申请者拥有的 endpoint。
 
@@ -1489,13 +1483,13 @@ MVP 推荐命令形态：
 - pending 必须先按当前 `platform_id + request_id` 命中，否则统一返回不存在或已过期。
 - aiocqhttp 执行者 stable user id 必须与同平台申请者一致，并由权威群资料确认其是预指定群 owner/admin。
 - QQ 官方只用当前群 raw `member_role` 确认执行者是 owner/admin；任一目标群管理均可批准，不要求与 private owner 相同。
-- 群 verify 不生成或发送 token 明文；aiocqhttp 提示 rotate，QQ 官方提示 private confirm。
+- 群 verify 不生成或发送凭据，仅返回验证结果。
 
-所有普通聊天文本必须执行 URL 与 Token 零容忍：不得包含 `http://`、`https://`、configured domain、`public_base_url` 值、完整 Webhook URL、`OMP_SESSION_WEBHOOK_URL=...` 或符合插件 `whn_` 格式的 Token 明文。意外 Token 替换为 `[Token 已隐藏]`；只有 private create、rotate、QQ 官方 confirm 第二条专用凭据安全类型绕过 sanitizer。允许展示字段名为 `Endpoint Path` 的相对路径。
+普通聊天文本不得包含 URL、配置域名或凭据；仅私聊创建、群申请和轮换的第二条专用凭据消息绕过 sanitizer。允许展示 Endpoint Path 相对路径。
 
-pending `expires_at` 缺失、无时区或无法解析时必须 fail-closed：关联 endpoint 标记为 `expired`、清理 pending 并持久化。QQ 官方 verify 与 confirm 均重查同一不可延长 expiry；waiting-owner 过期同样清理。aiocqhttp verified-but-unrotated endpoint 返回 `403 token_unclaimed`。
+验证时重查原截止时间，无时区、无法解析或已过期的申请不得激活；过期只清理迁移申请，不停用原 Endpoint。
 
-Registry v2 的 mutating API 使用锁内 candidate transaction：先复制并校验候选快照，持久化成功后才发布内存状态；写入失败时内存和磁盘保持旧快照。迁移、create、verify/confirm、rotate、revoke、delete 与管理员撤销遵循同一原子和 fail-closed 原则。
+Registry 写操作在锁内校验候选快照，持久化成功后才发布内存状态；写入失败时内存和磁盘保持旧快照。
 
 ---
 
@@ -1548,11 +1542,11 @@ application/*+json
 
 - token 必须由插件生成，使用足够随机的不可预测值。
 - token 持久化时必须保存哈希，不保存明文。
-- token 明文只在 private create、rotate 或 QQ 官方 confirm 成功时私聊发送给申请者。
+- 凭据只在私聊创建、群申请或轮换时单独交付一次。
 - endpoint 必须绑定 owner user id。
 - 私聊 endpoint 只能投递给申请者私聊。
 - 群聊 endpoint 必须经过群内验证后创建。
-- 群聊验证按 adapter 分流：aiocqhttp 要求原申请者在预指定群为 owner/admin；QQ 官方允许目标群任一 owner/admin 批准，原申请者在后续同平台 private confirm 中单独校验。
+- aiocqhttp 要求原申请者在预指定群为 owner/admin；QQ 官方允许目标普通群任一 owner/admin 批准。
 - payload 不允许直接指定任意 UMO。
 - payload 中的目标选择只能是 endpoint target whitelist 内的 alias。
 
@@ -1668,13 +1662,11 @@ MVP 默认使用群消息事件进行校验，而不是依赖私聊上下文查�
 | 私聊 token 列表 | 私聊 `<唤醒词>whn token list` | 只展示自己的 endpoint 摘要，不展示 token 明文 |
 | aiocqhttp 申请群聊 token | 私聊 `<唤醒词>whn token new group <数字群号> --provider omp` | 创建 `prebound_group` 待验证申请 |
 | qq_official 申请群聊 token | 私聊 `<唤醒词>whn token new group current --provider omp` | 创建 `bind_current_group` 待验证申请 |
-| aiocqhttp 群管理员验证 | 原申请者在预指定群执行 verify | tokenless active、清理 pending，提示原申请者私聊 rotate |
-| qq_official 群管理员验证 | 目标群任一 owner/admin 执行 verify | record 仍 pending，转 waiting-owner 且不清理 pending，提示原申请者私聊 confirm |
-| qq_official 原申请者确认 | 私聊 `<唤醒词>whn token confirm <request_id>` | active，yield 摘要，再 direct send Token Plain |
-| 普通群成员验证 | 普通成员执行 verify | 验证失败，不创建 token |
+| aiocqhttp 群管理员验证 | 原申请者在预指定群执行 verify | 激活原凭据、清理申请 |
+| qq_official 群管理员验证 | 目标群任一 owner/admin 执行 verify | 激活原凭据、清理申请 |
+| 普通群成员验证 | 普通成员执行 verify | 验证失败，不激活凭据 |
 | aiocqhttp 非申请者验证 | 其他用户执行 verify | 验证失败 |
-| qq_official 非申请者群管理批准 | 目标群其他 owner/admin 执行 verify | 群批准成功，仍等待原申请者 private confirm |
-| QQ 官方确认消息发送失败 | confirm 已提交但 Token Plain 发送失败 | 不回滚 active；原申请者私聊 rotate 恢复 |
+| 群申请凭据发送失败 | 私聊发送抛出异常 | 不能验证，可删除重申 |
 | Bot 不在目标群 | 申请群聊 token | 申请失败或无法验证 |
 | 轮换 token | 私聊 `<唤醒词>whn token rotate <endpoint_name>` | 旧 token 失效，yield 摘要，再 direct send 新 Token Plain |
 

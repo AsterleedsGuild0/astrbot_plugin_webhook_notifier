@@ -181,7 +181,7 @@ async def test_private_create_yields_summary_then_direct_sends_credential(plugin
 
 
 @pytest.mark.asyncio
-async def test_group_pending_and_verify_do_not_deliver_credentials(plugin):
+async def test_group_credential_only_delivered_in_private(plugin):
     instance, context, data_dir = plugin
     private_event = CommandEvent("whn token new group 20002 group-work", private=True)
     pending_messages = await collect(instance, private_event)
@@ -203,14 +203,16 @@ async def test_group_pending_and_verify_do_not_deliver_credentials(plugin):
     assert len(verified) == 1
     verify_text = verified[0].text
     assert "验证成功" in verify_text
-    assert "主动私聊" in verify_text
-    assert "token rotate group-work" in verify_text
+    token = sent_credential(private_event).removeprefix("Bearer Token: ")
+    assert "群验证通过后生效" in pending_text
+    assert token not in verify_text and not group_event.sent_chains
+    assert "rotate" not in verify_text and "confirm" not in verify_text
     assert "Bearer Token:" not in verify_text
     assert_url_free(verify_text)
     assert context._sent_messages == []
     record = instance._registry.get_by_owner_name("aiocqhttp", "10001", "group-work")
     assert record is not None
-    assert record.token_hash == ""
+    assert record.token_hash and token not in persisted_pending
     saved = json.loads((data_dir / "webhook_tokens.json").read_text(encoding="utf-8"))
     assert saved["pending"] == {}
     assert code not in json.dumps(saved)
@@ -310,7 +312,7 @@ class WebhookRequest:
 
 
 @pytest.mark.asyncio
-async def test_group_verify_then_private_rotate_enables_server_auth(plugin):
+async def test_group_verify_enables_preissued_credential(plugin):
     instance, _, data_dir = plugin
     pending_event = CommandEvent(
         "whn token new group 20002 group-auth --provider omp", private=True
@@ -320,22 +322,10 @@ async def test_group_verify_then_private_rotate_enables_server_auth(plugin):
     request_id = re.search(r"请求 ID: ([^\n]+)", pending_text).group(1)  # type: ignore[union-attr]
     code = re.search(r"验证码: ([^\n]+)", pending_text).group(1)  # type: ignore[union-attr]
 
-    verify_event = CommandEvent(f"whn token verify {request_id} {code}", private=False)
-    verified = await collect(instance, verify_event)
-    assert "主动私聊" in verified[0].text
-
+    new_token = sent_credential(pending_event).removeprefix("Bearer Token: ")
     registry = instance._registry
-    assert registry is not None
     record = registry.get_by_owner_name("aiocqhttp", "10001", "group-auth")
-    assert record is not None
-    assert record.token_hash == ""
-    assert (
-        registry.is_endpoint_active(
-            record.owner_platform_id, record.owner_user_id, record.name
-        )
-        is False
-    )
-
+    assert not registry.is_endpoint_active(record.owner_platform_id, record.owner_user_id, record.name)
     server_provider_registry = ProviderRegistry()
     server_provider_registry.register(OmpProviderAdapter())
     server_provider_registry.freeze()
@@ -346,17 +336,15 @@ async def test_group_verify_then_private_rotate_enables_server_auth(plugin):
         provider_registry=server_provider_registry,
     )
     pending_response = await server._process_request(
-        WebhookRequest(record.path, code), "pending-credential"
+        WebhookRequest(record.path, new_token), "pending-credential"
     )
     pending_body = json.loads(pending_response.body)
     assert pending_response.status == 403
-    assert pending_body["data"]["error"] == "token_unclaimed"
+    assert pending_body["data"]["error"] == "endpoint_disabled"
 
-    rotate_event = CommandEvent("whn token rotate group-auth", private=True)
-    rotated = await collect(instance, rotate_event)
-    assert len(rotated) == 1
-    new_token = sent_credential(rotate_event).removeprefix("Bearer Token: ")
-    assert new_token.startswith("whn_")
+    verify_event = CommandEvent(f"whn token verify {request_id} {code}", private=False)
+    verified = await collect(instance, verify_event)
+    assert "已生效" in verified[0].text and not verify_event.sent_chains
     assert (
         registry.is_endpoint_active(
             record.owner_platform_id, record.owner_user_id, record.name
@@ -365,7 +353,7 @@ async def test_group_verify_then_private_rotate_enables_server_auth(plugin):
     )
 
     accepted = await server._process_request(
-        WebhookRequest(record.path, new_token), "rotated-credential"
+        WebhookRequest(record.path, new_token), "original-credential"
     )
     accepted_body = json.loads(accepted.body)
     assert accepted.status == 200
@@ -386,7 +374,7 @@ async def test_group_verify_then_private_rotate_enables_server_auth(plugin):
 
 
 @pytest.mark.asyncio
-async def test_qq_official_verify_then_confirm_direct_sends_safe_plain(plugin):
+async def test_qq_official_create_direct_sends_safe_plain(plugin):
     instance, _, data_dir = plugin
     private = QQOfficialCommandEvent(
         "whn token new group current official-auth", private=True
@@ -406,21 +394,15 @@ async def test_qq_official_verify_then_confirm_direct_sends_safe_plain(plugin):
     )
 
     verified = await collect(instance, group)
-    assert "token confirm" in verified[0].text
+    assert "已生效" in verified[0].text and not group.sent_chains
     assert "Bearer Token" not in verified[0].text
-
-    private.message_str = f"whn token confirm {request_id}"
-    private.actions.clear()
-    confirmed = await collect(instance, private)
-
-    assert len(confirmed) == 1
-    assert confirmed[0].t2i is False
-    summary = confirmed[0].text
+    assert created[0].t2i is False
+    summary = created[0].text
     credential = sent_credential(private)
     assert private.actions == ["result", "send"]
     assert "名称: official-auth" in summary
     assert "Endpoint Path: u/" in summary
-    assert "Plugin Page" in summary
+    assert "群验证通过后生效" in summary
     assert "Bearer Token" not in summary
     assert re.fullmatch(r"Bearer Token: whn_[A-Za-z0-9_-]+", credential)
     token = credential.removeprefix("Bearer Token: ")
@@ -433,48 +415,30 @@ async def test_qq_official_verify_then_confirm_direct_sends_safe_plain(plugin):
 
 
 @pytest.mark.asyncio
-async def test_confirm_delivery_failure_does_not_rollback_and_rotate_recovers(plugin):
-    instance, _, _ = plugin
-    private = QQOfficialCommandEvent(
-        "whn token new group current delivery-failure", private=True
-    )
-    created = await collect(instance, private)
-    text = created[0].text
-    request_id = re.search(r"请求 ID: ([^\n]+)", text).group(1)  # type: ignore[union-attr]
-    code = re.search(r"验证码: ([^\n]+)", text).group(1)  # type: ignore[union-attr]
-    group = QQOfficialCommandEvent(
-        f"whn token verify {request_id} {code}",
-        private=False,
-        raw_data={
-            "group_openid": "group",
-            "author": {"member_openid": "member", "member_role": "owner"},
-        },
-    )
-    await collect(instance, group)
+async def test_failed_group_delivery_cannot_activate_and_can_be_deleted(plugin):
+    instance, _, data_dir = plugin
+    private = QQOfficialCommandEvent("whn token new group current delivery-failure", private=True)
+    calls = []
 
-    async def fail_send(_chain):
+    async def fail_send(chain):
+        calls.append(chain)
         raise RuntimeError("simulated delivery failure")
 
-    private.send = fail_send  # type: ignore[method-assign]
-    private.message_str = f"whn token confirm {request_id}"
-    messages = await collect(instance, private)
-
-    registry = instance._registry
-    record = registry.get_scoped("qq-bot-a", "c2c-owner", "delivery-failure")
-    assert record is not None and record.status == "active" and record.token_hash
-    assert (
-        registry.confirm_group_endpoint("qq-bot-a", request_id, "c2c-owner")[0]
-        == "error"
-    )
-    assert len(messages) == 2
-    assert "凭据发送未确认" in messages[1].text
-
-    recovered = QQOfficialCommandEvent(
-        "whn token rotate delivery-failure", private=True
-    )
-    rotated = await collect(instance, recovered)
-    assert len(rotated) == 1
-    assert sent_credential(recovered).startswith("Bearer Token: whn_")
+    private.send = fail_send
+    summary, error = await collect(instance, private)
+    assert len(calls) == 1 and "token delete delivery-failure" in error.text
+    verify = re.search(r"whn token verify \S+ \S+", summary.text)[0]
+    group = QQOfficialCommandEvent(verify, private=False, raw_data={
+        "group_openid": "group", "author": {"member_openid": "member", "member_role": "owner"}
+    })
+    assert "不能验证" in (await collect(instance, group))[0].text
+    instance._registry = EndpointRegistry(data_dir)
+    assert "不存在" in (await collect(instance, group))[0].text
+    assert not group.sent_chains
+    item = QQOfficialCommandEvent("whn token delete delivery-failure", private=True)
+    item.message_obj.raw_message.author = SimpleNamespace(user_openid="c2c-owner")
+    item.unified_msg_origin = "qq-bot-a:FriendMessage:c2c-owner"
+    assert "永久删除" in (await collect(instance, item))[0].text
 
 
 @pytest.mark.asyncio

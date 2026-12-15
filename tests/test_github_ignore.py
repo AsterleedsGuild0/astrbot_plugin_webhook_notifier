@@ -16,10 +16,10 @@ from astrbot_plugin_webhook_notifier.core.registry import (
     REGISTRY_FILENAME,
     RegistryPersistenceError,
 )
-from .test_command_security import collect
+from .test_command_security import collect, sent_credential
 from .test_endpoint_move import apply, onebot, reload_plugin, reply
 from .test_github import payload_for
-from .test_github_http import BOT, event, issue, whn as whn
+from .test_github_http import BOT, event, whn as whn
 from .test_github_qq import GROUP, USER
 
 
@@ -156,9 +156,10 @@ async def test_ignore_is_scoped_to_one_bot_owner_and_endpoint(whn):
     private = await whn.create()
     other_bot = await whn.create(bot="other")
     await collect(whn.plugin, event("new private repo --provider github", user="other"))
-    verify = await apply(whn, event("new group current team --provider github"))
+    create = event("new group current team --provider github")
+    verify = await apply(whn, create)
     await reply(whn, event(verify, group=True, user="admin"))
-    team = await issue(whn.plugin, f"confirm {verify.split()[1]}")
+    team = sent_credential(create).removeprefix("GitHub Secret: ")
     original = whn.record("team")
     await reply(whn, event("ignore repo add id:12345"))
     for params in ({"bot": "other"}, {"user": "other"}):

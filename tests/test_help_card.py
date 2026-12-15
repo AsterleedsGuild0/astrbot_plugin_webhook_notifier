@@ -137,6 +137,7 @@ async def test_help_render_failure_falls_back_to_plain_text(
     assert isinstance(result, PlainResultStub)
     assert result.t2i is False
     assert f"{command_root} token new private [名称]" in result.text
+    assert "群验证通过后生效" in result.text and "token confirm" not in result.text
     assert f"{command_root} token rename <原名称> <新名称>" in result.text
     assert f"{command_root} token ignore <名称> add <用户名或 id:数字>" in result.text
     assert "不是显示名" in result.text and "查询失败可用 id:数字" in result.text
@@ -203,6 +204,8 @@ def test_help_card_uses_only_syntax_placeholders_without_sensitive_examples():
     assert "https://" not in html
     assert "aiocqhttp" in html
     assert "qq_official" in html
+    assert "群验证通过后生效" in html and "误绑先 revoke" in html
+    assert "token confirm" not in html
     assert "Bearer " not in html
     assert "123456" not in html
 
