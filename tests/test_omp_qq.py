@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from PIL import Image
 
 from .test_command_security import collect, sent_credential
 from .test_endpoint_move import apply, reload_plugin, reply
@@ -73,7 +75,8 @@ async def test_cold_then_warm_group_each_accepts_one_card(group, caplog):
     for method, path, options in group.http.calls:
         if path == UPLOAD:
             assert method == "POST" and options["json"] == {
-                "file_type": 1, "srv_send_msg": False, "file_data": base64.b64encode(group.png).decode(),
+                "file_type": 1, "file_name": "notification.png", "srv_send_msg": False,
+                "file_data": base64.b64encode(group.png).decode(),
             }
         elif path == SEND:
             payload = options["json"]
@@ -155,14 +158,42 @@ async def test_adapter_replaced_during_render_never_redirects(group):
 
 
 @pytest.mark.asyncio
-async def test_timeline_follows_main_once_without_caption(group):
+@pytest.mark.parametrize("main_ext,timeline_ext", [("png", "jpg"), ("jpg", "png")])
+async def test_timeline_follows_main_once_without_caption(group, main_ext, timeline_ext):
+    jpeg = io.BytesIO()
+    Image.new("RGB", (16, 16), "white").save(jpeg, format="JPEG")
+    images = {"jpg": jpeg.getvalue(), "png": group.png}
+
+    async def render(tmpl, data, **kwargs):
+        group.html.append(data["rendered_html"])
+        return images[main_ext if len(group.html) == 1 else timeline_ext]
+
+    group.server._html_render = render
     result = await group.send(body=timeline_envelope())
     assert result["data"]["delivered"]
     assert group.http.paths == [STATE_PATH, UPLOAD, SEND, UPLOAD, SEND]
     assert all('data-theme="dark"' in page for page in group.html)
+    uploads = [opts["json"] for _, path, opts in group.http.calls if path == UPLOAD]
+    assert [item["file_name"] for item in uploads] == [
+        f"notification.{main_ext}", f"timeline.{timeline_ext}",
+    ]
+    assert [base64.b64decode(item["file_data"]) for item in uploads] == [
+        images[main_ext], images[timeline_ext],
+    ]
     main, timeline = group.http.messages
     assert main["content"] and "content" not in timeline
     assert main["msg_type"] == timeline["msg_type"] == 7
+
+
+@pytest.mark.asyncio
+async def test_unsupported_group_image_is_not_mislabeled_as_png(group):
+    async def render(*args, **kwargs):
+        return b"RIFF\x10\x00\x00\x00WEBPVP8 "
+
+    group.server._html_render = render
+    result = await group.send()
+    assert not result["data"]["delivered"]
+    assert group.http.paths == [STATE_PATH]
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import re
@@ -48,6 +49,17 @@ def _group_resource(target: TargetAlias) -> str:
     if kind != "GroupMessage" or not re.fullmatch(r"[A-Za-z0-9_-]+", openid):
         raise Skipped("invalid_target")
     return f"/v2/groups/{openid}"
+
+
+def _omp_image_name(encoded: str, *, timeline: bool) -> str:
+    # QQ 群图片直传只支持 PNG/JPEG。只解码文件头，不使用渲染路径或会话名。
+    header = base64.b64decode(encoded[:12])
+    stem = "timeline" if timeline else "notification"
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return stem + ".png"
+    if header.startswith(b"\xff\xd8\xff"):
+        return stem + ".jpg"
+    raise QQError()
 
 
 def _png(image: str | bytes) -> tuple[bytes, int, int]:
@@ -216,7 +228,12 @@ class QQDelivery:
                     self._check(target)
                     upload = await self._request_ready(
                         "POST", resource + "/files",
-                        {"file_type": 1, "file_data": encoded, "srv_send_msg": False},
+                        {
+                            "file_type": 1,
+                            "file_name": _omp_image_name(encoded, timeline=index > 0),
+                            "file_data": encoded,
+                            "srv_send_msg": False,
+                        },
                     )
                     info = upload.get("file_info")
                     if not isinstance(info, str) or not info.strip():
