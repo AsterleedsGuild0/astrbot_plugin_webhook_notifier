@@ -52,7 +52,7 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
             },
             {
                 "syntax": "token new group current [名称] [--provider <{providers}>]",
-                "description": "qq_official：验证时绑定当前群；GitHub 私聊与群创建均可重复加 --ignore-sender <登录名>",
+                "description": "qq_official：验证时绑定当前群。创建 GitHub 私聊或群通知可重复加 --ignore-sender <用户名或 id:数字>",
             },
             {
                 "syntax": "token verify <request_id> <code>",
@@ -74,16 +74,16 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
                 "description": "复制完整 Endpoint Path，不要按名称拼接 URL",
             },
             {
-                "syntax": "token ignore <名称> add id:<数字> [id:<数字> ...]",
-                "description": "忽略触发事件的 GitHub 用户。数字 ID 见 Webhook 投递记录的 sender.id",
+                "syntax": "token ignore <名称> add <用户名或 id:数字> [...]",
+                "description": "填 GitHub 主页用户名，不是显示名。查询失败可用 id:数字（见投递记录 sender.id）",
             },
             {
                 "syntax": "token ignore <名称> remove <规则> [规则 ...]",
-                "description": "按 id:数字 或 login:登录名 移除；纯数字登录名也用 login:",
+                "description": "按保存的用户名或 id:数字 移除。纯数字视为用户名，移除旧规则用 login:登录名",
             },
             {
                 "syntax": "token ignore <名称> <list|clear>",
-                "description": "查看或清空这个 GitHub Endpoint 的全部忽略规则",
+                "description": "查看保存的用户名和 ID，或清空这个 GitHub Endpoint 的忽略名单",
             },
             {
                 "syntax": "token rename <原名称> <新名称>",

@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from astrbot.api import logger
 
+from .github_ignore import is_id_rule, is_login, removal_keys
 from .models import (
     CARD_THEMES,
     DEFAULT_CARD_THEME,
@@ -373,6 +374,7 @@ class EndpointRegistry:
             theme=data.get("theme", DEFAULT_CARD_THEME),
             github_instance=data.get("github_instance", ""),
             ignore_senders=data.get("ignore_senders", []),
+            ignore_sender_logins=data.get("ignore_sender_logins", {}),
         )
 
     def _validate_snapshot(
@@ -535,6 +537,9 @@ class EndpointRegistry:
             or not record.legacy_record_key
         ):
             raise RegistryLoadError("record legacy_record_key 非法")
+        labels = record.ignore_sender_logins
+        if not isinstance(labels, dict):
+            raise RegistryLoadError("GitHub 忽略名单的用户名映射非法")
         if record.provider == "github":
             if (
                 expected_management_state != MANAGED
@@ -542,10 +547,12 @@ class EndpointRegistry:
                 or not record.github_instance
                 or not isinstance(record.ignore_senders, list)
                 or not all(isinstance(login, str) and login for login in record.ignore_senders)
+                or (labels and not labels.keys() <= set(record.ignore_senders))
+                or not all(is_id_rule(rule) and is_login(login) for rule, login in labels.items())
                 or (record.targets and _platform_from_targets(record.targets) != record.owner_platform_id)
             ):
                 raise RegistryLoadError("GitHub endpoint 实例、过滤名单或目标 scope 非法")
-        elif record.github_instance or record.ignore_senders:
+        elif record.github_instance or record.ignore_senders or labels:
             raise RegistryLoadError("只有 GitHub endpoint 可以设置 GitHub 专属字段")
         if record.theme not in CARD_THEMES:
             raise RegistryLoadError("record theme 非法")
@@ -574,6 +581,8 @@ class EndpointRegistry:
     ) -> bytes:
         def record_dict(record: EndpointRecord) -> dict[str, Any]:
             data = asdict(record)
+            if not record.ignore_sender_logins:
+                del data["ignore_sender_logins"]
             if record.provider != "github":
                 del data["github_instance"], data["ignore_senders"]
             return data
@@ -754,6 +763,7 @@ class EndpointRegistry:
         provider: str = DEFAULT_PROVIDER,
         theme: str = DEFAULT_CARD_THEME,
         ignore_senders: tuple[str, ...] = (),
+        ignore_sender_logins: dict[str, str] | None = None,
     ) -> tuple[EndpointRecord, str]:
         def mutate(records, quarantine, pending):
             key = _record_key(owner_platform_id, owner_user_id, name)
@@ -768,6 +778,7 @@ class EndpointRegistry:
                 token_hash="",
                 github_instance=generate_request_id() if provider == "github" else "",
                 ignore_senders=list(ignore_senders),
+                ignore_sender_logins=ignore_sender_logins.copy() if ignore_sender_logins else {},
                 token_hash_algorithm=TOKEN_HASH_ALGORITHM,
                 owner_user_id=owner_user_id,
                 targets=[TargetAlias(name="default", umo=target_umo)],
@@ -793,6 +804,7 @@ class EndpointRegistry:
         provider: str = DEFAULT_PROVIDER,
         theme: str = DEFAULT_CARD_THEME,
         ignore_senders: tuple[str, ...] = (),
+        ignore_sender_logins: dict[str, str] | None = None,
     ) -> tuple[EndpointRecord, str, str]:
         def mutate(records, quarantine, pending):
             key = _record_key(owner_platform_id, owner_user_id, name)
@@ -813,6 +825,7 @@ class EndpointRegistry:
                 description=description or f"群聊 endpoint for {owner_user_id}",
                 github_instance=generate_request_id() if provider == "github" else "",
                 ignore_senders=list(ignore_senders),
+                ignore_sender_logins=ignore_sender_logins.copy() if ignore_sender_logins else {},
                 owner_platform_id=owner_platform_id,
                 theme=theme,
             )
@@ -1245,43 +1258,57 @@ class EndpointRegistry:
 
         return self._transaction(mutate)
 
-    def github_ignore_senders(
+    def github_ignore_target(
+        self, owner_platform_id: str, owner_user_id: str, name: str
+    ) -> EndpointRecord:
+        record = self.get_scoped(owner_platform_id, owner_user_id, name)
+        if record is None:
+            raise RegistryConflictError("Endpoint 不存在。")
+        if record.provider != "github":
+            raise RegistryConflictError("忽略名单只适用于 GitHub Endpoint。")
+        if record.status != EndpointStatus.ACTIVE.value:
+            raise RegistryConflictError("只能管理已激活的 GitHub Endpoint 的忽略名单。")
+        return record
+
+    def update_github_ignores(
         self,
-        owner_platform_id: str,
-        owner_user_id: str,
-        name: str,
+        target: EndpointRecord,
         action: str,
-        rules: list[str],
-    ) -> list[str]:
-        """原子更新单个 Endpoint。v3 中裸字符串仍是登录名，只有 ID 带 id: 前缀。"""
-        key = _record_key(owner_platform_id, owner_user_id, name)
+        rules: tuple[str, ...],
+        logins: dict[str, str],
+    ) -> EndpointRecord:
+        """查询期间不持锁。只合并到同一实例的最新名单，不能改到同名重建的 Endpoint。"""
+        key = _record_key(target.owner_platform_id, target.owner_user_id, target.name)
         with self._lock:
             record = self._records.get(key)
-            if record is None:
-                raise RegistryConflictError("Endpoint 不存在。")
-            if record.provider != "github":
-                raise RegistryConflictError("忽略名单只适用于 GitHub Endpoint。")
-            if record.status != EndpointStatus.ACTIVE.value:
-                raise RegistryConflictError("只能管理已激活的 GitHub Endpoint 的忽略名单。")
+            if (
+                not record
+                or record.github_instance != target.github_instance
+                or record.status != EndpointStatus.ACTIVE.value
+            ):
+                raise RegistryConflictError("Endpoint 已变更，忽略名单未修改，请重新查看。")
 
             current = record.ignore_senders
-            if action == "list":
-                return current.copy()
+            labels = record.ignore_sender_logins
             if action == "add":
                 updated = list(dict.fromkeys(chain(current, rules)))
+                updated_labels = labels | logins
             elif action == "remove":
-                removed = set(rules)
+                removed = removal_keys(rules, labels)
                 updated = [rule for rule in current if rule not in removed]
+                updated_labels = {k: v for k, v in labels.items() if k not in removed}
             elif action == "clear":
                 updated = []
+                updated_labels = {}
             else:
                 raise RegistryConflictError("不支持的忽略名单操作。")
-            if updated == current:
-                return updated
+            if updated == current and updated_labels == labels:
+                return deepcopy(record)
 
             def mutate(records, quarantine, pending):
                 records[key].ignore_senders = updated
-                return updated
+                records[key].ignore_sender_logins = updated_labels
+                return records[key]
 
             return self._transaction(mutate)
 

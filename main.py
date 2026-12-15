@@ -42,6 +42,7 @@ from .core.notification_policy import (
     normalize_notification_mode,
 )
 from .core.github import GitHubProviderAdapter
+from .core.github_ignore import IgnoreError, ignore_text, resolve_senders
 from .core.omp import OmpProviderAdapter
 from .core.opencode import OpenCodeProviderAdapter
 from .core.markdown import MARKDOWN_EVENT, MarkdownProviderAdapter
@@ -110,15 +111,6 @@ class _TokenDeliveryText(str):
         instance = super().__new__(cls, value)
         instance.endpoint_name = endpoint_name
         return instance
-
-
-_GITHUB_LOGIN = re.compile(r"[a-z0-9][a-z0-9_-]*(?:\[bot\])?")
-
-
-def _github_ignore_text(rules: list[str]) -> str:
-    return " ".join(
-        rule if rule.startswith("id:") else f"login:{rule}" for rule in rules
-    ) or "空"
 
 
 def _credential_message(provider: str, token: str, name: str) -> _TokenDeliveryText:
@@ -231,6 +223,8 @@ class WebhookNotifierPlugin(Star):
         logger.info("[WebhookNotifier] 插件已初始化")
 
     async def terminate(self) -> None:
+        # Pending username lookups must not write a stale snapshot after reload.
+        self._registry = None
         if self._server:
             await self._server.stop()
         logger.info("[WebhookNotifier] 插件已卸载")
@@ -1049,7 +1043,7 @@ class WebhookNotifierPlugin(Star):
                 f"  {commands.short} token verify <request_id> <code>\n"
                 f"  {commands.short} token confirm <request_id>  (qq_official)\n"
                 f"  {commands.short} token list\n"
-                f"  {commands.short} token ignore <名称> <add|remove|list|clear> [id:数字 ...]  (github)\n"
+                f"  {commands.short} token ignore <名称> <add|remove|list|clear> [账号 ...]  (github)\n"
                 f"  {commands.short} token rename <原名称> <新名称>\n"
                 f"  {commands.short} token move <名称> group <数字群号|current>\n"
                 f"  {commands.short} token move <名称> private\n"
@@ -1062,8 +1056,9 @@ class WebhookNotifierPlugin(Star):
                 "改名：所有者私聊原 Bot，URL 和凭据不变。请复制完整 Endpoint Path，不要按名称拼接 URL。\n"
                 "迁移：群验证通过即换绑，迁回本人私聊立即生效，URL 和凭据不变。\n"
                 "--theme 与 token theme 只适用于 omp endpoint，缺省为 light。\n"
-                "GitHub：创建时可重复加 --ignore-sender <登录名>。之后在原 Bot 单聊管理忽略名单。\n"
-                "数字 ID 见 GitHub Webhook 投递记录的 sender.id；移除旧规则用 remove login:<登录名>。\n"
+                "GitHub：创建时可重复加 --ignore-sender <用户名或 id:数字>。之后在原 Bot 单聊管理。\n"
+                "用户名是主页里的 login，不是显示名。查询失败可用 id:数字（见投递记录 sender.id）。\n"
+                "按保存的用户名或 id:数字 移除；旧规则用 remove login:<登录名>。\n"
                 "revoke 停用并保留名称和撤销时间；delete 直接永久删除并释放名称，不再确认。"
             )
 
@@ -1082,7 +1077,7 @@ class WebhookNotifierPlugin(Star):
         elif action == "list":
             return self._handle_token_list(event, commands)
         elif action == "ignore":
-            return self._handle_token_ignore(event, args[1:], commands)
+            return await self._handle_token_ignore(event, args[1:], commands)
         elif action == "rotate":
             return await self._handle_token_rotate(event, args[1:], commands)
         elif action == "theme":
@@ -1117,7 +1112,7 @@ class WebhookNotifierPlugin(Star):
                 f"  {commands.short} token new group <数字群号> [名称]  (aiocqhttp)\n"
                 f"  {commands.short} token new group current [名称]  (qq_official)\n"
                 "可选参数：--provider <provider>；omp 可加 --theme <light|dark>；"
-                "github 可重复加 --ignore-sender <账号>（仅 QQ 官方 Bot）"
+                "github 可重复加 --ignore-sender <用户名或 id:数字>（仅 QQ 官方 Bot）"
             )
 
         # 只在完全省略 flag 时使用默认 Provider；错误参数不得静默回落。
@@ -1127,9 +1122,7 @@ class WebhookNotifierPlugin(Star):
             return f"❌ {exc}"
         provider = flags.get("--provider", [None])[0]
         theme = flags.get("--theme", [None])[0]
-        ignore_senders = tuple(dict.fromkeys(
-            login.lower() for login in flags.get("--ignore-sender", ())
-        ))
+        ignore_senders = tuple(flags.get("--ignore-sender", ()))
         if ignore_senders and provider != "github":
             return "❌ --ignore-sender 只适用于 github endpoint。"
         if provider == "github":
@@ -1137,8 +1130,6 @@ class WebhookNotifierPlugin(Star):
                 return "❌ GitHub 通知仅支持 QQ 官方 Bot（WebSocket）。"
             if not self._is_qq_c2c(event):
                 return "❌ 请在 QQ 官方 Bot 单聊（C2C）中创建 GitHub 通知，不支持频道私信。"
-            if any(not _GITHUB_LOGIN.fullmatch(login) for login in ignore_senders):
-                return "❌ --ignore-sender 请填写 GitHub 登录名，不含 @。"
         provider_notice = ""
         if provider is None:
             provider = DEFAULT_PROVIDER
@@ -1257,6 +1248,22 @@ class WebhookNotifierPlugin(Star):
         reg.freeze()
         self._provider_registry = reg
 
+    async def _resolve_github_senders(
+        self,
+        registry: EndpointRegistry,
+        values: tuple[str, ...],
+        *,
+        creating: tuple[str, str, str] | None = None,
+    ) -> tuple[tuple[str, ...], dict[str, str]]:
+        if not values:
+            return (), {}
+        if creating and registry.get_scoped(*creating) is not None:
+            raise IgnoreError("该名称的 Endpoint 已存在。")
+        resolved = await resolve_senders(values)
+        if self._registry is not registry:
+            raise IgnoreError("插件已重载，请重试。")
+        return resolved
+
     async def _create_private_endpoint(
         self,
         event: AstrMessageEvent,
@@ -1278,6 +1285,9 @@ class WebhookNotifierPlugin(Star):
         endpoint_name = normalize_endpoint_name(name_param or "private")
 
         try:
+            rules, logins = await self._resolve_github_senders(
+                registry, ignore_senders, creating=(platform_id, owner_id, endpoint_name)
+            )
             record, token = registry.create_private_endpoint(
                 owner_platform_id=platform_id,
                 name=endpoint_name,
@@ -1286,8 +1296,11 @@ class WebhookNotifierPlugin(Star):
                 description=f"私聊 endpoint for {owner_id}",
                 provider=provider,
                 theme=theme,
-                ignore_senders=ignore_senders,
+                ignore_senders=rules,
+                ignore_sender_logins=logins,
             )
+        except IgnoreError as exc:
+            return f"❌ 未创建 Endpoint。{exc}"
         except Exception as e:
             logger.error(f"[WebhookNotifier] 创建私聊 endpoint 失败: {e}")
             return "❌ 创建失败，请检查插件日志。"
@@ -1304,10 +1317,12 @@ class WebhookNotifierPlugin(Star):
                 "enable_private_notifications 并 reload 后恢复。"
             )
 
+        ignored = f"忽略账号: {ignore_text(record)}\n" if rules else ""
         summary = (
             "✅ 私聊 endpoint 创建成功\n"
             f"名称: {endpoint_name}\n"
             f"Provider: {record.provider}\n"
+            f"{ignored}"
             f"{self._theme_line(record)}"
             f"Endpoint Path: {endpoint_path}\n"
             "Base URL：请在 Plugin Page 中复制"
@@ -1361,6 +1376,9 @@ class WebhookNotifierPlugin(Star):
             return "❌ 当前平台不支持群聊 endpoint 验证。"
 
         try:
+            rules, logins = await self._resolve_github_senders(
+                registry, ignore_senders, creating=(platform_id, owner_id, endpoint_name)
+            )
             record, request_id, code = registry.create_group_pending(
                 owner_platform_id=platform_id,
                 name=endpoint_name,
@@ -1370,8 +1388,11 @@ class WebhookNotifierPlugin(Star):
                 description=f"群聊 endpoint for {owner_id}",
                 provider=provider,
                 theme=theme,
-                ignore_senders=ignore_senders,
+                ignore_senders=rules,
+                ignore_sender_logins=logins,
             )
+        except IgnoreError as exc:
+            return f"❌ 未创建 Endpoint。{exc}"
         except Exception as e:
             logger.error(f"[WebhookNotifier] 创建群聊待验证 endpoint 失败: {e}")
             return "❌ 创建失败，请检查插件日志。"
@@ -1392,10 +1413,12 @@ class WebhookNotifierPlugin(Star):
             if binding_mode == BIND_CURRENT_GROUP
             else f"验证通过后，请由创建者主动私聊执行 {commands.short} token rotate {endpoint_name} 领取新 Token。"
         )
+        ignored = f"忽略账号: {ignore_text(record)}\n" if rules else ""
         return (
             f"✅ 待验证申请已创建\n\n"
             f"名称: {endpoint_name}\n"
             f"Provider: {record.provider}\n"
+            f"{ignored}"
             f"{self._theme_line(record)}"
             f"{target_line}"
             f"Endpoint Path: {endpoint_path}\n"
@@ -1610,7 +1633,7 @@ class WebhookNotifierPlugin(Star):
         )
         return [summary, _credential_message(record.provider, token, record.name)]
 
-    def _handle_token_ignore(
+    async def _handle_token_ignore(
         self, event: AstrMessageEvent, args: list[str], commands: _CommandRoots
     ) -> str:
         if not self._is_private(event):
@@ -1625,46 +1648,33 @@ class WebhookNotifierPlugin(Star):
         ):
             command = f"{commands.short} token ignore <名称>"
             return (
-                f"用法:\n{command} add id:<数字> [id:<数字> ...]\n"
-                f"{command} remove <id:数字|login:登录名> [...]\n"
+                f"用法:\n{command} add <用户名|id:数字> [...]\n"
+                f"{command} remove <保存的用户名|id:数字|login:登录名> [...]\n"
                 f"{command} list\n{command} clear\n"
-                "请在 GitHub Webhook 投递记录中查看触发者的 sender.id。"
+                "GitHub 用户名是主页里的 login，不是显示名；纯数字也当用户名查询。"
+                "查询失败可用 id:数字（见 Webhook 投递记录的 sender.id）。"
             )
-
-        rules = []
-        for value in args[2:]:
-            kind, _, key = value.partition(":")
-            if (
-                kind == "id"
-                and re.fullmatch(r"[1-9][0-9]{0,18}", key)
-                and int(key) < 2**63
-            ):
-                rules.append(value)
-            elif (
-                action == "remove"
-                and kind == "login"
-                and _GITHUB_LOGIN.fullmatch(key.lower())
-            ):
-                rules.append(key.lower())
-            else:
-                return (
-                    "忽略名单未修改。请用 id:数字 指定 GitHub 用户 ID（正整数，不含前导零）。"
-                    "移除旧登录名规则请用 login:登录名。"
-                )
 
         registry = self._ensure_registry()
         if not registry:
             return "Registry 未初始化，请检查日志。"
         name = args[0]
         try:
-            current = registry.github_ignore_senders(
-                event.get_platform_id(), event.get_sender_id(), name, action, rules
+            current = registry.github_ignore_target(
+                event.get_platform_id(), event.get_sender_id(), name
             )
+            if action != "list":
+                rules, logins = tuple(args[2:]), {}
+                if action == "add":
+                    rules, logins = await self._resolve_github_senders(registry, rules)
+                current = registry.update_github_ignores(current, action, rules, logins)
+        except IgnoreError as exc:
+            return f"忽略名单未修改。{exc}"
         except RegistryConflictError as exc:
             return str(exc)
         except RegistryPersistenceError:
             return "忽略名单保存失败，原名单不变，请稍后重试。"
-        return f"{name} 的 GitHub 忽略名单：{_github_ignore_text(current)}"
+        return f"{name} 的 GitHub 忽略名单：{ignore_text(current)}"
 
     def _handle_token_list(
         self,
@@ -1710,7 +1720,7 @@ class WebhookNotifierPlugin(Star):
                 and self._get_adapter_kind(event) == "qq_official"
                 and self._is_qq_c2c(event)
             ):
-                ignored = f"   忽略账号: {_github_ignore_text(rec.ignore_senders)}\n"
+                ignored = f"   忽略账号: {ignore_text(rec)}\n"
             lines.append(
                 f"{status_emoji} {rec.name}\n"
                 f"   Provider: {rec.provider}\n"

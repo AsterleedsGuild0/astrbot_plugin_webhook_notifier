@@ -216,7 +216,7 @@ JSON
 | 创建私聊 Endpoint | `<唤醒词>whn token new private [名称]` |
 | 申请群聊 Endpoint | `aiocqhttp: <唤醒词>whn token new group <数字群号> [名称]`；`qq_official: <唤醒词>whn token new group current [名称]` |
 | 查看自己的 Endpoint | `<唤醒词>whn token list` |
-| [管理 GitHub 忽略名单](docs/command-reference.md#github-忽略名单) | 在原 Bot 单聊发送 `<唤醒词>whn token ignore repo add id:12345 id:67890`；用 `list` 查看 |
+| [管理 GitHub 忽略名单](docs/command-reference.md#github-忽略名单) | 在原 Bot 单聊发送 `<唤醒词>whn token ignore repo add example-user another-user`；用 `list` 查看用户名和数字 ID |
 | [改名](docs/command-reference.md#改名) | 在原 Bot 私聊发送 `<唤醒词>whn token rename <原名称> <新名称>`，URL 和凭据不变 |
 | [转群或换群](docs/command-reference.md#迁移-endpoint) | `<唤醒词>whn token move <名称> group current`（OneBot 把 `current` 换成数字群号），目标群验证通过即切换 |
 | 迁回本人私聊 | `<唤醒词>whn token move <名称> private`，URL 和凭据不变 |

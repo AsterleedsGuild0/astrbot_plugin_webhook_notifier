@@ -1,4 +1,4 @@
-"""Loopback HTTP through the registered plugin; QQ network boundary only is synthetic."""
+"""Loopback HTTP through the registered plugin, with local GitHub users and synthetic QQ."""
 
 from __future__ import annotations
 
@@ -9,11 +9,13 @@ import json
 import re
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
 import aiohttp
 import pytest
 import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer as LocalServer
 
 from astrbot.api import AstrBotConfig
 from astrbot.api.star import Context, StarTools
@@ -69,6 +71,7 @@ async def issue(plugin, command, *, bot=BOT):
 
 def raw(kind="issue_comment"):
     data = payload_for(kind)
+    data["sender"]["id"] = 101
     data.update(provider="omp", target="intruder", target_alias="intruder")
     return json.dumps(data, indent=2, ensure_ascii=False).encode() + b"\n"
 
@@ -83,6 +86,12 @@ class Harness:
         self.session = session
         self.http = BotHTTP()
         self.other = BotHTTP()
+        self.lookups = []
+        self.users = {
+            "author": {"login": "Author", "id": 101},
+            "me": {"login": "Me", "id": 102},
+            "actions[bot]": {"login": "Actions[bot]", "id": 103},
+        }
         self.context = Context()
         self.context.get_platform_inst = {
             BOT: platform(self.http, BOT),
@@ -146,17 +155,43 @@ async def whn(tmp_path, monkeypatch):
     )
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as session:
         app = Harness(tmp_path, session)
-        await app.start()
-        try:
-            yield app
-        finally:
-            await app.plugin.terminate()
+
+        async def profile(request):
+            assert "Authorization" not in request.headers
+            value = app.users.get(request.match_info["login"].lower())
+            if value is None:
+                return web.Response(status=404)
+            if isinstance(value, web.Response):
+                return value
+            return web.json_response(value)
+
+        users = web.Application()
+        users.router.add_get("/users/{login}", profile)
+        original_get = aiohttp.ClientSession.get
+
+        def local_get(client, url, **options):
+            assert url.startswith("https://api.github.com/users/")
+            assert not options["allow_redirects"] and 0 < client.timeout.total <= 5
+            login = url.rsplit("/", 1)[-1]
+            app.lookups.append(login)
+            value = app.users.get(unquote(login).lower())
+            if isinstance(value, Exception):
+                raise value
+            return original_get(client, api.make_url(f"/users/{login}"), **options)
+
+        async with LocalServer(users, host="127.0.0.1") as api:
+            monkeypatch.setattr(aiohttp.ClientSession, "get", local_get)
+            await app.start()
+            try:
+                yield app
+            finally:
+                await app.plugin.terminate()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["private", "group current"])
 async def test_creation_rejects_guild_direct_message_and_mismatched_openid(whn, mode):
-    command = f"new {mode} repo --provider github"
+    command = f"new {mode} repo --provider github --ignore-sender Me"
     guild = event(command)
     guild.message_obj.raw_message = SimpleNamespace(
         author=SimpleNamespace(id="person", username="guild-user"),
@@ -180,6 +215,7 @@ async def test_creation_rejects_guild_direct_message_and_mismatched_openid(whn, 
     mismatched.message_obj.raw_message.author.user_openid = "someone-else"
     await collect(whn.plugin, mismatched)
     assert not mismatched.sent_chains and whn.record() is None
+    assert not whn.lookups
 
     assert (registry.read_bytes() if registry.exists() else None) == before
 
@@ -191,7 +227,9 @@ async def test_signed_json_form_scope_and_real_reload(whn, caplog):
     assert secret != other
     await whn.plugin.terminate()
     await whn.start()
-    assert whn.record().ignore_senders == ["me", "actions[bot]"]
+    assert whn.record().ignore_senders == ["id:102", "id:103"]
+    assert whn.record().ignore_sender_logins == {"id:102": "Me", "id:103": "Actions[bot]"}
+    assert whn.lookups == ["Me", "Actions%5Bbot%5D", "Author"]
     assert secret not in (whn.path / "webhook_tokens.json").read_text()
     body = raw()
     form = urlencode({"payload": body.decode()}).encode()
@@ -288,6 +326,7 @@ async def test_official_group_verification_and_owner_only_secret(whn):
     request = event("new group current team --provider github --ignore-sender Me")
     (summary,) = await collect(whn.plugin, request)
     assert not request.sent_chains
+    assert "Me（id:102）" in summary.text
     request_id = re.search(r"请求 ID: (\S+)", summary.text)[1]
     code = re.search(r"验证码: (\S+)", summary.text)[1]
     assert not whn.record("team").token_hash
@@ -318,7 +357,8 @@ async def test_official_group_verification_and_owner_only_secret(whn):
         await collect(whn.plugin, target)
         assert not target.sent_chains
     secret = await issue(whn.plugin, confirm)
-    assert whn.record("team").ignore_senders == ["me"]
+    assert whn.record("team").ignore_senders == ["id:102"]
+    assert whn.record("team").ignore_sender_logins == {"id:102": "Me"}
     assert (await whn.post(secret, name="team"))[0] == 202
     await whn.drain()
     assert whn.http.paths == [GROUP + "/bot_state", GROUP + "/messages"]

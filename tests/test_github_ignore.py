@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
 
+import aiohttp
 import pytest
+from aiohttp import web
 
+from astrbot_plugin_webhook_notifier.core import github_ignore
 from astrbot_plugin_webhook_notifier.core.registry import (
     REGISTRY_FILENAME,
     RegistryPersistenceError,
@@ -38,10 +42,16 @@ async def deliver(app, secret, kind, payload, delivery, *, name="repo", bot=BOT)
 
 @pytest.mark.asyncio
 async def test_batch_ignore_survives_reload_without_changing_url_secret_or_target(whn):
-    secret = await whn.create(
-        options="--ignore-sender 12345 --ignore-sender Old --ignore-sender Actions[bot]"
+    _, secret = whn.plugin._registry.create_private_endpoint(
+        BOT,
+        "person",
+        "repo",
+        f"{BOT}:FriendMessage:person",
+        provider="github",
+        ignore_senders=("12345", "old", "actions[bot]"),
     )
-    await reload_plugin(whn)
+    await whn.plugin.terminate()
+    await whn.start()
     original = whn.record()
     assert original.ignore_senders == ["12345", "old", "actions[bot]"]
     payload = payload_for("issue_comment")
@@ -177,8 +187,15 @@ async def test_ignore_is_scoped_to_one_bot_owner_and_endpoint(whn):
 async def test_ignore_rejects_wrong_identity_and_invalid_batches_without_writes(
     whn, monkeypatch
 ):
-    await whn.create(options="--ignore-sender Legacy")
-    await whn.create("default", options="--ignore-sender Keep")
+    whn.plugin._registry.create_private_endpoint(
+        BOT,
+        "person",
+        "repo",
+        f"{BOT}:FriendMessage:person",
+        provider="github",
+        ignore_senders=("legacy",),
+    )
+    await whn.create("default", options="--ignore-sender id:789")
     await collect(whn.plugin, event("new private plain"))
     await reply(whn, event("ignore repo add id:12345"))
     registry = whn.plugin._registry
@@ -219,7 +236,6 @@ async def test_ignore_rejects_wrong_identity_and_invalid_batches_without_writes(
         usage = await reply(whn, event(f"ignore {args}"))
         assert "/whn token ignore" in usage and "sender.id" in usage
     for rule in (
-        "12345",
         "id:",
         "id:0",
         "id:-1",
@@ -231,7 +247,8 @@ async def test_ignore_rejects_wrong_identity_and_invalid_batches_without_writes(
     ):
         assert "未修改" in await reply(whn, event(f"ignore repo add id:77 {rule}"))
     assert "未修改" in await reply(whn, event("ignore repo remove id:12345 login:"))
-    assert "未修改" in await reply(whn, event("ignore repo remove 12345"))
+    assert "id:12345" in await reply(whn, event("ignore repo remove 12345"))
+    assert not whn.lookups
     assert path.read_bytes() == saved and registry.list_all_for_admin() == before
 
     def fail(*args, **kwargs):
@@ -245,3 +262,222 @@ async def test_ignore_rejects_wrong_identity_and_invalid_batches_without_writes(
     assert path.read_bytes() == saved and registry.list_all_for_admin() == before
     text = await reply(whn, event("ignore repo remove login:LEGACY id:12345"))
     assert "空" in text
+
+
+@pytest.mark.asyncio
+async def test_username_batch_persists_ids_only_for_filtering_and_never_resolves_on_read(
+    whn,
+):
+    whn.users["12345"] = {"id": 77, "login": "12345", "name": "Display Name"}
+    create = event(
+        "new private repo --provider github --ignore-sender 12345 --ignore-sender id:12345"
+    )
+    (summary,) = await collect(whn.plugin, create)
+    assert "12345（id:77）" in summary.text and "id:12345" in summary.text
+    assert "Display Name" not in summary.text
+    original = whn.record()
+    text = await reply(whn, event("ignore repo add me ME Actions[bot] id:102 id:99"))
+    assert text.count("Me（id:102）") == 1 and "Actions[bot]（id:103）" in text
+    assert whn.lookups == ["12345", "me", "Actions%5Bbot%5D"]
+    whn.lookups.clear()
+    await reload_plugin(whn)
+    assert whn.record() == replace(
+        original,
+        ignore_senders=["id:77", "id:12345", "id:102", "id:103", "id:99"],
+        ignore_sender_logins={
+            "id:77": "12345",
+            "id:102": "Me",
+            "id:103": "Actions[bot]",
+        },
+    )
+    assert await reply(whn, event("ignore repo list")) == text
+    assert "Me（id:102）" in await reply(whn, event("list"))
+    await reply(whn, event("ignore repo remove 12345 ME actions[BOT] id:99"))
+    assert whn.record().ignore_senders == ["id:12345"]
+    assert not whn.record().ignore_sender_logins
+    assert "id:数字 移除" in await reply(whn, event("ignore repo list"))
+    assert "空" in await reply(whn, event("ignore repo clear"))
+    assert not whn.lookups
+
+
+@pytest.mark.asyncio
+async def test_renamed_actor_and_reused_login_are_not_confused_with_legacy_rules(whn):
+    _, secret = whn.plugin._registry.create_private_endpoint(
+        BOT,
+        "person",
+        "repo",
+        f"{BOT}:FriendMessage:person",
+        provider="github",
+        ignore_senders=("me", "id:455"),
+    )
+    await whn.plugin.terminate()
+    await whn.start()
+    before = whn.record()
+    assert "Me（id:102）" in await reply(whn, event("ignore repo add Me"))
+    await reply(whn, event("ignore repo remove login:me"))
+    await reload_plugin(whn)
+    assert whn.record() == replace(
+        before,
+        ignore_senders=["id:455", "id:102"],
+        ignore_sender_logins={"id:102": "Me"},
+    )
+    whn.lookups.clear()
+    payload = payload_for("issue_comment")
+    payload["sender"] = {"id": 102, "login": "Renamed"}
+    assert await deliver(whn, secret, "issue_comment", payload, "renamed") == 200
+    payload["sender"] = {"id": 104, "login": "Me"}
+    assert await deliver(whn, secret, "issue_comment", payload, "reused") == 202
+    assert not whn.lookups
+
+    whn.users["me"] = {"login": "Me", "id": 104}
+    await reply(whn, event("ignore repo add Me"))
+    await reload_plugin(whn)
+    path = whn.path / REGISTRY_FILENAME
+    snapshot = path.read_bytes()
+    error = await reply(whn, event("ignore repo remove id:455 me"))
+    assert "未修改" in error and "id:102" in error and "id:104" in error
+    assert path.read_bytes() == snapshot
+    whn.users["renamed"] = {"login": "Renamed", "id": 102}
+    text = await reply(whn, event("ignore repo add renamed id:104"))
+    assert "Renamed（id:102）" in text and "Me（id:104）" in text
+    await reply(whn, event("ignore repo remove Me"))
+    assert await deliver(whn, secret, "issue_comment", payload, "released") == 202
+    assert whn.record().ignore_sender_logins == {"id:102": "Renamed"}
+    await reply(whn, event("ignore repo clear"))
+    await reload_plugin(whn)
+    assert not whn.record().ignore_senders and not whn.record().ignore_sender_logins
+    assert whn.lookups == ["Me", "renamed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response,reason",
+    [
+        (None, "找不到"),
+        (asyncio.TimeoutError(), "超时"),
+        (aiohttp.ClientConnectionError("private detail"), "网络"),
+        (web.Response(status=403, headers={"X-RateLimit-Remaining": "0"}), "限流"),
+        (web.Response(status=403), "403"),
+        (web.Response(status=429), "限流"),
+        (web.Response(status=503, text="private detail"), "503"),
+        (
+            web.Response(status=302, headers={"Location": "https://example.invalid"}),
+            "302",
+        ),
+        (web.Response(text="private detail"), "无效"),
+        (web.Response(body=b"x" * 65537), "过大"),
+        ({"id": True, "login": "Bad"}, "无效"),
+        ({"id": 0, "login": "Bad"}, "无效"),
+        ({"id": 2**63, "login": "Bad"}, "无效"),
+        ({"id": 77, "login": "SomeoneElse"}, "无效"),
+    ],
+)
+async def test_lookup_failure_discards_mixed_batch_and_identifies_user(
+    whn, response, reason
+):
+    await whn.create(options="--ignore-sender id:456")
+    before = whn.record()
+    path = whn.path / REGISTRY_FILENAME
+    saved = path.read_bytes()
+    whn.users["bad"] = response
+    text = await reply(whn, event("ignore repo add id:78 Me Bad Author"))
+    assert "未修改" in text and "Bad" in text and reason in text and "id:数字" in text
+    assert "private detail" not in text
+    assert whn.lookups == ["Me", "Bad"]
+    assert whn.record() == before and path.read_bytes() == saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["private", "group current"])
+async def test_failed_creation_never_issues_a_secret_or_pending_challenge(whn, mode):
+    await whn.create()
+    path = whn.path / REGISTRY_FILENAME
+    before = path.read_bytes()
+    item = event(
+        f"new {mode} other --provider github --ignore-sender Me --ignore-sender Missing"
+    )
+    text = await reply(whn, item)
+    assert "未创建" in text and "Missing" in text and "找不到" in text
+    assert whn.record("other") is None and path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_scope_syntax_and_entire_batch_are_checked_before_lookup(whn):
+    await whn.create()
+    await collect(whn.plugin, event("new private plain"))
+    await apply(whn, event("new group current team --provider github"))
+    path = whn.path / REGISTRY_FILENAME
+    before = path.read_bytes()
+    cmd = "ignore repo add Me"
+    for item in (
+        event(cmd, bot="other"),
+        event(cmd, user="other"),
+        event(cmd, group=True),
+        onebot(cmd),
+        event("ignore team add Me"),
+        event("ignore plain add Me"),
+        event("ignore absent add Me"),
+        event("ignore repo add Me id:01"),
+        event("ignore repo add Me bad/path"),
+        event("ignore repo add Me @user"),
+        event("ignore repo add " + " ".join(f"user-{n}" for n in range(11))),
+        event("new private repo --provider github --ignore-sender Me"),
+        event("new group 123 team --provider github --ignore-sender Me"),
+        event(
+            "new private test --provider github --ignore-sender Me --ignore-sender bad?key"
+        ),
+    ):
+        await reply(whn, item)
+    assert not whn.lookups
+    assert path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_ten_usernames_can_be_mixed_with_ids_and_case_duplicates(whn):
+    await whn.create()
+    names = [f"user-{n}" for n in range(10)]
+    whn.users.update(
+        {name: {"login": name, "id": n} for n, name in enumerate(names, 1)}
+    )
+    await reply(
+        whn,
+        event("ignore repo add " + " ".join(names) + " USER-1 id:9223372036854775807"),
+    )
+    assert whn.lookups == names
+    assert whn.record().ignore_senders == [f"id:{n}" for n in range(1, 11)] + [
+        "id:9223372036854775807"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["recreate", "concurrent-add", "reload"])
+async def test_lookup_does_not_overwrite_newer_registry_or_new_instance(
+    whn, monkeypatch, during
+):
+    await whn.create()
+    entered, resume = asyncio.Event(), asyncio.Event()
+    lookup = github_ignore._lookup
+
+    async def pause(session, username):
+        entered.set()
+        await resume.wait()
+        return await lookup(session, username)
+
+    monkeypatch.setattr(github_ignore, "_lookup", pause)
+    task = asyncio.create_task(reply(whn, event("ignore repo add Me")))
+    await asyncio.wait_for(entered.wait(), 2)
+    if during == "recreate":
+        await reply(whn, event("delete repo"))
+        await whn.create()
+    elif during == "reload":
+        await reload_plugin(whn)
+    await reply(whn, event("ignore repo add id:789"))
+    resume.set()
+    text = await asyncio.wait_for(task, 2)
+    await reload_plugin(whn)
+    if during == "concurrent-add":
+        assert whn.record().ignore_senders == ["id:789", "id:102"]
+    else:
+        assert "未修改" in text
+        assert whn.record().ignore_senders == ["id:789"]
+        assert not whn.record().ignore_sender_logins

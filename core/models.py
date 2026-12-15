@@ -61,6 +61,8 @@ class EndpointRecord:
     theme: str = DEFAULT_CARD_THEME
     github_instance: str = ""
     ignore_senders: list[str] = field(default_factory=list)
+    # Optional v3 labels for id: rules, never used to match an incoming event.
+    ignore_sender_logins: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

@@ -66,7 +66,7 @@
 
 - 运行时支持集合以 `ProviderRegistry` 为权威；当前注册 `github`、`markdown`、`omp` 与 `opencode`。后三者使用 Bearer Token。
 - `github` 仅限 QQ 官方 Bot（WebSocket）。`new private` 和 `new group current` 都必须在 Bot 单聊（C2C）中发起；频道私信不能创建 Endpoint 或发起待验证申请。私聊创建成功，或群管理员 `verify` 后原申请者回到同一 Bot 单聊 `confirm`，凭据单独显示为 `GitHub Secret: <SECRET>`。普通群还需 `bot_state` 接口白名单；私聊主动通知需开启 `enable_private_notifications`。
-- `--ignore-sender` 只用于创建 GitHub Endpoint，可重复，填写不带 `@` 的登录名，按 `sender.login` 匹配，忽略大小写。创建后用 [`token ignore`](#github-忽略名单) 管理。事件、按钮、私仓隐私和投递限制见[GitHub 配置](end-to-end-setup.md#github-仓库通知)。
+- 创建 GitHub Endpoint 时可重复加 `--ignore-sender`，每次填一个用户名或 `id:数字`。与 [`token ignore add`](#github-忽略名单) 一样，用户名会先解析为数字 ID；查询失败时不创建 Endpoint 或群验证申请。事件、按钮、私仓隐私和投递限制见[GitHub 配置](end-to-end-setup.md#github-仓库通知)。
 - 自 `v2.0.0` 起，未提供 `--provider` 时默认 `markdown`。成功创建私聊 Endpoint 或两种平台的群待验证申请后，公开说明会提醒默认 `markdown`、`event=markdown.message`，以及 OMP/OpenCode 需显式 `--provider`；该提醒不进入独立 Token 消息，创建失败也不会提示成功。历史 `v1.3.0` 的默认行为不同，迁移边界见[公共契约](public-contract.md)。
 - 只要出现 `--provider`，就必须紧跟一个独立的非 flag 值；不支持的值、缺值、重复指定、`--provider=value` 或值以 `--` 开头都会明确拒绝，不会静默回退到默认值。
 - `--provider` 只用于 `token new`；move、rotate、revoke、delete、verify 和 confirm 不接受切换 provider 的参数。
@@ -82,18 +82,23 @@
 
 在创建 Endpoint 的 QQ 官方 Bot 单聊中操作。只有所有者能管理已激活的 GitHub Endpoint。私聊和群各有一个 Endpoint 时，分别设置。改名单不需要重建 Webhook，URL、Secret 和接收会话不变。
 
-在 GitHub 仓库 **Settings → Webhooks → 对应 Webhook → Recent Deliveries** 中，打开该用户触发的请求，查看载荷里的 `sender.id`。也可在浏览器打开 `https://api.github.com/users/<登录名>`，读取[公开用户资料](https://docs.github.com/en/rest/users/users#get-a-user)顶层的 `id`，不是 `node_id`。插件不查询 GitHub，也不需要访问令牌。
+用户名是 GitHub 主页地址中 `github.com/` 后面的 `login`，不是可重名的显示名 `name`。不要带 `@`。添加时，插件通过 [GitHub 公开用户接口](https://docs.github.com/en/rest/users/users#get-a-user) 查询用户名，保存数字 ID 和当时的登录名，不需要 GitHub Token。每批最多查询 10 个不同的用户名，不区分大小写。
 
 ```text
-<唤醒词>whn token ignore repo add id:12345 id:67890
+<唤醒词>whn token ignore repo add example-user another-user
 <唤醒词>whn token ignore repo list
-<唤醒词>whn token ignore repo remove id:12345 id:67890
-<唤醒词>whn token ignore repo remove login:example-user login:12345
+<唤醒词>whn token ignore repo remove another-user
+<唤醒词>whn token ignore repo add example-app[bot] id:12345
+<唤醒词>whn token ignore repo remove example-app[bot] id:12345
+<唤醒词>whn token ignore repo remove login:example-user
 <唤醒词>whn token ignore repo clear
 ```
 
-- `add` 只接受 `id:` 加正整数，不带前导零。`list` 与 `token list` 用 `id:` 标记数字 ID，用 `login:` 标记创建时的登录名。`login:12345` 与 `id:12345` 互不替代。
-- `remove` 可混合多个 ID 和旧登录名规则。重复添加、移除不存在的规则不影响其他项；有任一参数格式错误，整批不改。`clear` 清空该 Endpoint 的两种规则。
+**查询失败时**，消息会指出账号和原因。找不到用户、网络超时或遇到限流时，整批不写入，包括同批直接填写的 ID。可以在仓库 **Settings → Webhooks → 对应 Webhook → Recent Deliveries** 打开该用户触发的请求，找到 `sender.id`，改发 `<唤醒词>whn token ignore repo add id:12345`，把 `12345` 换成实际 ID。`id:` 后填不带前导零的正整数，不查询 GitHub。裸写 `12345` 则是用户名。
+
+- `list` 和 `token list` 显示保存的用户名和 ID，例如 `example-user（id:12345）`。新规则只按 `sender.id` 过滤；改名后仍有效，别人接手旧用户名不会被误拦。再次添加同一 ID 的新用户名可更新显示。
+- `remove` 按保存的用户名或 `id:数字` 移除。若同一个名字对应多个 ID，整批不改，请按提示指定 ID。只有 ID 的条目也用 `id:数字` 移除。已有的 `login:` 规则仍按 `sender.login` 匹配，不自动改绑；用 `remove login:example-user` 单独移除。
+- 可一次添加或移除多个账号。参数格式有误时整批不改。`clear` 清空当前 Endpoint 的全部规则。查看、移除、清空和接收事件都不查询 GitHub。
 - 新名单对后续请求生效，重载后保留。除 `ping` 外，触发者命中任一规则就跳过整条通知。自己推送别人的提交也会跳过，别人推送你的提交或回复你的 Issue 仍会通知，除非对方也在名单里。
 
 ---

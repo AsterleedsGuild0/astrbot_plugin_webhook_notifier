@@ -224,6 +224,25 @@ def test_damaged_github_snapshot_is_never_repaired_with_new_identity_or_filters(
     assert path.read_bytes() == damaged
 
 
+@pytest.mark.parametrize(
+    "labels", [[], {"id:99": "Missing"}, {"me": "WrongKey"}, {"id:42": "not a login"}]
+)
+def test_invalid_github_labels_never_rebind_or_replace_existing_rules(tmp_path, labels):
+    registry = EndpointRegistry(tmp_path)
+    registry.create_private_endpoint(
+        "bot", "owner", "repo", "bot:FriendMessage:owner",
+        provider="github", ignore_senders=("me", "id:42"),
+    )
+    path = tmp_path / REGISTRY_FILENAME
+    data = json.loads(path.read_bytes())
+    next(iter(data["records"].values()))["ignore_sender_logins"] = labels
+    damaged = json.dumps(data).encode()
+    path.write_bytes(damaged)
+    with pytest.raises(RegistryLoadError):
+        EndpointRegistry(tmp_path)
+    assert path.read_bytes() == damaged
+
+
 def test_only_snapshots_with_github_records_require_new_reader(tmp_path):
     registry = EndpointRegistry(tmp_path)
     old, token = registry.create_private_endpoint(
