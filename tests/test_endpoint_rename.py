@@ -54,6 +54,7 @@ async def test_fixed_bearer_url_and_move_survive_rename_and_immediate_reuse(whn,
     async def send(url, key, number, target):
         body = dict(envelope(), id=f"{number:032x}")
         whn.context.clear_sent()
+        whn.http.calls.clear()
         async with whn.session.post(
             url, headers={"Authorization": f"Bearer {key}"}, json=body
         ) as response:
@@ -61,7 +62,12 @@ async def test_fixed_bearer_url_and_move_survive_rename_and_immediate_reuse(whn,
                 assert response.status == 401
             else:
                 assert response.status == 200 and (await response.json())["data"]["delivered"]
-        assert [umo for umo, _ in whn.context._sent_messages] == ([target] if target else [])
+        if target and ":GroupMessage:" in target:
+            assert whn.http.paths == [GROUP + "/bot_state", GROUP + "/messages"]
+            assert not whn.context._sent_messages
+        else:
+            assert [umo for umo, _ in whn.context._sent_messages] == ([target] if target else [])
+            assert not whn.http.calls
 
     await send(original_url, token, 1, create.unified_msg_origin)
     verify = await apply(whn, event("move omp group current"))

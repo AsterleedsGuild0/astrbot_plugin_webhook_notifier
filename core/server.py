@@ -744,6 +744,21 @@ class WebhookServer:
         """进入渲染/发送分支；调用方负责 owner 终态。"""
         render_mode = self._get_render_mode()
         fallback_to_text = self._get_fallback_to_text()
+        if endpoint.provider == "omp" and any(
+            t.umo.partition(":")[2].startswith("GroupMessage:") for t in endpoint.targets
+        ):
+            tracker = tracker or DeliveryAttemptTracker()
+            skipped = await self._sender.preflight_omp_groups(
+                endpoint, target_alias, tracker,
+                DeliveryContext(request_id, event.provider, endpoint.name),
+            )
+            if skipped:
+                return self._build_render_response(
+                    request_id=request_id, provider=event.provider, event_name=event.event,
+                    render_mode=render_mode, requested_render_mode=render_mode,
+                    fallback_to_text=False, fallback_reason=None,
+                    send_results=skipped, rendered=False,
+                )
         if render_mode == "html_image":
             return await self._handle_html_image(
                 event,
@@ -1312,7 +1327,7 @@ class WebhookServer:
         }
 
         if skipped_results:
-            data["skip_reason"] = "private_notifications_disabled"
+            data["skip_reason"] = skipped_results[0]["reason"]
 
         if failed_results or skipped_results:
             data["send_results"] = send_results

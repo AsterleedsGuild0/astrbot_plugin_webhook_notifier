@@ -14,7 +14,7 @@ from astrbot.api.message_components import Image, Plain
 from astrbot.api.star import Context
 
 from .models import EndpointRecord, NormalizedEvent, TargetAlias
-from .qq_delivery import QQDelivery, RenderCard, Skipped
+from .qq_delivery import QQDelivery, QQRejected, RenderCard, Skipped
 
 DeliveryAttemptCallback = Callable[[], None]
 
@@ -87,6 +87,8 @@ class DeliveryAttemptTracker:
 
     def __init__(self) -> None:
         self.attempted = False
+        # 仅本次请求复用群关系；渲染后仍校验实例和时效。
+        self.groups: dict[str, tuple[QQDelivery, float] | str] = {}
 
     def mark(self) -> None:
         self.attempted = True
@@ -105,7 +107,7 @@ def _mark_attempt(
 
 
 class Sender:
-    """消息发送器，使用 AstrBot context.send_message 进行投递。"""
+    """QQ 官方群 OMP 以平台受理为准，其他普通消息走 AstrBot 会话。"""
 
     def __init__(
         self, context: Context, enable_private_notifications: bool = False
@@ -129,6 +131,73 @@ class Sender:
             if _should_skip_target(self, target)
         ]
         return skipped if len(skipped) == len(targets) else None
+
+    def _omp_group(self, endpoint: EndpointRecord, target: TargetAlias) -> QQDelivery | None:
+        platform_id, _, suffix = target.umo.partition(":")
+        kind, _, openid = suffix.partition(":")
+        if endpoint.provider != "omp" or kind != "GroupMessage":
+            return None
+        if not platform_id or platform_id != endpoint.owner_platform_id:
+            raise Skipped("target_scope_mismatch")
+        platform = self._context.get_platform_inst(platform_id)
+        if platform is None or platform.meta().id != platform_id:
+            raise Skipped("adapter_capability_unknown")
+        if platform.meta().name == "aiocqhttp":
+            return None
+        if platform.meta().name != "qq_official":
+            raise Skipped("adapter_capability_unknown")
+
+        def resolve() -> Any:
+            if self._context.get_platform_inst(platform_id) is not platform:
+                raise Skipped("adapter_changed")
+            if not getattr(platform, "_allow_group_proactive_send", False):
+                raise Skipped("proactive_messages_disabled")
+            scene = platform._session_scene.get(openid)
+            if scene not in (None, "group"):
+                raise Skipped("invalid_target")
+            http = getattr(getattr(platform.get_client(), "api", None), "_http", None)
+            if http is None or getattr(http, "is_sandbox", False):
+                raise Skipped("adapter_capability_unknown")
+            return http
+
+        http = resolve()
+
+        def check(_: TargetAlias | None) -> None:
+            if resolve() is not http:
+                raise Skipped("adapter_changed")
+
+        return QQDelivery(http, check)
+
+    async def preflight_omp_groups(
+        self, endpoint: EndpointRecord, alias: str | None, tracker: DeliveryAttemptTracker,
+        context: DeliveryContext,
+    ) -> list[dict[str, Any]] | None:
+        start = time.monotonic()
+        targets = _resolve_targets(endpoint, alias)
+        skipped = []
+        for target in targets:
+            if _should_skip_target(self, target):
+                skipped.append(_private_policy_result(target))
+                continue
+            try:
+                group = self._omp_group(endpoint, target)
+                if group is not None:
+                    tracker.groups[target.umo] = (group, await group.check_group(target))
+            except Skipped as exc:
+                tracker.groups[target.umo] = str(exc)
+            except Exception:
+                tracker.groups[target.umo] = "adapter_capability_unknown"
+            reason = tracker.groups.get(target.umo)
+            if isinstance(reason, str):
+                skipped.append(_group_skip(target, reason))
+        if skipped and len(skipped) == len(targets):
+            for result in skipped:
+                _log_delivery(
+                    logger.warning, reason=result["reason"], target_name=result["name"],
+                    elapsed_ms=int((time.monotonic() - start) * 1000), delivery_context=context,
+                )
+            return skipped
+        return None
 
     def github_render_umo(
         self, umos: tuple[str, ...], *, supports_umo: bool
@@ -226,7 +295,7 @@ class Sender:
         results: list[dict[str, Any]] = []
         for tgt in targets:
             result = await self._send_to_target(
-                tgt, message_chain, delivery_attempt_callback, delivery_context
+                endpoint, tgt, message_chain, delivery_attempt_callback, delivery_context
             )
             results.append(result)
 
@@ -350,7 +419,7 @@ class Sender:
         results: list[dict[str, Any]] = []
         for tgt in targets:
             result = await self._send_to_target(
-                tgt, message_chain, delivery_attempt_callback, delivery_context
+                endpoint, tgt, message_chain, delivery_attempt_callback, delivery_context
             )
             results.append(result)
 
@@ -392,7 +461,7 @@ class Sender:
                 import base64
 
                 decoded = base64.b64decode(result_str)
-                return Image(file=decoded)
+                return Image.fromBytes(decoded)
             except Exception:
                 pass
 
@@ -400,13 +469,14 @@ class Sender:
             return None
 
         if isinstance(image_result, bytes):
-            return Image(file=image_result)
+            return Image.fromBytes(image_result)
 
         logger.warning("[WebhookNotifier] reason=unsupported_image_result")
         return None
 
     async def _send_to_target(
         self,
+        endpoint: EndpointRecord,
         target: TargetAlias,
         message_chain: MessageChain,
         delivery_attempt_callback: DeliveryAttemptCallback
@@ -427,8 +497,22 @@ class Sender:
 
         _start = time.monotonic()
         try:
-            _mark_attempt(delivery_attempt_callback)
-            sent = await self._context.send_message(target.umo, message_chain)
+            plan = (
+                delivery_attempt_callback.groups.get(target.umo)
+                if isinstance(delivery_attempt_callback, DeliveryAttemptTracker)
+                else None
+            )
+            if isinstance(plan, str):
+                raise Skipped(plan)
+            group, expires = plan or (self._omp_group(endpoint, target), None)
+            if group is not None:
+                await group.send_omp(
+                    target, message_chain, lambda: _mark_attempt(delivery_attempt_callback), expires
+                )
+                sent = True
+            else:
+                _mark_attempt(delivery_attempt_callback)
+                sent = await self._context.send_message(target.umo, message_chain)
             elapsed_ms = int((time.monotonic() - _start) * 1000)
             if not sent:
                 _log_delivery(
@@ -447,6 +531,20 @@ class Sender:
                 delivery_context=delivery_context,
             )
             return {"name": target.name, "ok": True, "error": None}
+        except Skipped as exc:
+            _log_delivery(
+                logger.warning, reason=str(exc), target_name=target.name,
+                elapsed_ms=int((time.monotonic() - _start) * 1000),
+                delivery_context=delivery_context,
+            )
+            return _group_skip(target, str(exc))
+        except QQRejected:
+            _log_delivery(
+                logger.error, reason="qq_rejected", target_name=target.name,
+                elapsed_ms=int((time.monotonic() - _start) * 1000),
+                delivery_context=delivery_context,
+            )
+            return {"name": target.name, "ok": False, "error": "qq_rejected"}
         except Exception as exc:
             elapsed_ms = int((time.monotonic() - _start) * 1000)
             _log_delivery_exception(
@@ -528,6 +626,11 @@ def _should_skip_target(sender: Sender, target: TargetAlias) -> bool:
 def _is_private_umo(umo: str) -> bool:
     parts = umo.split(":", 2)
     return len(parts) >= 2 and parts[1] == "FriendMessage"
+
+
+def _group_skip(target: TargetAlias, reason: str) -> dict[str, Any]:
+    return {"name": target.name, "ok": True, "skipped": True, "error": None,
+            "reason": reason, "retryable": False}
 
 
 def _private_policy_result(target: TargetAlias) -> dict[str, Any]:

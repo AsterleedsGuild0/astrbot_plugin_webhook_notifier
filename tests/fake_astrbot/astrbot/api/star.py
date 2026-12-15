@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from .event import MessageChain
@@ -25,6 +26,9 @@ class Context:
         self, route: str, handler: Any, methods: list[str], description: str
     ) -> None:
         self.web_apis.append((route, handler, methods, description))
+
+    def get_platform_inst(self, platform_id: str):
+        return SimpleNamespace(meta=lambda: SimpleNamespace(id=platform_id, name="aiocqhttp"))
 
     def get_config(self, umo: str) -> Any:
         self.get_config_calls.append(umo)

@@ -328,6 +328,7 @@ async def test_omp_delivery_failure_never_logs_exception_body_or_stack(caplog):
     endpoint = EndpointRecord(
         name="fixture", path="fixture", provider="omp", token_hash="hash",
         token_hash_algorithm="hmac-sha256", owner_user_id="fixture",
+        owner_platform_id="test",
         targets=[TargetAlias("default", "test:GroupMessage:fixture")],
         status="active", created_at="2026-10-23T00:00:00Z",
     )

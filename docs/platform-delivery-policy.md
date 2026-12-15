@@ -25,6 +25,14 @@
 
 插件元数据仅声明 AstrBot 标准 adapter key `aiocqhttp` 与 `qq_official`。WebSocket 是 `qq_official` 的接入方式，不使用自定义的 `qq_official_websocket` key。普通 QQ 群的验证结果只覆盖上述真实 smoke 环境，不免除官方规则、额度与授权范围限制。QQ 频道（Guild）和 `qq_official_webhook` 明确不在插件支持范围内，也没有支持计划。
 
+### QQ 官方普通群的 OMP 通知
+
+已验证的群绑定在适配器重建后仍可使用，不必先在群里 @ 机器人。**Bot 还需有[查询群内状态](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html)的白名单权限**。每次通知由绑定的 Bot 查询该群，确认仍是群成员且允许主动消息；无接口权限（`11253`）、查询受限或结果不明时跳过，不靠试发判断。此要求不改变 OneBot、私聊或其他 Provider 的投递路径。
+
+- `skipped`、`delivered=false`：未发消息。`bot_state_forbidden` 表示缺少上述权限，`proactive_messages_disabled` 表示禁止主动推送，`adapter_changed` 表示本次投递期间实例已更换。
+- `partial_failure`：查看对应目标的 `send_results`。`qq_rejected` 表示 QQ 明确拒绝；`send_failed` 包括上传异常、超时或缺少消息 ID，不能推断客户端是否收到。不要换事件 ID 补发。
+- `message_sent` 表示[群消息接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)返回了有效消息 ID，不是客户端已读回执。主卡和预览文字一起发送；有时间线附图时再发一条图片。若附图失败，主卡可能已经送达，不重发主卡。
+
 ---
 
 ## 问题背景

@@ -85,13 +85,25 @@ async def test_bearer_moves_with_same_client_and_reload(whn, make_event, provide
     else:
         body = envelope() if provider == "omp" else _payload()
 
+    if make_event is onebot:
+        del whn.context.get_platform_inst  # 恢复测试 Context 的 OneBot 实例查询。
+    for target in ("20002", "30003"):
+        whn.http.responses[f"/v2/groups/{target}/bot_state"] = STATE
+
     async def send(number, expected):
         body["id"] = f"{number:032x}"
+        whn.http.calls.clear()
         whn.context.clear_sent()
         async with whn.session.post(url, headers=headers, json=body) as response:
             result = await response.json()
             assert response.status == 200 and result["data"]["delivered"], result
-        assert [umo for umo, _ in whn.context._sent_messages] == [expected]
+        if provider == "omp" and make_event is official and ":GroupMessage:" in expected:
+            resource = "/v2/groups/" + expected.split(":")[2]
+            assert whn.http.paths == [resource + "/bot_state", resource + "/messages"]
+            assert not whn.context._sent_messages
+        else:
+            assert [umo for umo, _ in whn.context._sent_messages] == [expected]
+            assert not whn.http.calls
 
     await send(1, private)
     previous = private

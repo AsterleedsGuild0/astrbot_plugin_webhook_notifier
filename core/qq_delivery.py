@@ -14,6 +14,8 @@ from typing import Any
 
 import aiohttp
 from astrbot.api import logger
+from astrbot.api.event import MessageChain
+from astrbot.api.message_components import Image, Plain
 from yarl import URL
 
 from .models import NormalizedEvent, TargetAlias
@@ -33,8 +35,19 @@ class QQError(Exception):
         super().__init__("QQ API error")
 
 
+class QQRejected(QQError):
+    """平台明确返回业务错误或拒绝请求。"""
+
+
 class Skipped(Exception):
     """未跨过消息发送边界；仅携带固定原因。"""
+
+
+def _group_resource(target: TargetAlias) -> str:
+    _, kind, openid = target.umo.split(":", 2)
+    if kind != "GroupMessage" or not re.fullmatch(r"[A-Za-z0-9_-]+", openid):
+        raise Skipped("invalid_target")
+    return f"/v2/groups/{openid}"
 
 
 def _png(image: str | bytes) -> tuple[bytes, int, int]:
@@ -142,7 +155,9 @@ class QQDelivery:
                 raise QQError()
             for field in ("code", "biz_code", "err_code"):
                 if field in data and str(data[field]) != "0":
-                    raise QQError(str(data[field]))
+                    raise QQRejected(str(data[field]))
+            if 400 <= response.status < 500:
+                raise QQRejected()
             if not 200 <= response.status < 300:
                 raise QQError()
             return data
@@ -179,6 +194,49 @@ class QQDelivery:
         if data.get("allow_proactive_msg") is not True:
             raise Skipped("target_existence_unknown")
         return time.monotonic() + _RELATION_TTL
+
+    async def check_group(self, target: TargetAlias, expires: float | None = None) -> float:
+        return await self._relationship(target, _group_resource(target), expires)
+
+    async def send_omp(
+        self, target: TargetAlias, chain: MessageChain, mark: Callable[[], None],
+        expires: float | None,
+    ) -> None:
+        """普通群富媒体每条只支持一张图。预览只跟主卡，时间线单独发一次。"""
+        resource = _group_resource(target)
+        caption = "".join(part.text for part in chain.chain if isinstance(part, Plain))
+        images = [part for part in chain.chain if isinstance(part, Image)]
+        for index, image in enumerate(images or [None]):
+            try:
+                expires = await self.check_group(target, expires)
+                body: dict[str, Any] = {"msg_type": 0, "content": caption}
+                if image is not None:
+                    encoded = await image.convert_to_base64()
+                    await self._http.check_session()
+                    self._check(target)
+                    upload = await self._request_ready(
+                        "POST", resource + "/files",
+                        {"file_type": 1, "file_data": encoded, "srv_send_msg": False},
+                    )
+                    info = upload.get("file_info")
+                    if not isinstance(info, str) or not info.strip():
+                        raise QQError()
+                    body = {"msg_type": 7, "media": {"file_info": info}}
+                    if caption:
+                        body["content"] = caption
+                    expires = await self.check_group(target, expires)
+                self._check(target)
+            except Skipped as exc:
+                if index:
+                    # 主卡已受理，不能把整次投递标为未发送。
+                    raise QQError() from exc
+                raise
+            if not index:
+                mark()
+            response = await self._request_ready("POST", resource + "/messages", body)
+            if not isinstance(response.get("id"), str) or not response["id"].strip():
+                raise QQError()
+            caption = ""
 
     async def _upload(self, image: str | bytes) -> str:
         data, width, height = await asyncio.to_thread(_png, image)
@@ -314,7 +372,7 @@ class QQDelivery:
                     results.append(
                         {"name": target.name, "ok": False, "error": "send_failed"}
                     )
-                    error = type(exc).__name__
+                    error = "QQError" if isinstance(exc, QQError) else type(exc).__name__
                     if isinstance(exc, QQError) and re.fullmatch(
                         r"[0-9]{1,8}", exc.code
                     ):

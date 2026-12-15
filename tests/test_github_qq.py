@@ -86,6 +86,9 @@ def platform(http, bot="bot"):
     client = SimpleNamespace(api=SimpleNamespace(_http=http))
     return SimpleNamespace(
         meta=lambda: SimpleNamespace(id=bot, name="qq_official"),
+        _allow_group_proactive_send=True,
+        _session_scene={},
+        _session_last_message_id={},
         get_client=lambda: client,
     )
 

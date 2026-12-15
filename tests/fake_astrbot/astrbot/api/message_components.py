@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+from pathlib import Path
+
 
 class Plain:
     """纯文本组件。"""
@@ -30,6 +33,18 @@ class Image:
         self.path = path
         self.url = url
         self.base64 = base64
+
+    @staticmethod
+    def fromBytes(data: bytes) -> Image:
+        return Image(file="base64://" + base64.b64encode(data).decode())
+
+    async def convert_to_base64(self) -> str:
+        assert isinstance(self.file, str)
+        if self.file.startswith("base64://"):
+            return self.file.removeprefix("base64://")
+        if self.file.startswith("data:"):
+            return self.file.split(",", 1)[1]
+        return base64.b64encode(Path(self.file).read_bytes()).decode()
 
     def __repr__(self) -> str:
         return f"Image(file={self.file!r})"

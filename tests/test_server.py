@@ -116,7 +116,7 @@ class FakeSender(Sender):
     """Sender stub that records sent data."""
 
     def __init__(self) -> None:
-        # 不调用 super().__init__，避免依赖 Context
+        super().__init__(Context(), enable_private_notifications=True)
         self.sent_texts: list[str] = []
         self.sent_images: list[str | bytes] = []
         self.sent_image_batches: list[list[str | bytes]] = []
@@ -125,7 +125,6 @@ class FakeSender(Sender):
         self.send_images_calls = 0
         self._fail_send: bool = False
         self._unsupported_image_batch: bool = False
-        self._enable_private_notifications = True
 
     def set_fail_send(self, fail: bool = True) -> None:
         self._fail_send = fail
@@ -2148,6 +2147,7 @@ async def test_exact_target_alias_is_routed_and_keyed_without_normalization():
     ctx = Context()
     sender = Sender(ctx, enable_private_notifications=True)
     endpoint = _make_endpoint()
+    endpoint.owner_platform_id = "test"
     endpoint.targets = [
         TargetAlias(name="Alias", umo="test:GroupMessage:1"),
         TargetAlias(name=" alias", umo="test:GroupMessage:2"),

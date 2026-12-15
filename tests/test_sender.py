@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from astrbot.api.message_components import Image, Plain
@@ -21,6 +23,7 @@ def _make_endpoint(
         token_hash="abc123",
         token_hash_algorithm="hmac-sha256",
         owner_user_id="user_001",
+        owner_platform_id="aiocqhttp",
         targets=targets or [],
         status="active",
         created_at="2026-07-09T12:00:00",
@@ -88,7 +91,7 @@ class TestSendImage:
 
     @pytest.mark.asyncio
     async def test_send_image_bytes(self):
-        """bytes 图片应构造 Image(file=bytes) 并发送。"""
+        """AstrBot 的 Image.file 是字符串，二进制图片应无损编码。"""
         ctx = Context()
         sender = Sender(ctx)
         endpoint = _make_endpoint(
@@ -101,7 +104,7 @@ class TestSendImage:
         assert last is not None
         img = last[1].chain[0]
         assert isinstance(img, Image)
-        assert img.file == img_bytes
+        assert base64.b64decode(img.file.removeprefix("base64://")) == img_bytes
 
     @pytest.mark.asyncio
     async def test_use_t2i_false(self):
@@ -373,7 +376,6 @@ class TestBuildImageComponent:
     def test_empty_string_does_not_raise(self):
         """空字符串不会抛异常（b64decode('') 返回空 bytes，被包装为 Image）。"""
         result = Sender._build_image_component("")
-        # base64.b64decode('') 返回 b''，不会抛异常，Image(file=b'') 是当前合理行为
         assert result is not None
 
     def test_url_string_returns_image(self):
@@ -392,7 +394,7 @@ class TestBuildImageComponent:
         """bytes 应返回 Image 组件。"""
         result = Sender._build_image_component(b"\x89PNG\x0d\x0a\x1a\x0a")
         assert result is not None
-        assert result.file == b"\x89PNG\x0d\x0a\x1a\x0a"
+        assert result.file == "base64://iVBORw0KGgo="
 
     @pytest.mark.asyncio
     async def test_send_image_unsupported_result_error(self):

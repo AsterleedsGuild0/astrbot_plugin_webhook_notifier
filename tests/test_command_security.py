@@ -23,6 +23,7 @@ from astrbot_plugin_webhook_notifier.core.models import ServerConfig
 from astrbot_plugin_webhook_notifier.core.omp import OmpProviderAdapter
 from astrbot_plugin_webhook_notifier.core.providers import ProviderRegistry
 from astrbot_plugin_webhook_notifier.core.registry import EndpointRegistry
+from astrbot_plugin_webhook_notifier.core.sender import Sender
 from astrbot_plugin_webhook_notifier.core.server import WebhookServer
 from astrbot_plugin_webhook_notifier.main import WebhookNotifierPlugin
 
@@ -308,18 +309,6 @@ class WebhookRequest:
         ).encode()
 
 
-class SenderStub:
-    def preflight_private_notification_policy(self, endpoint, target_alias):
-        return None
-
-    async def send_text(
-        self, rendered, endpoint, target_alias, delivery_attempt_callback=None
-    ):
-        if delivery_attempt_callback is not None:
-            delivery_attempt_callback.mark()
-        return [{"ok": True, "name": "default"}]
-
-
 @pytest.mark.asyncio
 async def test_group_verify_then_private_rotate_enables_server_auth(plugin):
     instance, _, data_dir = plugin
@@ -353,7 +342,7 @@ async def test_group_verify_then_private_rotate_enables_server_auth(plugin):
     server = WebhookServer(
         config=ServerConfig(),
         registry=registry,
-        sender=SenderStub(),  # type: ignore[arg-type]
+        sender=Sender(Context()),
         provider_registry=server_provider_registry,
     )
     pending_response = await server._process_request(
