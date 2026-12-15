@@ -52,7 +52,7 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
             },
             {
                 "syntax": "token new group current [名称] [--provider <{providers}>]",
-                "description": "qq_official：验证时绑定当前群。创建 GitHub 私聊或群通知可重复加 --ignore-sender <用户名或 id:数字>",
+                "description": "qq_official：仅限单聊（C2C）申请，验证时绑定当前群。GitHub 私聊或群通知可重复加 --ignore-sender <用户名或 id:数字>",
             },
             {
                 "syntax": "token verify <request_id> <code>",

@@ -29,6 +29,9 @@ class _PrivateEventStub:
     def __init__(self, platform: str = "aiocqhttp") -> None:
         self.platform = platform
         self.unified_msg_origin = f"{platform}:FriendMessage:user"
+        self.message_obj = SimpleNamespace(
+            raw_message=SimpleNamespace(author=SimpleNamespace(user_openid="user"))
+        )
 
     def get_sender_id(self) -> str:
         return "user"

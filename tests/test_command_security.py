@@ -103,6 +103,9 @@ class QQOfficialCommandEvent(CommandEvent):
         self.message_obj = SimpleNamespace(
             raw_message=SimpleNamespace(raw_data=raw_data)
         )
+        if private:
+            self.unified_msg_origin = f"{self.get_platform_id()}:FriendMessage:{sender_id}"
+            self.message_obj.raw_message.author = SimpleNamespace(user_openid=sender_id)
 
     def get_platform_id(self):
         return "qq-bot-a"
@@ -436,8 +439,6 @@ async def test_failed_group_delivery_cannot_activate_and_can_be_deleted(plugin):
     assert "不存在" in (await collect(instance, group))[0].text
     assert not group.sent_chains
     item = QQOfficialCommandEvent("whn token delete delivery-failure", private=True)
-    item.message_obj.raw_message.author = SimpleNamespace(user_openid="c2c-owner")
-    item.unified_msg_origin = "qq-bot-a:FriendMessage:c2c-owner"
     assert "永久删除" in (await collect(instance, item))[0].text
 
 

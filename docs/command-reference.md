@@ -30,7 +30,7 @@
 | `<唤醒词>whn help` | 私聊、群聊 | 所有人 | `aiocqhttp`、`qq_official` | 查看图片或纯文本帮助 |
 | `<唤醒词>whn token new private [名称] [--provider <provider>] [--theme <主题>] [--ignore-sender <账号>]` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 绑定当前私聊；GitHub 仅限 QQ 官方 Bot 单聊（C2C），不支持频道私信 |
 | `<唤醒词>whn token new group <数字群号> [名称] [--provider <omp|opencode|markdown>] [--theme <light|dark>]` | 仅私聊 | 当前用户 | 仅 `aiocqhttp` | 发起预绑定数字群号的群验证 |
-| `<唤醒词>whn token new group current [名称] [--provider <provider>] [--theme <主题>] [--ignore-sender <账号>]` | 仅私聊 | 当前用户 | 仅 `qq_official` | 发起“验证时绑定当前群”的群验证 |
+| `<唤醒词>whn token new group current [名称] [--provider <provider>] [--theme <主题>] [--ignore-sender <账号>]` | 仅单聊（C2C） | 当前用户 | 仅 `qq_official` | 发起“验证时绑定当前群”的群验证，不支持频道私信 |
 | `<唤醒词>whn token move <名称> group <数字群号>` | 仅私聊 | Endpoint owner | 仅 `aiocqhttp` | 申请迁往指定群 |
 | `<唤醒词>whn token move <名称> group current` | 仅单聊（C2C） | Endpoint owner | 仅 `qq_official` | 申请迁往执行验证的普通群 |
 | `<唤醒词>whn token move <名称> private` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 立即迁回本人私聊 |

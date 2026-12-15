@@ -189,9 +189,14 @@ async def whn(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["private", "group current"])
-async def test_creation_rejects_guild_direct_message_and_mismatched_openid(whn, mode):
-    command = f"new {mode} repo --provider github --ignore-sender Me"
+@pytest.mark.parametrize("command", [
+    "new private repo --provider github --ignore-sender Me",
+    "new group current repo --provider github --ignore-sender Me",
+    "new group current repo",
+    "new group current repo --provider omp",
+    "new group current repo --provider opencode",
+])
+async def test_creation_rejects_guild_direct_message_and_mismatched_openid(whn, command):
     guild = event(command)
     guild.message_obj.raw_message = SimpleNamespace(
         author=SimpleNamespace(id="person", username="guild-user"),

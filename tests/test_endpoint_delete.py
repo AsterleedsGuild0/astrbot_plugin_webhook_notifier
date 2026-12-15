@@ -75,6 +75,55 @@ async def test_onebot_group_credential_lifecycle_over_http(whn):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["delete", "revoke"])
+async def test_onebot_verification_cannot_overwrite_reloaded_registry(whn, action):
+    await whn.create("anchor")
+    create = onebot("new group 20002 demo")
+    verify = await apply(whn, create)
+    token = sent_credential(create).removeprefix("Bearer Token: ")
+    scope = ("aiocqhttp", "10001", "demo")
+    address = url(whn, whn.plugin._registry.get_scoped(*scope).path)
+    group = onebot(verify, group="20002")
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def get_group():
+        entered.set()
+        await resume.wait()
+        return SimpleNamespace(group_owner="10001")
+
+    group.get_group = get_group
+    task = asyncio.create_task(reply(whn, group))
+    await asyncio.wait_for(entered.wait(), 2)
+    await reload_plugin(whn)
+    await reply(whn, onebot(f"{action} demo"))
+    snapshot = (whn.path / registry_module.REGISTRY_FILENAME).read_bytes()
+    resume.set()
+    assert "重载" in await asyncio.wait_for(task, 2)
+    assert (whn.path / registry_module.REGISTRY_FILENAME).read_bytes() == snapshot
+    await reload_plugin(whn)
+    assert "不存在" in await reply(whn, onebot(verify, group="20002"))
+    await post(whn, address, token, 404 if action == "delete" else 403)
+
+
+@pytest.mark.asyncio
+async def test_late_delivery_failure_warns_against_deleting_replacement(whn):
+    original = event("new group current repo")
+    replacement = event("new group current repo")
+
+    async def fail_after_recreation(chain):
+        await reply(whn, event("delete repo"))
+        await apply(whn, replacement)
+        raise RuntimeError("late failure")
+
+    original.send = fail_after_recreation
+    summary, warning = await collect(whn.plugin, original)
+    assert whn.record().path not in summary.text
+    assert "同名重建，请忽略" in warning.text and "核对 Endpoint Path" in warning.text
+    assert "token delete repo" in warning.text
+    assert whn.record().token_hash and whn.record().status == "pending_verification"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["expire", "revoke"])
 async def test_unused_credential_cannot_activate_after_expiry_or_revoke(whn, monkeypatch, action):
     await whn.create("anchor")

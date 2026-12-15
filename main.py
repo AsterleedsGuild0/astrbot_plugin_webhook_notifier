@@ -225,7 +225,7 @@ class WebhookNotifierPlugin(Star):
         logger.info("[WebhookNotifier] 插件已初始化")
 
     async def terminate(self) -> None:
-        # Pending username lookups must not write a stale snapshot after reload.
+        # In-flight user and group lookups must not write a stale snapshot after reload.
         self._registry = None
         if self._server:
             await self._server.stop()
@@ -503,8 +503,9 @@ class WebhookNotifierPlugin(Star):
                         if not ready:
                             yield self._plain_text_result(
                                 event,
-                                "群申请凭据交付未完成，不能验证。请核对原申请名称，"
-                                f"在同一 Bot 私聊执行 {commands.short} token delete "
+                                "本次群申请的凭据交付未完成，不能验证。若已同名重建，请忽略此提示。"
+                                "先核对 Endpoint Path，只有仍是本次申请时，才在同一 Bot 私聊执行 "
+                                f"{commands.short} token delete "
                                 f"{item.endpoint_name} 后重新申请。",
                             )
                     elif not sent:
@@ -1070,7 +1071,7 @@ class WebhookNotifierPlugin(Star):
                 f"  {commands.short} token delete <名称>\n\n"
                 "新建群通知：私聊领取凭据，10 分钟内在目标群向同一 Bot 验证，群验证通过后生效。\n"
                 "aiocqhttp：原申请者须在预指定群以群主/管理员身份 verify。\n"
-                "qq_official：目标普通群任一群主/管理员可 verify。\n"
+                "qq_official：仅限 Bot 单聊（C2C）申请，目标普通群任一群主/管理员可 verify。\n"
                 "误绑先 revoke 停止投递，需复用名称再 delete 后重新申请。\n"
                 "改名：所有者私聊原 Bot，URL 和凭据不变。请复制完整 Endpoint Path，不要按名称拼接 URL。\n"
                 "迁移：群验证通过即换绑，迁回本人私聊立即生效，URL 和凭据不变。\n"
@@ -1385,6 +1386,8 @@ class WebhookNotifierPlugin(Star):
                     f"❌ QQ 官方平台用法: {commands.short} "
                     "token new group current [名称]"
                 )
+            if not self._is_qq_c2c(event):
+                return "❌ 请在 QQ 官方 Bot 单聊（C2C）中申请群通知，不支持频道私信。"
             binding_mode = BIND_CURRENT_GROUP
             target_group_id = None
             name_param = " ".join(args[1:]).strip() if len(args) > 1 else ""
@@ -1575,6 +1578,8 @@ class WebhookNotifierPlugin(Star):
         if verified_role is None:
             return "❌ 当前平台无法校验群管理员身份，群聊 token 验证失败。"
 
+        if self._registry is not registry:
+            return "❌ 查询群角色期间插件已重载，请重新验证。"
         try:
             result_status, result_msg, endpoint_name = registry.verify_group_endpoint(
                 owner_platform_id=platform_id,

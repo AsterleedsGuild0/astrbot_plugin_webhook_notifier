@@ -247,7 +247,8 @@ class EndpointRegistry:
                             self._expire_pending_candidate(record, key, pending)
                     if len(pending) != before:
                         self._atomic_write_bytes(
-                            self._serialize(records, quarantine, pending), rollback_bytes=original
+                            self._serialize(records, quarantine, pending),
+                            parent_fsync_required=False,
                         )
             except RegistryLoadError:
                 raise

@@ -221,6 +221,7 @@ async def test_qq_official_private_create_uses_bind_current_without_group_openid
         private=True,
     )
 
+    event.message_obj.raw_message.author = SimpleNamespace(user_openid="stable-user")
     result, credential = await plugin._create_group_pending(event, ["current", "official-group"])
     assert credential.startswith("Bearer Token: ")
 

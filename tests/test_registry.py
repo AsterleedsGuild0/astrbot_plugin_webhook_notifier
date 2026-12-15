@@ -539,6 +539,34 @@ def test_windows_create_delete_and_recreate_without_directory_fsync_warning(
     assert "parent fsync" not in caplog.text
 
 
+@pytest.mark.parametrize("provider", ["markdown", "github"])
+def test_windows_reload_expires_undelivered_group_without_losing_active(
+    tmp_path, monkeypatch, provider
+):
+    registry = EndpointRegistry(tmp_path)
+    active, token = registry.create_private_endpoint(
+        PLATFORM, "owner", "live", f"{PLATFORM}:FriendMessage:owner"
+    )
+    registry.create_group_pending(
+        "qq", "owner", "unfinished", "bind_current_group", None, provider=provider
+    )
+    monkeypatch.setattr(registry_module, "sys", SimpleNamespace(platform="win32"))
+    real_open = os.open
+
+    def windows_open(path, *args, **kwargs):
+        if path == tmp_path:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", windows_open)
+    for _ in range(2):
+        loaded = EndpointRegistry(tmp_path)
+        assert loaded.authenticate_delivery(active.path, f"Bearer {token}").authorized
+        assert loaded.get_scoped("qq", "owner", "unfinished").status == "expired"
+        saved = json.loads((tmp_path / REGISTRY_FILENAME).read_bytes())
+        assert saved["pending"] == {}
+
+
 def test_windows_migration_still_requires_parent_fsync(tmp_path, monkeypatch):
     original = _write_legacy(tmp_path, {"legacy": _legacy_record()})
     monkeypatch.setattr(registry_module, "sys", SimpleNamespace(platform="win32"))
