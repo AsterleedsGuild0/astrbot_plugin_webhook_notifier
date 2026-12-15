@@ -228,6 +228,7 @@ Registry v2 和 v3 都按平台实例隔离用户资产，核心 scope 为：
 
 - 普通用户不能 list、rotate、revoke、delete、认领或按 owner/name 查找；
 - 管理员列表也不展示 quarantine；
+- 跨实例的旧 OMP Endpoint 仍可按原别名向已确认的 OneBot 群投递；QQ 官方群要求归属实例与目标一致，无法确定归属时跳过，需在对应 Bot 上新建并验证 Endpoint；
 - 全局超级管理员可用精确 `revoke-path` 作为 kill switch 关闭投递。
 
 ---

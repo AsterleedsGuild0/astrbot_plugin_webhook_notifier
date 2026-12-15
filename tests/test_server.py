@@ -672,6 +672,21 @@ class TestBuildRenderResponse:
         assert "send_results" in data["data"]
         assert data["data"]["send_results"][0]["error"] == "session_not_found"
 
+    @pytest.mark.parametrize("other_ok", [True, False])
+    def test_preparation_failure_does_not_override_other_targets(self, other_ok):
+        response = WebhookServer._build_render_response(
+            request_id="mixed", provider="omp", event_name="omp.run_finished",
+            render_mode="html_image", requested_render_mode="html_image",
+            fallback_to_text=False, fallback_reason=None,
+            send_results=[
+                {"name": "a", "ok": other_ok, "error": None if other_ok else "send_failed"},
+                {"name": "b", "ok": False, "error": "qq_preparation_failed", "retryable": False},
+            ],
+        )
+        data = json.loads(response.body)["data"]
+        assert data["delivered"] is other_ok
+        assert data["retryable"] is not other_ok
+
     def test_skipped_and_partial_delivery_responses(self):
         skipped = {
             "name": "private",

@@ -4,12 +4,21 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import logging
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
 from PIL import Image
+from astrbot.api.star import Context
+
+from core.models import ServerConfig
+from core.registry import EndpointRegistry
+from core.security import hash_token
+from core.sender import Sender
+from core.server import WebhookServer
 
 from .test_command_security import collect, sent_credential
 from .test_endpoint_move import apply, reload_plugin, reply
@@ -17,10 +26,53 @@ from .test_github_http import BOT, event, whn as whn
 from .test_github_qq import BotHTTP, GROUP, STATE, platform, png_bytes
 from .test_omp_timeline import timeline_envelope
 from .test_omp_v2 import envelope
+from .test_registry import _legacy_record, _write_legacy
+from .test_server import RequestStub, _make_provider_registry
 
 STATE_PATH = GROUP + "/bot_state"
 UPLOAD = GROUP + "/files"
 SEND = GROUP + "/messages"
+
+
+@pytest.mark.asyncio
+async def test_v1_cross_instance_alias_keeps_only_verified_onebot_route(tmp_path):
+    seed = EndpointRegistry(tmp_path)
+    token = "whn_legacy_token"
+    legacy = _legacy_record(
+        token_hash=hash_token(seed.server_secret, token),
+        targets=[
+            {"name": "room", "umo": "one:GroupMessage:123"},
+            {"name": "official", "umo": "two:GroupMessage:group-id"},
+            {"name": "wrong", "umo": "three:GroupMessage:123"},
+        ],
+    )
+    _write_legacy(tmp_path, {"owner\x1flegacy": legacy})
+    registry = EndpointRegistry(tmp_path)
+    record = registry.authenticate_delivery(legacy["path"], f"Bearer {token}").record
+    assert record.management_state == "quarantined_legacy" and not record.owner_platform_id
+    ctx = Context()
+    http = BotHTTP()
+    one = ctx.get_platform_inst("one")
+    ctx.get_platform_inst = {"one": one, "two": platform(http, "two"), "three": one}.get
+    server = WebhookServer(
+        ServerConfig(), registry, Sender(ctx), plugin_config={"render_mode": "text"},
+        provider_registry=_make_provider_registry(),
+    )
+
+    async def post(alias):
+        request = RequestStub("/webhook/" + legacy["path"], token)
+        body = json.dumps(dict(envelope(), target_alias=alias)).encode()
+        request.content_length = len(body)
+        request.read = AsyncMock(return_value=body)
+        response = await server._process_request(request, "legacy-" + alias)
+        assert response.status == 200
+        return json.loads(response.body)["data"]
+
+    assert (await post("room"))["delivered"]
+    assert (await post("official"))["skip_reason"] == "target_scope_mismatch"
+    assert (await post("wrong"))["skip_reason"] == "adapter_capability_unknown"
+    assert [umo for umo, _ in ctx._sent_messages] == ["one:GroupMessage:123"]
+    assert not http.calls
 
 
 @pytest_asyncio.fixture
@@ -128,6 +180,7 @@ async def test_rejection_or_unknown_does_not_resend(group, response, reason, cap
     result = await group.send()
     assert result["message"] == "partial_failure" and not result["data"]["delivered"]
     assert result["data"]["send_results"][0]["error"] == reason
+    assert result["data"]["retryable"] is True
     assert (await group.send())["data"]["skip_reason"] == "idempotency_replay"
     assert group.http.paths == [STATE_PATH, UPLOAD, SEND]
     assert f"reason={reason}" in caplog.text and "message_sent" not in caplog.text
@@ -135,9 +188,17 @@ async def test_rejection_or_unknown_does_not_resend(group, response, reason, cap
 
 
 @pytest.mark.asyncio
-async def test_upload_has_no_send_side_effect_and_releases_claim(group):
-    group.http.responses[UPLOAD] = {"file_uuid": "incomplete"}
-    assert not (await group.send())["data"]["delivered"]
+@pytest.mark.parametrize("response", [
+    {"file_uuid": "incomplete"}, TimeoutError("PRIVATE"), (403, {"code": 304080}),
+])
+async def test_upload_has_no_send_side_effect_and_releases_claim(group, response, caplog):
+    group.http.responses[UPLOAD] = response
+    result = await group.send()
+    assert result["message"] == "partial_failure"
+    assert not result["data"]["delivered"] and not result["data"]["retryable"]
+    (failure,) = result["data"]["send_results"]
+    assert failure["error"] == "qq_preparation_failed" and not failure["retryable"]
+    assert "reason=qq_preparation_failed" in caplog.text and "PRIVATE" not in caplog.text
     group.http.responses[UPLOAD] = {"file_info": "valid"}
     assert (await group.send())["data"]["delivered"]
     assert group.http.paths == [STATE_PATH, UPLOAD, STATE_PATH, UPLOAD, SEND]
@@ -192,18 +253,26 @@ async def test_unsupported_group_image_is_not_mislabeled_as_png(group):
 
     group.server._html_render = render
     result = await group.send()
-    assert not result["data"]["delivered"]
+    assert not result["data"]["delivered"] and not result["data"]["retryable"]
+    assert result["data"]["send_results"][0]["error"] == "qq_preparation_failed"
     assert group.http.paths == [STATE_PATH]
 
 
 @pytest.mark.asyncio
-async def test_adapter_lost_after_main_is_not_an_unsent_skip(group):
+@pytest.mark.parametrize("failure", ["adapter_lost", "upload_failed"])
+async def test_timeline_failure_after_main_is_not_an_unsent_skip(group, failure):
     group.http.block = SEND
     task = asyncio.create_task(group.send(body=timeline_envelope()))
     await asyncio.wait_for(group.http.entered.wait(), 2)
-    del group.platforms[BOT]
+    if failure == "adapter_lost":
+        del group.platforms[BOT]
+    else:
+        group.http.responses[UPLOAD] = {"file_uuid": "incomplete"}
     group.http.resume.set()
     result = await task
     assert result["message"] == "partial_failure" and not result["data"]["delivered"]
+    assert result["data"]["retryable"] is True
     assert (await group.send(body=timeline_envelope()))["data"]["skip_reason"] == "idempotency_replay"
-    assert group.http.paths == [STATE_PATH, UPLOAD, SEND]
+    assert group.http.paths == [STATE_PATH, UPLOAD, SEND] + (
+        [UPLOAD] if failure == "upload_failed" else []
+    )

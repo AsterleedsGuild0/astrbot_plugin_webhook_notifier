@@ -14,7 +14,7 @@ from astrbot.api.message_components import Image, Plain
 from astrbot.api.star import Context
 
 from .models import EndpointRecord, NormalizedEvent, TargetAlias
-from .qq_delivery import QQDelivery, QQRejected, RenderCard, Skipped
+from .qq_delivery import QQDelivery, QQPreparationFailed, QQRejected, RenderCard, Skipped
 
 DeliveryAttemptCallback = Callable[[], None]
 
@@ -137,15 +137,19 @@ class Sender:
         kind, _, openid = suffix.partition(":")
         if endpoint.provider != "omp" or kind != "GroupMessage":
             return None
-        if not platform_id or platform_id != endpoint.owner_platform_id:
+        if not platform_id:
             raise Skipped("target_scope_mismatch")
         platform = self._context.get_platform_inst(platform_id)
-        if platform is None or platform.meta().id != platform_id:
+        meta = platform.meta() if platform is not None else None
+        if meta is None or meta.id != platform_id:
             raise Skipped("adapter_capability_unknown")
-        if platform.meta().name == "aiocqhttp":
+        # v1 跨实例白名单迁移后没有唯一 owner，OneBot 仍按原目标 UMO 投递。
+        if meta.name == "aiocqhttp":
             return None
-        if platform.meta().name != "qq_official":
+        if meta.name != "qq_official":
             raise Skipped("adapter_capability_unknown")
+        if platform_id != endpoint.owner_platform_id:
+            raise Skipped("target_scope_mismatch")
 
         def resolve() -> Any:
             if self._context.get_platform_inst(platform_id) is not platform:
@@ -538,6 +542,16 @@ class Sender:
                 delivery_context=delivery_context,
             )
             return _group_skip(target, str(exc))
+        except QQPreparationFailed:
+            _log_delivery(
+                logger.error, reason="qq_preparation_failed", target_name=target.name,
+                elapsed_ms=int((time.monotonic() - _start) * 1000),
+                delivery_context=delivery_context,
+            )
+            return {
+                "name": target.name, "ok": False,
+                "error": "qq_preparation_failed", "retryable": False,
+            }
         except QQRejected:
             _log_delivery(
                 logger.error, reason="qq_rejected", target_name=target.name,

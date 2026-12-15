@@ -36,6 +36,10 @@ class QQError(Exception):
         super().__init__("QQ API error")
 
 
+class QQPreparationFailed(QQError):
+    """图片准备或上传失败，尚未提交任何群消息。"""
+
+
 class QQRejected(QQError):
     """平台明确返回业务错误或拒绝请求。"""
 
@@ -247,6 +251,11 @@ class QQDelivery:
                 if index:
                     # 主卡已受理，不能把整次投递标为未发送。
                     raise QQError() from exc
+                raise
+            except Exception as exc:
+                # 以本目标首次 /messages 为界，不借用其他目标的 attempted 状态。
+                if not index:
+                    raise QQPreparationFailed() from exc
                 raise
             if not index:
                 mark()

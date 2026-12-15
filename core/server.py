@@ -1323,7 +1323,7 @@ class WebhookServer:
             "fallback_reason": fallback_reason,
             "skipped": bool(skipped_results),
             "rendered": rendered,
-            "retryable": bool(failed_results),
+            "retryable": any(r.get("retryable", True) for r in failed_results),
         }
 
         if skipped_results:
