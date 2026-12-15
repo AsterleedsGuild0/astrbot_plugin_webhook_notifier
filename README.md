@@ -6,9 +6,7 @@ AstrBot Webhook 通知插件：将 GitHub 仓库动态、Oh My Pi（OMP）和 Op
 
 支持 `aiocqhttp` 与 QQ 官方 WebSocket；文本模式无需图片渲染服务，HTML 卡片依赖 AstrBot `html_render` / T2I。
 
-> 推荐使用 QQ 官方 Bot  WebSocket 接入私聊对话：可以直接扫码接入 AstrBot，而且 QQ 官方 Bot 限制了只能和自己私聊，相对不容易被风控。
-
->**[快速开始](#快速开始) · [支持范围](#支持范围) · [提交问题](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/issues)**
+**[安装与配置](#快速开始) · [把 GitHub 仓库动态发到 QQ 群](#接入-github) · [接入 Coding Agent](#接入-coding-agent) · [支持范围](#支持范围) · [提交问题](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/issues)**
 
 ## 效果图
 
@@ -31,7 +29,7 @@ AstrBot Webhook 通知插件：将 GitHub 仓库动态、Oh My Pi（OMP）和 Op
 | --- | --- |
 | Coding Agent 通知 | OMP 运行收束时区分正常、失败、中止和未知，并提醒待处理交互；OpenCode 支持完成、失败、权限与问题通知 |
 | 通用 Markdown 推送 | 从脚本或服务发送构建结果、运维摘要等受限 Markdown 消息 |
-| [GitHub 仓库通知](docs/end-to-end-setup.md#github-仓库通知) | 查看默认分支推送、Issue、PR、评论与审查；QQ 官方 Bot 卡片下的按钮直达原文 |
+| [GitHub 仓库通知](#接入-github) | 查看默认分支推送、Issue、PR、评论与审查；QQ 官方 Bot 卡片下的按钮直达原文 |
 
 - 不必一直盯着终端，在 QQ 中查看结果或等待处理的事项。
 - 按 Endpoint 绑定推送目标，Token 可独立轮换、撤销，不允许调用方任意指定收件人。
@@ -61,11 +59,15 @@ git clone https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier.gi
 
 安装后在 WebUI 加载或重载插件，确认插件列表显示已加载。升级前查看[公共契约](docs/public-contract.md)与[发布说明](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/main/CHANGELOG.md)。
 
-### 2. 最小配置与 Endpoint
+### 2. 配置通知入口
 
 - 进入 **AstrBot WebUI → 插件管理 → Webhook Notifier → 配置**，保持 `enabled: true`。`render_mode` 新安装默认 `html_image`（图片卡片，失败降级纯文本）；未自建 T2I 时图片由 AstrBot 默认的公共渲染服务生成，介意内容外发可改为 `text`。
 - `server` 默认监听 `127.0.0.1:18080`，`base_path` 为 `/webhook`。按部署方式设置 `host`、`port` 与含 base path 的 `public_base_url`；同机可直连，跨主机或公网建议 HTTPS 反向代理。步骤见[端到端部署](docs/end-to-end-setup.md)。
-- 私聊主动通知默认关闭。首次可保留此安全默认值验证 `skipped`；确认平台规则和风险后，才设 `enable_private_notifications: true` 并重载，以验证实际送达。
+- 只向群里推送，无需开启私聊主动通知。要向私聊推送，先确认平台允许，再设 `enable_private_notifications: true` 并重载。
+
+**按消息来源选择下一步：** [GitHub 仓库](#接入-github) 或 [OMP / OpenCode](#接入-coding-agent) 直接跳到对应章节，不用创建下面的 `demo`。
+
+### 3. 用脚本发送 Markdown 消息
 
 在与 Bot 的私聊中执行（`<唤醒词>` 默认是 `/`）：
 
@@ -73,13 +75,9 @@ git clone https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier.gi
 <唤醒词>whn token new private demo
 ```
 
-省略 `--provider` 时创建 `markdown` Endpoint。成功后聊天返回 `Endpoint Path`，Token 通过独立消息交付；Base URL 从认证后的 **Plugin Page** 复制，三者分别保存。Coding Agent 使用下一节的专用 Endpoint。
+省略 `--provider` 时创建 `markdown` Endpoint。成功后聊天返回 `Endpoint Path`，Token 通过独立消息交付；Base URL 从认证后的 **Plugin Page** 复制，三者分别保存。
 
 新建路径为 `u/<UUIDv4>`。请原样复制 `Endpoint Path`，不要按名称拼接 URL。旧地址即使以原名称结尾，改名后也继续使用，不用更新客户端。
-
----
-
-### 3. 发送第一条消息
 
 将以下占位值替换为自己的配置；Token 只放 Header，不拼入 URL：
 
@@ -102,12 +100,74 @@ JSON
 
 ## 接入 GitHub
 
-在 QQ 官方 Bot（WebSocket）单聊（C2C，非频道私信）发送 `/whn token new private repo --provider github`。把 Plugin Page 的 Base URL 与 Endpoint Path 拼成 Payload URL，把单独收到的 **GitHub Secret** 填入仓库 **Settings → Webhooks** 的 Secret 栏，选择 JSON。保存后应收到「已连通」。轮换用 `/whn token rotate repo`，随后立即更新 GitHub。
+**在 QQ 里选接收通知的群，在 GitHub 里选仓库和事件。** 下文的 `repo` 是你给 Endpoint 起的名字，可以换成项目简称。创建时不用填仓库地址，也不需要 GitHub 访问令牌。
 
-- 私聊须开启 `enable_private_notifications`；普通群须通过群验证，且 Bot 具备 `bot_state` 白名单权限。如何选择订阅事件和检查投递结果，见[订阅、验收与排障](docs/end-to-end-setup.md#github-仓库通知)。
-- 公私仓规则相同。私仓内容可能发给群成员和目标会话的 T2I 服务；请核对收件人和会话配置，必要时自建 T2I 或选 `text`。
-- 首次申请 GitHub 通知前请[备份 Registry 与密钥](docs/security-and-operations.md#github-secret-与备份)。含 GitHub 记录的 Registry 需要支持 v3 的插件，旧版无法加载。
-- 图片嵌入 QQ Markdown，同一 Bot 的本次发送结束后删除素材。渲染或上传失败时按 `fallback_to_text` 保留正文和按钮；`text` 直接发送链接。`202` 只表示已入队，重启可能丢失通知。
+### 1. 确认群和仓库权限
+
+- GitHub 通知只支持 **QQ 官方 Bot（WebSocket）**，不支持 OneBot 或 QQ 频道。把 Bot 加入目标群，允许它主动发消息。Bot 还需具备 [`bot_state` 接口权限](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html)。
+- 确认 Bot 的私聊和目标群都启用了 Webhook Notifier。群里实际 @ 机器人发送 `whn status`，应能看到插件状态。没回复时先检查该群在 AstrBot 中绑定的配置。
+- 你需要有权在目标仓库添加 Webhook。请 AstrBot 管理员确认 GitHub 能访问插件的公网 HTTPS 地址，首次接入前[备份 Registry 和密钥](docs/security-and-operations.md#github-secret-与备份)。私仓的标题、评论和提交摘要会发到群里，图片模式还会交给 T2I 服务渲染。
+
+### 2. 绑定 QQ 群
+
+示例中私聊免唤醒，群唤醒词为 `!`。如果你的 Bot 用 `/`，就写成 `/whn …`。**从申请到确认共 10 分钟**，过期需重新申请。
+
+1. **申请人私聊 Bot**，发送下面的命令。`current` 原样保留，不填群号。Bot 会返回请求 ID 和验证码。
+
+   ```text
+   whn token new group current repo --provider github
+   ```
+
+2. **群主或管理员在目标群**用 QQ 的 @ 功能选中同一个 Bot，再发送以下命令。把尖括号和里面的文字一起换成上一步收到的值。在哪个群验证，就绑定哪个群。
+
+   ```text
+   !whn token verify <请求ID> <验证码>
+   ```
+
+3. **原申请人回到同一个 Bot 的私聊**，用同一请求 ID 确认。群里提示验证成功时还没激活，必须完成这一步。
+
+   ```text
+   whn token confirm <请求ID>
+   ```
+
+确认后，保存私聊回复里的 **Endpoint Path** 和另一条消息里的 **GitHub Secret**。不要把 Secret 发到群里。
+
+**只想收私聊？** 开启私聊主动通知后，在官方 Bot 单聊发送 `whn token new private repo --provider github`，无需群验证，直接继续下一步。群聊和私聊都要收时，用不同名称分别创建 Endpoint，在 GitHub 分别添加 Webhook。
+
+### 3. 在目标仓库添加 Webhook
+
+登录 AstrBot WebUI，打开 Webhook Notifier 的 **Plugin Page → 通知模板管理 → Webhook Base URL**，点击「复制」。如果只看到本机地址，请管理员先[配置公网入口](docs/end-to-end-setup.md#配置-webhook-notifier)。
+
+打开要监控的 GitHub 仓库，进入 **Settings → Webhooks → Add webhook**：
+
+| GitHub 字段 | 填写方式 |
+| --- | --- |
+| Payload URL | Base URL 和完整的 Endpoint Path 之间只留一个 `/`。例如 `https://hooks.example.invalid/webhook` 加 `u/<路径标识>`，填 `https://hooks.example.invalid/webhook/u/<路径标识>`。不要重复加 `/webhook`，也不要用 `repo` 猜路径 |
+| Content type | 选择 `application/json` |
+| Secret | 只粘贴私聊中 `GitHub Secret:` 后面的值，不含标签，不放进 URL |
+| SSL verification | 保持 **Enable SSL verification** |
+| Which events would you like to trigger this webhook? | 选择 **Let me select individual events**，按下表勾选 |
+| Active | 保持勾选，点击 **Add webhook** 保存 |
+
+| 想收到的通知 | 勾选的事件 |
+| --- | --- |
+| 默认分支的新提交，不含其他分支和标签 | **Pushes** |
+| Issue 新建、关闭、重开 | **Issues** |
+| Issue 和 PR 下的新对话评论 | **Issue comments** |
+| PR 新建、关闭、合并、重开 | **Pull requests** |
+| 提交 PR 审查、在代码行上新增评论 | **Pull request reviews** 和 **Pull request review comments** |
+
+### 4. 确认群里收到了通知
+
+保存后 GitHub 会发送 `ping`。群里应出现带仓库名的「已连通」通知。再用未被忽略的账号给已有 Issue 新增一条评论，检查通知里的评论摘要和「查看评论」按钮。**自己的账号也能测**，前提是勾选了 **Issue comments**。
+
+没收到时，在该 Webhook 的 **Recent Deliveries** 打开对应请求，查看 **Response**：
+
+- `401`：核对 Secret。如果遗失，私聊发送 `whn token rotate repo`，立即把新值填回 GitHub，旧值随即失效。
+- `200 skipped`：查看 `data.skip_reason`。常见原因是非默认分支、事件动作不支持、忽略名单命中或重复投递。
+- `202 accepted`：插件已排队，不代表 QQ 已收到。检查群里是否允许主动消息、Bot 是否有 `bot_state` 权限。排障后可用 **Redeliver** 手动重投；同一投递完成后有 [10 分钟去重期](docs/public-contract.md#github-仓库-webhook)。
+
+更多选项见[订阅与排障](docs/end-to-end-setup.md#github-仓库通知)和[命令参考](docs/command-reference.md#qq_official-普通群双通道流程)。
 
 ## 接入 Coding Agent
 

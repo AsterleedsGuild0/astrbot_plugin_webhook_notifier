@@ -7,7 +7,7 @@
 1. 确认接收权限。私聊需要管理员开启 `enable_private_notifications`，且用户允许主动消息。普通群需 Bot 有 [bot_state 白名单](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html)；该接口目前限制 30 QPM，`11253` 表示无权限。群管理员批准 Endpoint 不会授予接口权限。
 2. [备份 Registry 和密钥](security-and-operations.md#github-secret-与备份)后，在 Bot 单聊（C2C，非频道私信）执行 `/whn token new private repo --provider github`。群通知也从单聊发起，改用 `/whn token new group current team --provider github`，让群主或管理员在目标群执行提示中的 `verify`，原申请者回到同一 Bot 单聊 `confirm`。如需过滤，可在创建命令后重复追加 `--ignore-sender example-user`。私聊和群分别创建 Endpoint 时，在 GitHub 分别配置 Webhook。
 3. 在仓库 **Settings → Webhooks → Add webhook** 中，Payload URL 填 Base URL 加 `/` 和原样复制的 Endpoint Path，不要按名称拼接。Content type 推荐 `application/json`，也支持表单 `payload`。Secret 填独立私聊消息中 `GitHub Secret: ` 后的值，不放入 URL。保留 SSL 校验，按需勾选 Pushes、Issues、Issue comments、Pull requests、Pull request reviews、Pull request review comments，启用并保存。具体动作见[事件表](public-contract.md#github-仓库-webhook)。
-4. 在 Recent Deliveries 核对 `ping` 与 QQ「已连通」。用未被忽略的另一账号新增 Issue 评论，检查私聊和测试群的仓库名、编号、评论人、摘录。点击「查看评论」与「查看议题」，确认分别定位评论和整条 Issue。素材清理后换设备查看原消息，确认图片仍可见。
+4. 在 Recent Deliveries 核对 `ping`，确认目标会话收到「已连通」。订阅了 **Issue comments** 时，用未被该 Endpoint 忽略的账号（可以是自己的账号）在已有 Issue 下新增评论，检查仓库名、编号、评论人和摘录。点击「查看评论」与「查看议题」，确认分别定位评论和整条 Issue。使用图片模式时，可换设备查看原消息，确认图片仍可见。
 5. 更换 Secret：在原 Bot 私聊执行 `/whn token rotate repo`，立即把新 Secret 填回 GitHub。旧值立即失效，轮换期间的失败请求需在 GitHub 手工重投。只改名无需修改 GitHub 配置；删除后同名重建须同时更新 Payload URL 和 Secret。
 
 **只忽略自己触发的通知**：找到自己触发的 Webhook 请求，在 Recent Deliveries 中读取 `sender.id`，然后在原 Bot 单聊发送 `/whn token ignore repo add id:12345`，把 `12345` 换成实际 ID。改名不影响匹配。已有按登录名过滤的规则时，可[查看和单独移除旧规则](command-reference.md#github-忽略名单)。
