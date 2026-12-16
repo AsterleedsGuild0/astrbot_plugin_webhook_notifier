@@ -8,11 +8,77 @@ import pytest
 from PIL import Image
 
 from core.models import ServerConfig
-from core.renderer import prepare_subagent_timeline, render_html_default, render_subagent_timeline, render_text_default
+from core.omp_layout import main_pages
+from core.renderer import (
+    DEFAULT_HTML_TEMPLATE, prepare_subagent_timeline, render_html_data,
+    render_html_default, render_subagent_timeline, render_text_default,
+)
 from core.server import WebhookServer
+from core.template_registry import ActiveTemplate, BUILT_IN_ID, BUILT_IN_WIDTH
+from tests.test_omp_signals import extended
 from tests.test_omp_timeline import timeline_envelope
-from tests.test_omp_v2 import parse
+from tests.test_omp_v2 import envelope, parse
 from tests.test_server import FakeRegistry, FakeSender, _make_endpoint
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("theme", ["light", "dark"])
+async def test_long_question_keeps_numbering_multi_and_recommendation(theme):
+    body = envelope("action_required")
+    body["interaction"].update(questionCount=1, questions=[{
+        "text": "哪个方案适合当前工作区？" + "说明" * 110, "multi": True,
+        "options": [{"label": f"方案{i}", "description": "步骤与成本" * 38,
+                     **({"recommended": True} if i == 6 else {})} for i in range(1, 9)],
+    }])
+    pages = []
+
+    async def capture(_, data, *, options, **kwargs):
+        assert options["full_page"] and options["viewport_height"] < options["viewport_width"]
+        pages.append(data["rendered_html"].split("<body>")[1])
+        return b"\x89PNG\r\n\x1a\n"
+
+    server = WebhookServer(ServerConfig(), FakeRegistry(), FakeSender(), capture)
+    template = ActiveTemplate(BUILT_IN_ID, "", DEFAULT_HTML_TEMPLATE, BUILT_IN_WIDTH, 0, "")
+    event = parse(body)
+    await server._render_image_attempt(event, template, "long-ask", theme=theme)
+    assert len(pages) > 1 and "哪个方案" in pages[0]
+    assert all("问题 1（续）" in page and "可多选" in page for page in pages[1:])
+    html = "".join(pages)
+    assert html.count("步骤与成本" * 38) == 8 and html.count(">推荐<") == 1
+    assert '方案6<span class="action-option-tag">推荐</span>' in html
+    for i in range(1, 9):
+        assert html.count(f"方案{i}") == 1
+        assert html.count(f'class="action-option-number">{i}</div>') == 1
+    assert [html.index(f"方案{i}") for i in range(1, 9)] == sorted(html.index(f"方案{i}") for i in range(1, 9))
+
+
+@pytest.mark.asyncio
+async def test_custom_omp_template_keeps_all_questions_in_one_render():
+    body = envelope("action_required")
+    body["interaction"].update(questionCount=4, questions=[{"text": str(i) + "问" * 290} for i in range(4)])
+    seen = []
+
+    async def capture(_, data, *, options, **kwargs):
+        seen.append((options["viewport_width"], data["rendered_html"]))
+        return b"\x89PNG\r\n\x1a\n"
+
+    server = WebhookServer(ServerConfig(), FakeRegistry(), FakeSender(), capture)
+    template = ActiveTemplate("user", "", "{% for b in event.action_view.blocks %}{{ b.text }}{% endfor %}", 900, 1, "")
+    await server._render_image_attempt(parse(body), template, "custom")
+    [(width, html)] = seen
+    assert width == 900 and html.endswith("".join(q["text"] for q in body["interaction"]["questions"]))
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_long_run_preserves_fields_and_pending_items_in_order(status):
+    body = extended(status)
+    body["signals"]["todo"]["pending"] = [str(i) + "待办详情" * 29 for i in range(8)]
+    data = render_html_data(parse(body))["event"]
+    pages = main_pages(data, BUILT_IN_WIDTH)
+    assert len(pages) > 1
+    fields = [f for page in pages for f in page["fields"]]
+    assert [f for f in fields if f["label"] != "未完成待办"] == data["fields"][:-1]
+    assert "".join(f["value"] for f in fields if f["label"] == "未完成待办") == data["fields"][-1]["value"]
 
 
 def mixed_event():

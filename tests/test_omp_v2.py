@@ -219,13 +219,21 @@ def test_ask_mixed_single_and_multi_select_rendering_and_html_form_wire_shape():
 
 def test_image_caption_names_status_session_and_pending_action():
     assert render_image_caption(parse(envelope("completed"))) == "【已完成】测试会话"
-    assert render_image_caption(parse(envelope("action_required"))) == "【待处理】测试会话 · 等待问题回答"
+    action = parse(envelope("action_required"))
+    assert render_image_caption(action) == "【待回答】测试会话"
+    assert render_image_caption(action, built_in=False) == "【待处理】测试会话 · 等待问题回答"
 
     body = envelope("action_required")
     body["session"]["name"] = "很长的会话名" * 16
     caption = render_image_caption(parse(body))
-    assert len(caption) == 60
-    assert caption.startswith("【待处理】很长的会话名") and caption.endswith("… · 等待问题回答")
+    assert caption == "【待回答】很长的会话名很长的会…"
+    body["session"]["name"] = "release migration candidate testing"
+    english = render_image_caption(parse(body))
+    body["session"]["name"] = "release 迁移计划和验证进度跟踪"
+    mixed = render_image_caption(parse(body))
+    assert english.startswith("【待回答】release migration") and english.endswith("…")
+    assert mixed.startswith("【待回答】release 迁移") and mixed.endswith("…")
+    assert len(caption) < len(mixed) < len(english)
 
 
 

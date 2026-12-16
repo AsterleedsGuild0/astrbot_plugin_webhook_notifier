@@ -214,6 +214,25 @@ class TestSendImages:
         assert chain.get_use_t2i() is False
 
     @pytest.mark.asyncio
+    async def test_omp_page_failure_stops_only_that_target_and_respects_chain_limit(self):
+        ctx = Context()
+        calls = []
+
+        async def send(umo, chain):
+            calls.append((umo, [getattr(part, "file", None) or part.text for part in chain.chain]))
+            return len(calls) != 2
+
+        ctx.send_message = send
+        endpoint = _make_endpoint([TargetAlias("a", "test:Msg:1"), TargetAlias("b", "test:Msg:2")])
+        first, second, third, timeline = [f"https://example.com/{i}.png" for i in range(4)]
+        results = await Sender(ctx).send_omp_pages([first, second, third], timeline, endpoint, caption="预览")
+        assert [result["ok"] for result in results] == [False, True]
+        assert calls == [
+            ("test:Msg:1", [first]), ("test:Msg:1", [second]),
+            ("test:Msg:2", [first]), ("test:Msg:2", [second]), ("test:Msg:2", ["预览", third, timeline]),
+        ]
+
+    @pytest.mark.asyncio
     async def test_caption_leads_the_single_message_once(self):
         ctx = Context()
         sender = Sender(ctx)

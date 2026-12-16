@@ -31,7 +31,7 @@
 
 - `skipped`、`delivered=false`：未发消息。`bot_state_forbidden` 表示缺少上述权限，`proactive_messages_disabled` 表示禁止主动推送，`adapter_changed` 表示本次投递期间实例已更换。
 - `partial_failure`：查看对应目标的 `send_results`。`qq_preparation_failed` 表示首条群消息尚未提交，图片准备或上传失败（包括缺少 `file_info`），该目标 `retryable=false`。`qq_rejected` 表示 QQ 明确拒绝；提交后超时或缺少消息 ID 记为 `send_failed`，不能推断客户端是否收到。多目标中仅有准备失败不会令整次响应 `retryable=true`。不要换事件 ID 补发。
-- `message_sent` 表示[群消息接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)返回了有效消息 ID，不是客户端已读回执。主卡和预览文字一起发送；有时间线附图时再发一条图片。若附图失败，主卡可能已经送达，不重发主卡。
+- `message_sent` 表示[群消息接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)已为该目标的每条消息返回有效 ID，不是客户端已读回执。内置主卡按页码顺序发送，每条一图，只有最后一页带预览文字；时间线附图随后单独发送。中途失败会停止向该目标发送，返回 `partial_failure`，不重发已受理的页面，也不补发文本。
 
 ---
 

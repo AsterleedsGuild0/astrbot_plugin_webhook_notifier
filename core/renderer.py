@@ -1128,6 +1128,28 @@ DEFAULT_HTML_TEMPLATE = """\
     .action-extras { margin: 20px 0 0; padding: 0; list-style: none; color: var(--action-detail); font-size: 18px; line-height: 1.55; }
     .action-extras li { overflow-wrap: anywhere; word-break: break-word; white-space: pre-wrap; }
     .action-footer { margin: 22px 0 0; color: var(--action-label); font-size: 16px; }
+    {% if event.compact|default(false) %}
+    .action-band { padding: 12px 24px; }
+    .action-body, .card-inner { padding: 16px 24px; }
+    .action-meta { margin-top: 4px; }
+    .action-block, .action-block + .action-block { margin-top: 12px; padding: 12px 16px; }
+    .action-options, .action-footer, .action-extras { margin-top: 10px; }
+    .action-option { padding: 8px 12px; }
+    .action-option + .action-option { margin-top: 6px; }
+    .action-option-tag { white-space: nowrap; }
+    .action-extras { display: flex; flex-wrap: wrap; column-gap: 20px; }
+    .action-extras li, .action-block-head span { min-width: 0; }
+    .topbar { margin-bottom: 8px; }
+    .section-label { margin-top: 12px; }
+    .field { table-layout: fixed; }
+    .fields { margin-top: 12px; }
+    .field-name, .field-value { padding: 5px 12px; }
+    .field-name { width: 156px; }
+    .meta { margin-top: 10px; padding-top: 8px; }
+    .page-number { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 19px; }
+    .action-band .page-number { color: var(--band-muted); }
+    .topbar .page-number { padding-left: 16px; color: var(--muted); }
+    {% endif %}
   </style>
 </head>
 <body>
@@ -1154,6 +1176,7 @@ DEFAULT_HTML_TEMPLATE = """\
     <div class="action-band">
       <div class="action-headline">{{ action.headline|e }}</div>
       {% if action.elapsed %}<div class="action-elapsed">已运行 {{ action.elapsed|e }}</div>{% endif %}
+      {% if event.page_label|default('') %}<span class="page-number">{{ event.page_label|e }}</span>{% endif %}
     </div>
     <div class="action-body">
       <h1>{{ action.session|e }}</h1>
@@ -1171,7 +1194,7 @@ DEFAULT_HTML_TEMPLATE = """\
         <ol class="action-options{% if block.multi %} action-options-multi{% endif %}">
           {% for option in block.options %}
           <li class="action-option{% if option.recommended %} action-option-recommended{% endif %}">
-            <div class="action-option-number">{{ loop.index }}</div>
+            <div class="action-option-number">{{ loop.index + block.offset|default(0) }}</div>
             <div class="action-option-main">
               <div class="action-option-label">{{ option.label|inline_code }}{% if option.recommended %}<span class="action-option-tag">推荐</span>{% endif %}</div>
               {% if option.description %}<div class="action-option-description">{{ option.description|inline_code }}</div>{% endif %}
@@ -1199,6 +1222,7 @@ DEFAULT_HTML_TEMPLATE = """\
       <div class="topbar">
         <div class="source-wrap">
           <span class="eyebrow">来源：{{ source|e }}</span>
+          {% if event.page_label|default('') %}<span class="page-number">{{ event.session_hint|default('')|e }}　{{ event.page_label|e }}</span>{% endif %}
         </div>
         <div class="status-wrap">
           <span class="status-badge status-{{ status_tone }}">{{ status_display|e }}</span>
@@ -1213,8 +1237,8 @@ DEFAULT_HTML_TEMPLATE = """\
       <div class="summary">{{ summary|inline_code }}</div>
       {% endif %}
 
-      {% if event.provider != 'markdown' %}
-      <div class="section-label">详细信息</div>
+      {% if event.provider != 'markdown' and (event.fields or not event.page_label|default('')) %}
+      {% if not event.compact|default(false) %}<div class="section-label">详细信息</div>{% endif %}
       <ul class="fields">
         {% set visible_count = namespace(value=0) %}
         {% if event.fields %}
@@ -4813,14 +4837,15 @@ def render_html_default(
 
 
 def render_image_caption(
-    event: NormalizedEvent, display_context: DisplayContext | None = None
+    event: NormalizedEvent, display_context: DisplayContext | None = None, *, built_in: bool = True
 ) -> str:
-    """图片消息前的单行文字，与卡片共用展示副本，不依赖当前模板。"""
+    """图片消息前的单行文字，与卡片共用展示副本。"""
 
     return build_image_caption(
         build_display_event_data(
             event.to_dict(), flatten_source=True, display_context=display_context
-        )
+        ),
+        built_in=built_in,
     )
 
 

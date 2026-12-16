@@ -24,6 +24,7 @@ from .test_command_security import sent_credential
 from .test_endpoint_move import apply, reload_plugin, reply
 from .test_github_http import BOT, event, whn as whn
 from .test_github_qq import BotHTTP, GROUP, STATE, platform, png_bytes
+from .test_omp_signals import SIGNALS
 from .test_omp_timeline import timeline_envelope
 from .test_omp_v2 import envelope
 from .test_registry import _legacy_record, _write_legacy
@@ -243,6 +244,80 @@ async def test_timeline_follows_main_once_without_caption(group, main_ext, timel
     main, timeline = group.http.messages
     assert main["content"] and "content" not in timeline
     assert main["msg_type"] == timeline["msg_type"] == 7
+
+
+def paged_ask():
+    body = envelope("action_required")
+    body["interaction"].update(questionCount=3, questions=[
+        {"text": f"第{i}题选什么？", "options": [
+            {"label": f"题{i}选项{n}", "description": "保留发布记录并通知项目成员"}
+            for n in range(4)
+        ]} for i in range(1, 4)
+    ])
+    return body
+
+
+@pytest.mark.asyncio
+async def test_main_pages_keep_questions_together_and_preview_last(group):
+    async def render(tmpl, data, **kwargs):
+        group.html.append(data["rendered_html"])
+        return group.png + bytes([len(group.html)])
+
+    group.server._html_render = render
+    result = await group.send(body=paged_ask())
+    assert result["message"] == "ok" and result["data"]["delivered"]
+    assert len(group.html) == 3
+    for i, html in enumerate(group.html, 1):
+        assert f"{i} / 3" in html and f"第{i}题" in html
+        assert all(f"题{i}选项{n}" in html for n in range(4))
+    uploads = [opts["json"] for _, path, opts in group.http.calls if path == UPLOAD]
+    assert [base64.b64decode(item["file_data"]) for item in uploads] == [
+        group.png + bytes([i]) for i in range(1, 4)
+    ]
+    assert all(item["file_name"] == "notification.png" for item in uploads)
+    assert [msg.get("content") for msg in group.http.messages] == [None, None, "【待回答】测试会话"]
+    assert all(msg["msg_type"] == 7 for msg in group.http.messages)
+
+
+@pytest.mark.asyncio
+async def test_paged_run_keeps_one_separate_timeline(group):
+    result = await group.send(body=dict(timeline_envelope(), signals=SIGNALS))
+    assert result["data"]["delivered"]
+    uploads = [opts["json"]["file_name"] for _, path, opts in group.http.calls if path == UPLOAD]
+    assert len(uploads) >= 3
+    assert uploads == ["notification.png"] * (len(uploads) - 1) + ["timeline.png"]
+    assert [i for i, msg in enumerate(group.http.messages) if "content" in msg] == [len(uploads) - 2]
+
+
+@pytest.mark.asyncio
+async def test_later_page_failure_never_replays_accepted_page(group):
+    group.http.block = SEND
+    task = asyncio.create_task(group.send(body=paged_ask()))
+    await asyncio.wait_for(group.http.entered.wait(), 2)
+    group.http.responses[UPLOAD] = {}
+    group.http.resume.set()
+    result = await task
+    assert result["message"] == "partial_failure" and not result["data"]["delivered"]
+    assert result["data"]["send_results"][0]["error"] == "send_failed"
+    assert (await group.send(body=paged_ask()))["data"]["skip_reason"] == "idempotency_replay"
+    assert group.http.paths == [STATE_PATH, UPLOAD, SEND, UPLOAD]
+
+
+@pytest.mark.asyncio
+async def test_later_render_failure_sends_only_complete_fallback(group):
+    async def render(tmpl, data, **kwargs):
+        group.html.append(data["rendered_html"])
+        if len(group.html) == 2:
+            raise RuntimeError("render failed")
+        return group.png
+
+    group.server._html_render = render
+    result = await group.send(body=paged_ask())
+    assert result["data"]["render_mode"] == "text"
+    assert group.http.paths == [STATE_PATH, SEND]
+    [message] = group.http.messages
+    assert message["msg_type"] == 0
+    assert all(f"第{i}题" in message["content"] for i in range(1, 4))
 
 
 @pytest.mark.asyncio

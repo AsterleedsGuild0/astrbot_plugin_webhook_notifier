@@ -375,6 +375,39 @@ class Sender:
         image_values = list(image_results)
         if not 1 <= len(image_values) <= 2:
             return [{"name": None, "ok": False, "error": "invalid_image_count"}]
+        return await self._send_image_chains(
+            image_values, 0, endpoint, target_alias, delivery_attempt_callback, delivery_context, caption
+        )
+
+    async def send_omp_pages(
+        self,
+        pages: Sequence[str | bytes],
+        timeline: str | bytes | None,
+        endpoint: EndpointRecord,
+        target_alias: str | None = None,
+        delivery_attempt_callback: DeliveryAttemptTracker | None = None,
+        delivery_context: DeliveryContext | None = None,
+        caption: str = "",
+    ) -> list[dict[str, Any]]:
+        """续页各用一条消息链；末页带预览和可选附图，仍然每链至多两图。"""
+        if endpoint.provider != "omp" or isinstance(pages, (str, bytes)) or len(pages) < 2:
+            return [{"name": None, "ok": False, "error": "invalid_image_count"}]
+        images = [*pages, timeline] if timeline is not None else pages
+        return await self._send_image_chains(
+            images, len(pages) - 1, endpoint, target_alias,
+            delivery_attempt_callback, delivery_context, caption,
+        )
+
+    async def _send_image_chains(
+        self,
+        image_values: Sequence[str | bytes],
+        last_page: int,
+        endpoint: EndpointRecord,
+        target_alias: str | None,
+        delivery_attempt_callback: DeliveryAttemptCallback | DeliveryAttemptTracker | None,
+        delivery_context: DeliveryContext | None,
+        caption: str,
+    ) -> list[dict[str, Any]]:
 
         targets = _resolve_targets(endpoint, target_alias)
         if not targets:
@@ -417,13 +450,20 @@ class Sender:
         message_chain = MessageChain()
         if caption:
             message_chain.chain.append(Plain(caption))
-        message_chain.chain.extend(images)
+        message_chain.chain.extend(images[last_page:])
         message_chain.use_t2i(False)
+        preceding = []
+        for index in range(last_page):
+            chain = MessageChain()
+            chain.chain.append(images[index])
+            chain.use_t2i(False)
+            preceding.append(chain)
 
         results: list[dict[str, Any]] = []
         for tgt in targets:
             result = await self._send_to_target(
-                endpoint, tgt, message_chain, delivery_attempt_callback, delivery_context
+                endpoint, tgt, message_chain, delivery_attempt_callback, delivery_context,
+                preceding=preceding,
             )
             results.append(result)
 
@@ -487,6 +527,8 @@ class Sender:
         | DeliveryAttemptTracker
         | None = None,
         delivery_context: DeliveryContext | None = None,
+        *,
+        preceding: Sequence[MessageChain] = (),
     ) -> dict[str, Any]:
         """发送消息到单个目标。
 
@@ -511,12 +553,18 @@ class Sender:
             group, expires = plan or (self._omp_group(endpoint, target), None)
             if group is not None:
                 await group.send_omp(
-                    target, message_chain, lambda: _mark_attempt(delivery_attempt_callback), expires
+                    target, message_chain, lambda: _mark_attempt(delivery_attempt_callback), expires,
+                    preceding=preceding,
                 )
                 sent = True
             else:
                 _mark_attempt(delivery_attempt_callback)
-                sent = await self._context.send_message(target.umo, message_chain)
+                for page in preceding:
+                    sent = await self._context.send_message(target.umo, page)
+                    if not sent:
+                        break
+                else:
+                    sent = await self._context.send_message(target.umo, message_chain)
             elapsed_ms = int((time.monotonic() - _start) * 1000)
             if not sent:
                 _log_delivery(

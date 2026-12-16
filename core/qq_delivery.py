@@ -9,7 +9,7 @@ import io
 import re
 import ssl
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -225,12 +225,13 @@ class QQDelivery:
 
     async def send_omp(
         self, target: TargetAlias, chain: MessageChain, mark: Callable[[], None],
-        expires: float | None,
+        expires: float | None, *, preceding: Sequence[MessageChain] = (),
     ) -> None:
-        """普通群富媒体每条只支持一张图。预览只跟主卡，时间线单独发一次。"""
+        """普通群富媒体每条只支持一张图。预览只跟主卡末页，时间线单独发一次。"""
         resource = _group_resource(target)
         caption = "".join(part.text for part in chain.chain if isinstance(part, Plain))
-        images = [part for part in chain.chain if isinstance(part, Image)]
+        images = [page.chain[0] for page in preceding]
+        images.extend(part for part in chain.chain if isinstance(part, Image))
         for index, image in enumerate(images or [None]):
             try:
                 expires = await self.check_group(target, expires)
@@ -243,7 +244,7 @@ class QQDelivery:
                         "POST", resource + "/files",
                         {
                             "file_type": 1,
-                            "file_name": _omp_image_name(encoded, timeline=index > 0),
+                            "file_name": _omp_image_name(encoded, timeline=index > len(preceding)),
                             "file_data": encoded,
                             "srv_send_msg": False,
                         },
@@ -252,7 +253,7 @@ class QQDelivery:
                     if not isinstance(info, str) or not info.strip():
                         raise QQError()
                     body = {"msg_type": 7, "media": {"file_info": info}}
-                    if caption:
+                    if caption and index == len(preceding):
                         body["content"] = caption
                     expires = await self.check_group(target, expires)
                 self._check(target)
@@ -271,7 +272,6 @@ class QQDelivery:
             response = await self._request_ready("POST", resource + "/messages", body)
             if not isinstance(response.get("id"), str) or not response["id"].strip():
                 raise QQError()
-            caption = ""
 
     async def _upload(self, image: str | bytes) -> str:
         data, width, height = await asyncio.to_thread(_png, image)

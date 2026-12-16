@@ -15,6 +15,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .models import DisplayContext
+from .omp_layout import short_name
 
 
 DEFAULT_DISPLAY_TIMEZONE = "Asia/Shanghai"
@@ -149,11 +150,11 @@ def status_label(status: Any) -> str:
 IMAGE_CAPTION_MAX_CHARS = 60
 
 
-def build_image_caption(data: dict[str, Any]) -> str:
+def build_image_caption(data: dict[str, Any], *, built_in: bool = True) -> str:
     """图片前的单行摘要：通知栏、手表和会话列表预览只能显示这一行文字。
 
     `data` 是 `build_display_event_data()` 的结果；仅已知状态加【】前缀，
-    会话名优先、缺失时用标题，待处理卡追加摘要。超长时只截会话名，保留状态与摘要。
+    会话名优先、缺失时用标题。OMP 内置卡合并待处理提示，其他卡保留原摘要。
     """
 
     status = _STATUS_LABELS.get(str(data.get("status") or "").strip().lower(), "")
@@ -174,6 +175,11 @@ def build_image_caption(data: dict[str, Any]) -> str:
         "",
     )
     name = " ".join((name or str(data.get("title") or "")).split())
+    if built_in and data.get("provider") == "omp":
+        # 预览只留一条状态，不在会话名后再重复待处理提示。
+        status = {"等待问题回答": "待回答", "等待工具审批": "待审批", "等待计划审阅": "待审阅"}.get(headline, status)
+        prefix = f"【{status}】" if status else ""
+        return prefix + short_name(name, 16 - len(prefix))
     suffix = f" · {headline}" if headline and name else headline
     budget = max(1, IMAGE_CAPTION_MAX_CHARS - len(prefix) - len(suffix))
     if len(name) > budget:

@@ -32,6 +32,7 @@ from .notification_policy import (
     should_filter_by_duration,
     should_notify,
 )
+from .omp_layout import main_pages
 from .providers import ProviderError, ProviderRegistry, ProviderRegistryError
 from .registry import EndpointRegistry
 from .renderer import (
@@ -543,7 +544,7 @@ class WebhookServer:
         )
         width = 780 if isinstance(event, GitHubEvent) and event.comment_body else 812
         template = ActiveTemplate(BUILT_IN_ID, "Built-in", github_card_template(), width, 0, "")
-        image, _ = await self._render_image_attempt(event, template, "github", umo=umo)
+        [image] = await self._render_image_attempt(event, template, "github", umo=umo)
         return image
 
     async def _dispatch_event(
@@ -921,13 +922,11 @@ class WebhookServer:
                     BUILT_IN_ID, "Built-in", DEFAULT_HTML_TEMPLATE, 812, 0, ""
                 )
             )
-        image_result: Any = None
-        render_options: dict[str, Any] = {}
         failure_reason = "render_failed"
         prepared_timeline = prepare_subagent_timeline(event)
         for template in attempts:
             try:
-                image_result, render_options = await self._render_image_attempt(
+                pages = await self._render_image_attempt(
                     event, template, request_id, prepared_timeline, endpoint.theme
                 )
                 break
@@ -974,7 +973,9 @@ class WebhookServer:
             endpoint_name=endpoint.name,
         )
         try:
-            caption = render_image_caption(event, self._display_context)
+            caption = render_image_caption(
+                event, self._display_context, built_in=template.id == BUILT_IN_ID
+            )
         except Exception as exc:
             # 文字只是预览辅助；生成失败时仍发送图片，不阻塞投递。
             caption = ""
@@ -982,27 +983,21 @@ class WebhookServer:
                 f"[WebhookNotifier] request_id={request_id} "
                 f"reason=image_caption_failed type={_safe_exception_type(exc)}"
             )
+
+        async def send(attachment: Any) -> list[dict[str, Any]]:
+            if len(pages) > 1:
+                return await self._send_with_attempt_tracker(
+                    "send_omp_pages", pages, attachment, endpoint, target_alias,
+                    tracker=tracker, delivery_context=dc, caption=caption,
+                )
+            return await self._send_with_attempt_tracker(
+                "send_image" if attachment is None else "send_images",
+                pages[0] if attachment is None else [pages[0], attachment],
+                endpoint, target_alias, tracker=tracker, delivery_context=dc, caption=caption,
+            )
+
         try:
-            if timeline_image is None:
-                send_results = await self._send_with_attempt_tracker(
-                    "send_image",
-                    image_result,
-                    endpoint,
-                    target_alias,
-                    tracker=tracker,
-                    delivery_context=dc,
-                    caption=caption,
-                )
-            else:
-                send_results = await self._send_with_attempt_tracker(
-                    "send_images",
-                    [image_result, timeline_image],
-                    endpoint,
-                    target_alias,
-                    tracker=tracker,
-                    delivery_context=dc,
-                    caption=caption,
-                )
+            send_results = await send(timeline_image)
         except Exception as exc:
             logger.error(
                 f"[WebhookNotifier] request_id={request_id} "
@@ -1038,15 +1033,7 @@ class WebhookServer:
                     "reason=image_construction_failed action=main_image_only"
                 )
                 try:
-                    send_results = await self._send_with_attempt_tracker(
-                        "send_image",
-                        image_result,
-                        endpoint,
-                        target_alias,
-                        tracker=tracker,
-                        delivery_context=dc,
-                        caption=caption,
-                    )
+                    send_results = await send(None)
                 except Exception as exc:
                     logger.error(
                         f"[WebhookNotifier] request_id={request_id} "
@@ -1190,24 +1177,40 @@ class WebhookServer:
         theme: str = DEFAULT_CARD_THEME,
         *,
         umo: str | None = None,
-    ) -> tuple[Any, dict[str, Any]]:
-        """完成单个模板的生成、截图、校验与 trim，不发送。"""
+    ) -> list[str | bytes]:
+        """所有主卡页都准备成功后再进入发送阶段，避免中途渲染失败而重复通知。"""
         if not self._html_render:
             _raise_render_failure("html_render_not_available", "HTML 渲染不可用")
         try:
             event_data = render_html_data(
                 event, self._display_context, prepared_timeline, theme
             )["event"]
-            rendered_html = render_html_template(template.content, event_data)
+            builtin_omp = event.provider == "omp" and template.id == BUILT_IN_ID
+            pages = main_pages(event_data, template.canvas_width) if builtin_omp else [event_data]
         except Exception as exc:
             _raise_render_failure("template_render_failed", "HTML 模板渲染失败", exc)
         render_options = self._get_render_options()
         render_options["viewport_width"] = template.canvas_width
+        if builtin_omp:
+            render_options.update(viewport_height=160, full_page=True)
         if event.provider == "github":
             # 评论标题图可能只有一行标题，让 full_page 按内容撑开。
             height = 160 if isinstance(event, GitHubEvent) and event.comment_body else 240
             render_options.update(type="png", viewport_height=height, full_page=True)
             render_options.pop("quality", None)
+        images = []
+        for page in pages:
+            try:
+                html = render_html_template(template.content, page)
+            except Exception as exc:
+                _raise_render_failure("template_render_failed", "HTML 模板渲染失败", exc)
+            images.append(await self._capture_main(html, template, request_id, render_options, umo))
+        return images
+
+    async def _capture_main(
+        self, rendered_html: str, template: ActiveTemplate, request_id: str,
+        render_options: dict[str, Any], umo: str | None,
+    ) -> str | bytes:
         try:
             image_result = await self._html_render(
                 "{{ rendered_html | safe }}",
@@ -1236,7 +1239,7 @@ class WebhookServer:
             f"[WebhookNotifier] request_id={request_id} template={template.id} "
             f"html_length={len(rendered_html)} canvas_width={template.canvas_width}"
         )
-        return image_result, render_options
+        return image_result
 
     async def _fallback_to_text(
         self,

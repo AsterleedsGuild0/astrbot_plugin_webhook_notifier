@@ -182,7 +182,7 @@ def test_credential_alert_is_a_standalone_pending_card():
     assert (event.event, event.status, event.title, event.summary) == ("omp.credential_disabled", "action_required", "OMP 凭据已停用", "凭据已被自动停用")
     data = render_html_data(event)["event"]
     assert "anthropic" in data["action_view"]["meta"]
-    assert render_image_caption(event) == "【待处理】OMP 凭据已停用 · 凭据已被自动停用"
+    assert render_image_caption(event) == "【待处理】OMP 凭据已停用"
     assert "重新登录" in render_text_default(event)
 
 
