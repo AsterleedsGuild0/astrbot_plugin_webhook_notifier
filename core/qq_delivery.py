@@ -108,7 +108,8 @@ def _message(event: NormalizedEvent, *, text: bool, image: str | None) -> dict:
         lines.extend(f"{field['label']}：{field['value']}" for field in event.fields)
         if text:
             if comment:
-                lines.append(f"评论：{comment}")
+                label = "审查意见" if event.event == "pull_request_review" else "评论"
+                lines.append(f"{label}：{comment}")
             lines.extend(f"{link['label']}：{link['url']}" for link in event.links)
             return {"msg_type": 0, "content": "\n".join(filter(None, lines))}
         # 标题、作者和路径不作为 Markdown 解析；正文单独重建安全链接。

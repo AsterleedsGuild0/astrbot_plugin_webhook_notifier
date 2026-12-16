@@ -211,7 +211,7 @@ def test_missing_or_ambiguous_timestamp_is_labeled_as_receipt(kind):
     "kind,action,headline,tone,actor",
     [
         ("ping", "", "Webhook 已连通", "green", None),
-        ("push", "", "stable 分支推送", "blue", "Pusher"),
+        ("push", "", "分支推送", "blue", "Pusher"),
         ("issues", "opened", "新建 Issue", "green", "Author"),
         ("issues", "reopened", "重新打开 Issue", "green", "Author"),
         ("issues", "closed", "Issue 已关闭", "purple", "Author"),
@@ -221,16 +221,10 @@ def test_missing_or_ambiguous_timestamp_is_labeled_as_receipt(kind):
         ("pull_request", "merged", "PR 已合并", "purple", "Author"),
         ("issue_comment", "created", "Issue 新评论", "blue", "Writer"),
         ("issue_comment", "pr", "PR 新评论", "blue", "Writer"),
-        ("pull_request_review_comment", "created", "PR 代码评论", "blue", "Writer"),
-        ("pull_request_review", "approved", "PR 审查通过", "green", "Reviewer"),
-        (
-            "pull_request_review",
-            "changes_requested",
-            "PR 要求修改",
-            "orange",
-            "Reviewer",
-        ),
-        ("pull_request_review", "commented", "PR 审查评论", "blue", "Reviewer"),
+        ("pull_request_review_comment", "created", "代码行评论", "blue", "Writer"),
+        ("pull_request_review", "approved", "PR 审查", "green", "Reviewer"),
+        ("pull_request_review", "changes_requested", "PR 审查", "red", "Reviewer"),
+        ("pull_request_review", "commented", "PR 审查", "blue", "Reviewer"),
     ],
 )
 def test_github_card_leads_with_specific_action(
@@ -249,11 +243,10 @@ def test_github_card_leads_with_specific_action(
     event = parse(kind, payload)
     data = render_html_data(event, theme=theme)["event"]
     html = render_html_template(github_card_template(), data)
-    assert f'data-theme="{theme}"' in html and f'data-tone="{tone}"' in html
+    assert f'data-tone="{tone}"' in html
     text = " ".join(re.sub(r"<[^>]+>", " ", html.split("<body>")[1]).split())
-    assert text.startswith(headline)
-    footer = "example/project 另有 2 条" if kind == "push" else "example/project"
-    assert text.endswith(footer + " Writer" if kind.endswith("comment") else footer)
+    assert text.startswith(f"example / project {headline}")
+    assert text.endswith("GitHub") and "样式预览" not in text
     assert html.count("<time>") == 1 and "GitHub" in text
     assert not any(s in text for s in ("详细信息", "生成时间", "info", "查看"))
     assert not re.search(r"<(?:table|img|script|button|a)\b", html)
@@ -262,7 +255,8 @@ def test_github_card_leads_with_specific_action(
     if kind == "ping":
         assert "签名验证通过" in text
     elif kind == "push":
-        assert text.count("stable") == 1 and "12 条提交 推送人 Pusher" in text
+        assert "stable · 12 条提交" in text and "Pusher 推送人" in text
+        assert "另有 2 条" in text
         assert html.count("<li>") == 10 and "0000009 Commit 9" in text
         assert "Details" not in text and "Commit 10" not in text
     else:
@@ -292,7 +286,7 @@ def test_card_preserves_long_untrusted_text_without_echoing_links_or_payload():
     assert ISSUE not in html and PR not in html
     decoded = unescape(html)
     assert excerpt not in decoded
-    for value in (repo, title, path, "Writer<&>"):
+    for value in (repo.split("/")[1], title, path, "Writer<&>"):
         assert value in decoded
     for text in (True, False):
         message = _message(event, text=text, image=None)
@@ -316,8 +310,7 @@ def test_push_card_counts_only_commits_not_shown(count):
     payload["commits"] = payload["commits"][:count]
     html = render_html_default(parse("push", payload))
     text = " ".join(re.sub(r"<[^>]+>", " ", html.split("<body>")[1]).split())
-    assert text.startswith("stable 分支推送")
-    assert f"<h2>{count} 条提交</h2>" in html
+    assert f"分支推送 stable · {count} 条提交" in text
     assert re.findall(r"(\d{7}) Commit (\d+)", text) == [
         (f"{n:07d}", str(n)) for n in range(min(count, 10))
     ]
@@ -331,8 +324,8 @@ def test_push_uses_payload_branch_and_count_including_zero_and_truncated_lists()
     data.update(ref=f"refs/heads/{branch}", commits=[], size=0)
     html = render_html_default(parse("push", data))
     assert "<candidate>" not in html
-    assert f"{branch} 分支推送" in unescape(html)
-    assert "<h2>0 条提交</h2>" in html and "<li>" not in html
+    assert branch in unescape(html) and "分支推送" in html
+    assert "0 条提交" in html and "<li>" not in html
     data.update(
         size=22,
         commits=[{"id": "abcdef0123", "message": "fix <index> & cache\nprivate"}],
@@ -344,6 +337,104 @@ def test_push_uses_payload_branch_and_count_including_zero_and_truncated_lists()
         and "fix &lt;index&gt; &amp; cache" in html
         and "private" not in html
     )
+
+
+def test_opened_pr_keeps_zero_stats_but_omits_unavailable_values():
+    payload = payload_for("pull_request", action="opened")
+    pr = payload["pull_request"]
+    pr.update(commits=3, changed_files=2, additions=12, deletions=0, user={"login": "Original"})
+    html = render_html_default(parse("pull_request", payload))
+    assert all(value in html for value in ("3 条提交", "2 个文件", "+12", "−0", "Author"))
+    assert "Original" not in html
+    pr.update(commits=None, changed_files=-1, additions=True, deletions="0")
+    assert 'class="stats"' not in render_html_default(parse("pull_request", payload))
+
+
+def test_issue_excerpt_is_short_escaped_and_only_for_opening():
+    payload = payload_for("issues", action="opened")
+    payload["issue"]["body"] = "<!-- hidden -->\n修复 <img> " + "细节" * 200 + "末尾"
+    html = render_html_default(parse("issues", payload))
+    assert "修复 &lt;img&gt;" in html and "末尾" not in html and "<!-- hidden" not in html
+    payload["action"] = "closed"
+    for reason, expected in (("completed", "已标记为完成"), ("not_planned", "不计划处理"),
+                             ("duplicate", "重复议题"), (None, "Issue 已关闭")):
+        payload["issue"]["state_reason"] = reason
+        html = render_html_default(parse("issues", payload))
+        assert expected in html and "修复" not in html
+        assert ("已标记为完成" in html) == (reason == "completed")
+
+
+def test_merge_uses_merger_not_author_and_does_not_guess_branches():
+    payload = payload_for("pull_request", action="closed")
+    pr = payload["pull_request"]
+    pr.update(merged=True, user={"login": "Original"}, merged_by={"login": "Merger"},
+              head={"ref": "work/" + "feature-" * 24}, base={"ref": "stable"})
+    html = render_html_default(parse("pull_request", payload))
+    assert all(value in html for value in ("Merger", "合并人", pr["head"]["ref"], "→", "stable"))
+    assert "Original" not in html and "Author" not in html
+    pr.update(head=None, base={})
+    html = render_html_default(parse("pull_request", payload))
+    assert "→" not in html and "stable" not in html
+
+
+def test_push_never_uses_another_users_avatar_or_commit_author():
+    payload = payload_for("push")
+    payload["sender"]["avatar_url"] = "https://avatars.githubusercontent.com/u/123?v=4"
+    payload["commits"][0]["author"] = {"username": "Committer"}
+    event = parse("push", payload)
+    assert not event.avatar_url and "Committer" not in render_html_default(event)
+    payload["sender"]["login"] = "pusher"
+    assert parse("push", payload).avatar_url == payload["sender"]["avatar_url"]
+
+
+@pytest.mark.parametrize("location,expected", [
+    ({"line": 42, "original_line": 12}, ":42"),
+    ({"start_line": 13, "line": 18}, ":13–18"),
+    ({"line": None, "original_line": 72}, ":72"),
+    ({"line": None, "position": 99}, ""),
+    ({"subject_type": "file", "original_line": 42}, ""),
+])
+def test_review_comment_location_and_link(location, expected):
+    payload = payload_for("pull_request_review_comment")
+    target = REPO + "/blob/ab12345/src/hello.py#L13-L18"
+    payload["comment"].update(location, body=f"[源码]({target})")
+    event = parse("pull_request_review_comment", payload)
+    html = render_html_default(event)
+    path = re.search(r'<p class="path">(.*?)</p>', html)[1]
+    assert re.sub("<[^>]*>", "", path) == "src/hello.py" + expected
+    assert _message(event, text=False, image="pic")["markdown"]["content"] == f"pic\n\n[源码]({target})"
+
+
+@pytest.mark.parametrize("state,verdict", [
+    ("APPROVED", "审查通过"), ("changes_requested", "要求修改"), ("commented", "提交了审查意见"),
+])
+def test_review_body_uses_native_safe_links_once_and_preserves_buttons(state, verdict):
+    payload = payload_for("pull_request_review", action="submitted")
+    body = f"改这里 [源码]({REPO}/blob/main/a.py#L22) ![图](https://invalid.example/p.png)"
+    payload["review"].update(state=state, body=body)
+    event = parse("pull_request_review", payload)
+    html = render_html_default(event)
+    assert verdict in html and "改这里" not in html
+    for image in ("pic", None):
+        message = _message(event, text=False, image=image)
+        content = message["markdown"]["content"]
+        assert content.count("改这里") == 1 and f"[源码]({REPO}/blob/main/a.py#L22)" in content
+        assert "invalid.example" not in content
+        buttons = message["keyboard"]["content"]["rows"][0]["buttons"]
+        assert [b["action"]["data"] for b in buttons] == [PR + "#pullrequestreview-9", PR]
+    payload["review"]["body"] = None
+    event = parse("pull_request_review", payload)
+    assert _message(event, text=False, image="pic")["markdown"]["content"] == "pic"
+
+
+def test_long_native_body_does_not_cut_a_link_in_half_or_change_plain_text():
+    payload = payload_for("issue_comment")
+    payload["comment"]["body"] = "长" * 1790 + f"[说明(一)]({REPO})" + "结尾"
+    event = parse("issue_comment", payload)
+    for image in ("pic", None):
+        content = _message(event, text=False, image=image)["markdown"]["content"]
+        assert "正文已截断" in content and "[说明" not in content and "结尾" not in content
+    assert "结尾" in _message(event, text=True, image=None)["content"]
 
 
 def test_merge_does_not_also_announce_closed_and_push_is_independent():

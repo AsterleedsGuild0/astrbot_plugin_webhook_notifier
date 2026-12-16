@@ -106,7 +106,7 @@ JSON
 
 - GitHub 通知只支持 **QQ 官方 Bot（WebSocket）**，不支持 OneBot 或 QQ 频道。把 Bot 加入目标群，允许它主动发消息。Bot 还需具备 [`bot_state` 接口权限](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html)。
 - 确认 Bot 的私聊和目标群都启用了 Webhook Notifier。群里实际 @ 机器人发送 `whn status`，应能看到插件状态。没回复时先检查该群在 AstrBot 中绑定的配置。
-- 你需要有权在目标仓库添加 Webhook。请 AstrBot 管理员确认 GitHub 能访问插件的公网 HTTPS 地址，首次接入前[备份 Registry 和密钥](docs/security-and-operations.md#github-secret-与备份)。私仓的标题、评论和提交摘要会发到群里。图片模式会把卡片内容交给 T2I 服务渲染，评论正文不进图片。
+- 你需要有权在目标仓库添加 Webhook。请 AstrBot 管理员确认 GitHub 能访问插件的公网 HTTPS 地址，首次接入前[备份 Registry 和密钥](docs/security-and-operations.md#github-secret-与备份)。私仓的标题、议题摘录、评论、审查意见和提交摘要会发到群里。图片模式会把卡片内容（含头像）交给 T2I 服务渲染，评论和审查正文不进图片。
 
 ### 2. 绑定 QQ 群
 
@@ -153,7 +153,7 @@ JSON
 
 ### 4. 确认群里收到了通知
 
-保存后 GitHub 会发送 `ping`。群里应出现带仓库名的「已连通」通知。再用未被忽略的账号给已有 Issue 新增一条带链接的评论。默认模式下，标题图下方显示评论全文，文中链接可直接点开。「查看评论」定位到这条评论，「查看议题」打开整个 Issue。**自己的账号也能测**，前提是勾选了 **Issue comments**。
+保存后 GitHub 会发送 `ping`。群里应出现带仓库名的「已连通」通知。再用未被忽略的账号给已有 Issue 新增一条带链接的评论。默认模式下，标题图下方显示评论正文，文中链接可直接点开。长文截断时会提示查看原文。「查看评论」定位到这条评论，「查看议题」打开整个 Issue。**自己的账号也能测**，前提是勾选了 **Issue comments**。
 
 没收到时，在该 Webhook 的 **Recent Deliveries** 打开对应请求，查看 **Response**：
 

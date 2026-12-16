@@ -23,18 +23,18 @@
 | `ping` | 验签后通知「已连通」，不检查忽略名单 | 仓库 |
 | `push` | 仅默认分支、非删除；推送人、分支、提交数、最多 10 条短 SHA 与首行，剩余显示「另有 N 条」 | 比较变更 |
 | `issues` | `opened`、`closed`、`reopened`；编号、标题、动作、操作者 | 议题 |
-| `issue_comment` | `created`；Issue 或 PR 编号、标题、评论人、评论全文 | 评论、议题或 PR |
+| `issue_comment` | `created`；Issue 或 PR 编号、标题、评论人、评论正文 | 评论、议题或 PR |
 | `pull_request` | `opened`、`closed`、`reopened`；编号、标题、动作、操作者。合并关闭只发一条「已合并」，另收到默认分支推送时单独通知 | PR |
-| `pull_request_review` | `submitted`；审查人和结论 | 审查、PR |
-| `pull_request_review_comment` | `created`；文件路径、评论人、评论全文 | 行评论、PR |
+| `pull_request_review` | `submitted`；审查人、结论和审查意见（如有） | 审查、PR |
+| `pull_request_review_comment` | `created`；文件路径、评论人、评论正文，卡片尽量保留行号 | 行评论、PR |
 
 - `POST` 支持 `application/json` 和 `application/x-www-form-urlencoded` 的单个 `payload`，使用 UTF-8、无压缩。按 Endpoint Secret 对**解码前的完整字节**计算 HMAC-SHA256，以恒定时间比较 `X-Hub-Signature-256: sha256=<hex>`。不接受 Bearer、PAT 或仅 SHA-1。验签先于解析和事件过滤。缺签名或错误签名 `401`；不支持的媒体类型 `415`；超过 `server.body_limit_bytes`（默认 256 KiB）`413`；签名通过但正文、事件名或投递 ID 无效 `400`。
 - 每个 Endpoint 的[忽略名单](command-reference.md#github-忽略名单)默认空。`--ignore-sender` 和 `token ignore add` 将用户名解析为数字 ID，也可直接填写 `id:数字`。除 `ping` 外，新规则只匹配顶层 `sender.id` 的整数值；旧登录名规则仍按 `sender.login` 忽略大小写匹配。接收事件时不查询 GitHub。只看触发者，不看显示名、邮箱、提交作者、推送人字段或议题作者。任一规则命中即跳过整条事件。
 - 忽略账号、未订阅的动作或事件、非默认分支、仅私聊且开关关闭均返回 `200 skipped`。Secret 仅通过创建者私聊交付，不单独保存明文；`rotate` 立即作废旧 Secret，删除后同名重建须同时更新 URL 和 Secret。
 - `202 accepted` 仅表示进入进程内队列（最多等待 64 条），不等待渲染、关系查询和 QQ 投递。满队列 `503`，不占用本次去重记录，可手工重投。按 Endpoint 实例和 `X-GitHub-Delivery` 去重；并发重复与缓存命中返回 `200 skipped`，不等待首条。完成后缓存 10 分钟，最多 2048 项，满时淘汰最久未使用的已完成项。轮换不改变实例。撤销或删除后不再向 QQ 提交旧任务，即使同名重建也不会转投。
 - 进程重启会丢失队列和去重记录；不持久化、不自动补发。[GitHub 不自动重投失败请求](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)。投递失败或策略跳过不改变已返回的 `202`。
-- GitHub 图片首行显示动作、来源和时间。Issue 和 PR 显示编号与完整标题，审查显示结论与审查人，推送按分支和提交列表展示。完整仓库名放在底部。
-- 评论通知在同一条消息里依次显示标题图、QQ Markdown 正文和一排跳转按钮。标题图底部列出仓库名和评论人，代码行评论另列文件路径。正文保留换行、加粗、列表和引用，行内代码用「」标出。HTTP(S) 文内链接保留文件行号等定位信息；评论图片只显示说明，不加载原图。不支持的格式可能按文字显示。插件不按字数截断，消息能否送达仍以 QQ 受理为准。
+- GitHub 白底横卡顶部显示仓库与动作，底部显示操作者和时间。新建 Issue 显示正文摘录，关闭时按实际原因说明；新建 PR 显示提交、文件和增删行统计，合并时显示分支和合并人。缺少的字段省略，过长的标题、分支和提交首行会折叠。审查通过、要求修改、提出意见分别用绿、红、蓝色。图片模式下插件从 `avatars.githubusercontent.com` 获取操作者头像，校验后嵌入卡片；不可用时显示账号首字母。
+- 评论和审查意见在同一条消息里依次显示标题图、QQ Markdown 正文和一排跳转按钮。正文保留换行、加粗、列表和引用，行内代码用「」标出。HTTP(S) 文内链接保留文件行号等定位信息；评论图片只显示说明，不加载原图。不支持的格式可能按文字显示。转换后的 Markdown 正文超过 1800 字符时截断并提示，可通过按钮查看原文。纯文本模式不作此截断，消息能否送达仍以 QQ 受理为准。
 - 时间按 `display_timezone` 显示到分钟，取自评论创建、审查提交或 Issue/PR 的创建、关闭、合并时间。重投历史评论仍显示原评论时间。`ping`、`push`、重开及缺少可靠时间的载荷标注「接收时间」，不用提交时间或最后更新时间推断。
 - `html_image` 使用内置卡片，只嵌入插件生成的 PNG，不加载评论图片。按获准会话的 T2I 配置渲染，同一 Bot 同次投递共用一份 QQ 素材，最后一个目标处理完再删除，部分失败也会清理。清理失败不重发；渲染地址不一致、旧版无法使用目标地址、渲染或上传失败时 `fallback_to_text=true` 降级为带按钮的 QQ Markdown，关闭则不发送。QQ 发送失败不重试。`text` 是带链接的纯文本，不渲染、不上传。私仓隐私、群接口白名单与操作步骤见[配置教程](end-to-end-setup.md#github-仓库通知)。
 - 含 GitHub 记录的 Registry 使用 v3，旧版拒绝整库加载。首次申请（包括群验证）前请阅读[备份与回装限制](security-and-operations.md#github-secret-与备份)。

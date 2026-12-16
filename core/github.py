@@ -32,10 +32,19 @@ class GitHubEvent(NormalizedEvent):
     subject: str = ""
     number: int | None = None
     author: str = ""
+    avatar_url: str = ""
     comment_body: str = ""
     file_path: str = ""
+    line: str = ""
+    excerpt: str = ""
+    close_reason: str = ""
+    head: str = ""
+    base: str = ""
+    changed_files: int | None = None
+    additions: int | None = None
+    deletions: int | None = None
     branch: str = ""
-    commit_count: int = 0
+    commit_count: int | None = None
     shown_commits: int = 0
 
 
@@ -90,6 +99,32 @@ def _event_time(item: dict, key: str) -> str:
 
 def _field(label: str, value: str) -> dict[str, str]:
     return {"label": label, "value": value}
+
+
+def _optional_text(item: dict, key: str) -> str:
+    value = item.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _count(item: dict, key: str) -> int | None:
+    value = item.get(key)
+    return value if type(value) is int and value >= 0 else None
+
+
+def _location(comment: dict) -> str:
+    if comment.get("subject_type") == "file":
+        return ""
+    for prefix in ("", "original_"):
+        end = _count(comment, prefix + "line")
+        if end:
+            start = _count(comment, prefix + "start_line")
+            return f"{start}–{end}" if start and start < end else str(end)
+    return ""
+
+
+def _ref(item: dict, key: str) -> str:
+    branch = item.get(key)
+    return _optional_text(branch, "ref") if isinstance(branch, dict) else ""
 
 
 def _push(event: GitHubEvent, payload: dict, repository: dict, sender: str) -> None:
@@ -184,6 +219,8 @@ class GitHubProviderAdapter(ProviderAdapter):
             return event
         if kind == "push":
             _push(event, payload, repo, sender)
+            if event.author.casefold() == sender.casefold():
+                event.avatar_url = _optional_text(actor, "avatar_url")
             return event
 
         item = _object(
@@ -208,13 +245,30 @@ class GitHubProviderAdapter(ProviderAdapter):
             ]
             if action == "opened":
                 event.emitted_at = _event_time(item, "created_at")
+                if is_pr:
+                    event.commit_count = _count(item, "commits")
+                    event.changed_files = _count(item, "changed_files")
+                    event.additions = _count(item, "additions")
+                    event.deletions = _count(item, "deletions")
+                else:
+                    body = _optional_text(item, "body")
+                    body = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S)
+                    event.excerpt = " ".join(body.split())[:160]
             elif action == "closed":
                 event.emitted_at = _event_time(item, "closed_at")
-                if is_pr:
+                if not is_pr:
+                    event.close_reason = _optional_text(item, "state_reason")
+                else:
                     merged = item.get("merged") is True
                     verb = "已合并" if merged else "已关闭（未合并）"
                     if merged:
                         event.action = "merged"
+                        event.head = _ref(item, "head")
+                        event.base = _ref(item, "base")
+                        merger = item.get("merged_by")
+                        if isinstance(merger, dict) and _optional_text(merger, "login"):
+                            actor = merger
+                            event.author = _optional_text(actor, "login")
                         event.emitted_at = (
                             _event_time(item, "merged_at") or event.emitted_at
                         )
@@ -224,7 +278,11 @@ class GitHubProviderAdapter(ProviderAdapter):
             event.emitted_at = _event_time(review, "submitted_at")
             state = _text(review, "state").lower()
             event.action = state
-            event.author = _text(_object(review, "user"), "login")
+            actor = _object(review, "user")
+            event.author = _text(actor, "login")
+            body = review.get("body")
+            if isinstance(body, str) and body.strip():
+                event.comment_body = body
             verdict = {
                 "approved": "通过",
                 "changes_requested": "要求修改",
@@ -238,11 +296,14 @@ class GitHubProviderAdapter(ProviderAdapter):
         else:
             comment = _object(payload, "comment")
             event.emitted_at = _event_time(comment, "created_at")
-            event.author = _text(_object(comment, "user"), "login")
+            actor = _object(comment, "user")
+            event.author = _text(actor, "login")
             event.comment_body = _text(comment, "body")
             event.fields = [_field("评论人", event.author)]
             if kind == "pull_request_review_comment":
                 event.file_path = _text(comment, "path")
+                event.line = _location(comment)
                 event.fields.append(_field("文件", event.file_path))
             event.links.insert(0, _link("查看评论", _text(comment, "html_url")))
+        event.avatar_url = _optional_text(actor, "avatar_url")
         return event

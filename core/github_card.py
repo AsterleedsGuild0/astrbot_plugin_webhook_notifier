@@ -26,21 +26,21 @@ def _headline(event: GitHubEvent) -> tuple[str, str, str]:
     if event.event == "issue_comment":
         return f"{event.subject} 新评论", "blue", "comment"
     if event.event == "pull_request_review_comment":
-        return "PR 代码评论", "blue", "code"
+        return "代码行评论", "blue", "code"
     if event.event == "pull_request_review":
         if event.action == "approved":
-            return "PR 审查通过", "green", "check"
+            return "PR 审查", "green", "check"
         if event.action == "changes_requested":
-            return "PR 要求修改", "orange", "review"
+            return "PR 审查", "red", "review"
         if event.action == "commented":
-            return "PR 审查评论", "blue", "comment"
+            return "PR 审查", "blue", "review"
         return f"PR 审查：{event.action}", "blue", "review"
     if event.action == "merged":
         return "PR 已合并", "purple", "merge"
     if event.action == "closed":
         if event.subject == "PR":
             return "PR 关闭未合并", "red", "closed"
-        return "Issue 已关闭", "purple", "check"
+        return "Issue 已关闭", "purple", "check" if event.close_reason == "completed" else "closed"
     if event.action == "reopened":
         return f"重新打开 {event.subject}", "green", "reopen"
     return (
@@ -56,6 +56,21 @@ def github_card_view(
     headline, tone, icon = _headline(event)
     timestamp = parse_aware_timestamp(event.emitted_at or event.received_at)
     zone = (context or default_display_context()).timezone
+    owner, _, repo = event.repository.rpartition("/")
+    if event.event == "pull_request_review":
+        detail = {
+            "approved": "审查通过",
+            "changes_requested": "要求修改",
+            "commented": "提交了审查意见",
+        }.get(event.action, "")
+    elif event.close_reason:
+        detail = {
+            "completed": "已标记为完成",
+            "not_planned": "不计划处理",
+            "duplicate": "重复议题",
+        }.get(event.close_reason, event.close_reason)
+    else:
+        detail = event.excerpt
     return {
         "headline": headline,
         "tone": tone,
@@ -64,14 +79,24 @@ def github_card_view(
         if timestamp
         else "",
         "received": not event.emitted_at,
-        "repository": event.repository,
+        "owner": owner,
+        "repo": repo,
         "number": event.number,
         "title": event.summary,
         "author": event.author,
-        "is_comment": bool(event.comment_body),
+        "avatar": "",
+        "initial": event.author[:1].upper(),
+        "detail": detail,
+        "head": event.head,
+        "base": event.base,
+        "commits": event.commit_count if event.event == "pull_request" else None,
+        "files": event.changed_files,
+        "additions": event.additions,
+        "deletions": event.deletions,
         "file_path": event.file_path,
+        "line": event.line,
         "branch": event.branch,
         "count": event.commit_count,
         "shown": event.shown_commits,
-        "remaining": event.commit_count - event.shown_commits,
+        "remaining": (event.commit_count or 0) - event.shown_commits,
     }

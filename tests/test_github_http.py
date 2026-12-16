@@ -165,11 +165,24 @@ async def whn(tmp_path, monkeypatch):
                 return value
             return web.json_response(value)
 
+        async def avatar(request):
+            assert "Authorization" not in request.headers
+            response = web.StreamResponse(headers={"Content-Type": "image/png"})
+            await response.prepare(request)
+            data = png_bytes()
+            await response.write(data[:24])
+            await response.write(data[24:])
+            return response
+
         users = web.Application()
         users.router.add_get("/users/{login}", profile)
+        users.router.add_get("/avatar", avatar)
         original_get = aiohttp.ClientSession.get
 
         def local_get(client, url, **options):
+            if url == "https://avatars.githubusercontent.com/u/23?v=4":
+                assert not options["allow_redirects"] and 0 < client.timeout.total <= 2
+                return original_get(client, api.make_url("/avatar"), **options)
             assert url.startswith("https://api.github.com/users/")
             assert not options["allow_redirects"] and 0 < client.timeout.total <= 5
             login = url.rsplit("/", 1)[-1]
@@ -517,6 +530,37 @@ def local_upload(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_review_avatar_and_native_body_through_queue(whn, local_upload, fallback):
+    whn.config["render_mode"] = "html_image"
+    payload = payload_for("pull_request_review", action="submitted")
+    payload["review"]["user"]["avatar_url"] = "https://avatars.githubusercontent.com/u/23?v=4"
+    payload["review"]["body"] = f"建议 [定位]({PR}#discussion_r12)"
+    payload["sender"]["avatar_url"] = "https://avatars.githubusercontent.com/u/99?v=4"
+    seen = []
+
+    async def render(template, data, *, umo=None, **kwargs):
+        seen.append(data["rendered_html"])
+        if fallback:
+            raise TimeoutError()
+        return png_bytes()
+
+    whn.plugin.html_render = render
+    secret = await whn.create()
+    assert (await whn.post(secret, data=json.dumps(payload).encode(), kind="pull_request_review"))[0] == 202
+    await whn.drain()
+    [html] = seen
+    assert "data:image/png;base64," in html and "githubusercontent" not in html
+    assert "Reviewer" in html and "建议" not in html
+    [message] = whn.http.messages
+    content = message["markdown"]["content"]
+    assert content.count(payload["review"]["body"]) == 1
+    assert (MEDIA in content) != fallback
+    buttons = message["keyboard"]["content"]["rows"][0]["buttons"]
+    assert [b["action"]["data"] for b in buttons] == [PR + "#pullrequestreview-9", PR]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "kind,parent,size,count,anchor",
     [
@@ -617,7 +661,8 @@ async def test_shutdown_cancels_delivery_and_cleans_known_material(
     else:
         assert not whn.http.messages
     html, options = seen[0]
-    assert "Writer" in html and "Issue 新评论" in html and "example/project" in html
+    assert "Writer" in html and "Issue 新评论" in html
+    assert "example / " in html and "project" in html
     assert "#43" in html and "解决渲染问题" in html and "保留结尾" not in html
     assert "详细信息" not in html and "生成时间" not in html
     assert options["return_url"] is False and options["options"]["type"] == "png"

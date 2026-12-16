@@ -12,6 +12,7 @@ from astrbot.api import logger
 
 from .display import DEFAULT_DISPLAY_TIMEZONE, create_display_context
 from .github import FORM_TYPE, GitHubEvent, GitHubProviderAdapter, GitHubSkip, decode_github
+from .github_avatar import github_avatar
 from .github_card import github_card_template
 from .idempotency import (
     ClaimResult,
@@ -542,8 +543,7 @@ class WebhookServer:
         umo = self._sender.github_render_umo(
             umos, supports_umo="umo" in inspect.signature(self._html_render).parameters
         )
-        width = 780 if isinstance(event, GitHubEvent) and event.comment_body else 812
-        template = ActiveTemplate(BUILT_IN_ID, "Built-in", github_card_template(), width, 0, "")
+        template = ActiveTemplate(BUILT_IN_ID, "Built-in", github_card_template(), 780, 0, "")
         [image] = await self._render_image_attempt(event, template, "github", umo=umo)
         return image
 
@@ -1193,10 +1193,9 @@ class WebhookServer:
         render_options["viewport_width"] = template.canvas_width
         if builtin_omp:
             render_options.update(viewport_height=160, full_page=True)
-        if event.provider == "github":
-            # 评论标题图可能只有一行标题，让 full_page 按内容撑开。
-            height = 160 if isinstance(event, GitHubEvent) and event.comment_body else 240
-            render_options.update(type="png", viewport_height=height, full_page=True)
+        if isinstance(event, GitHubEvent):
+            event_data["github"]["avatar"] = await github_avatar(event.avatar_url)
+            render_options.update(type="png", viewport_height=160, full_page=True)
             render_options.pop("quality", None)
         images = []
         for page in pages:

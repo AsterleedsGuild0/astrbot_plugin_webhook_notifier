@@ -91,4 +91,12 @@ def comment_text(body: str, *, plain: bool) -> str:
             lines[index] = prefix + _inline(text, plain)
             continue
         lines[index] = _literal(line, plain)
-    return "\n".join(lines)
+    content = "\n".join(lines)
+    if plain or len(content) <= 1800:
+        return content
+    # 只裁剪重建后的 QQ 正文，不留下半个可点击目标。
+    preview = content[:1800]
+    opening = preview.rfind("[")
+    if opening >= 0 and not re.search(r"\]\([^)]*\)", preview[opening:]):
+        preview = preview[:opening]
+    return preview.rstrip() + "\n\n（正文已截断，请查看原文）"
