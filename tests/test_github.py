@@ -420,13 +420,35 @@ def test_comment_rebuilds_links_without_reactivating_images(plain, image):
     assert "［图片：示意图］" in content and "［图片：结果］" in content
     assert all(s not in content for s in (
         "![", "<img", "invalid.example", "javascript:", "a:b@", "qqbot-media:",
-        "[勿跳转](", "[引用]", "[id]:",
     ))
     assert "最后一行" in content
     if plain:
         assert message["msg_type"] == 0 and ISSUE + "#issuecomment-9" in content
     else:
         assert message["msg_type"] == 2 and "keyboard" in message
+        assert not any(s in content for s in ("[勿跳转](", "[引用]", "[id]:"))
+
+
+@pytest.mark.parametrize("plain,image", [(True, None), (False, None), (False, "header")])
+def test_comment_code_literals_and_apostrophe_links(plain, image):
+    payload = payload_for("issue_comment")
+    url = "https://en.wikipedia.org/wiki/Occam's_razor"
+    payload["comment"]["body"] = (
+        "List<T> 的 `names[0]` 与 a[1] > 5\n"
+        "```\nif (a[0] < 10)\n```\n"
+        f"<{url}> 和 [参考]({url})"
+    )
+    message = _message(parse("issue_comment", payload), text=plain, image=image)
+    if plain:
+        content = message["content"]
+        assert "List<T> 的 「names[0]」 与 a[1] > 5" in content
+        assert "if (a[0] < 10)" in content
+        assert f"{url} 和 参考（{url}）" in content
+    else:
+        content = message["markdown"]["content"]
+        assert "「names［0］」" in content and "if (a［0］ ＜ 10)" in content
+        target = url.replace("'", "%27")
+        assert f"[en.wikipedia.org]({target}) 和 [参考]({target})" in content
 
 
 def test_comment_is_not_remote_media_or_executable_template():

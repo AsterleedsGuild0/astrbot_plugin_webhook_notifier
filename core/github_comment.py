@@ -25,7 +25,7 @@ def _link(label: str, url: str, plain: bool) -> str:
     if not destination:
         return label
     url = destination[1] or destination[2]
-    if re.search(r'''[\s\x00-\x1f\x7f\\<>\[\]"']''', url):
+    if re.search(r'[\s\x00-\x1f\x7f\\<>\[\]"]', url):
         return label
     try:
         parsed = urlsplit(url)
@@ -42,28 +42,33 @@ def _link(label: str, url: str, plain: bool) -> str:
     if plain:
         return f"{label}（{url}）" if label and label != url else url
     # QQ 不需要理解嵌套圆括号；不要对整个 URL 编码或重组，以免丢失行号。
-    target = url.replace("(", "%28").replace(")", "%29")
+    target = url.replace("(", "%28").replace(")", "%29").replace("'", "%27")
     return f"[{label or parsed.hostname}]({target})"
+
+
+def _literal(text: str, plain: bool) -> str:
+    # 纯文本不解析 Markdown，保留可复制的下标、泛型及比较运算符。
+    return text if plain else text.translate(_LITERAL)
 
 
 def _inline(line: str, plain: bool) -> str:
     parts = []
     start = 0
     for match in _INLINE.finditer(line):
-        parts.append(line[start:match.start()].translate(_LITERAL))
+        parts.append(_literal(line[start:match.start()], plain))
         start = match.end()
         if match["code"] is not None:
-            parts.append("「" + match["code"].translate(_LITERAL) + "」")
+            parts.append("「" + _literal(match["code"], plain) + "」")
             continue
-        label = (match["label"] or "").translate(_LITERAL)
+        label = _literal(match["label"] or "", plain)
         if match["attrs"] is not None or match["image"]:
             if match["attrs"] is not None:
                 alt = _ALT.search(match["attrs"])
-                label = alt[2].translate(_LITERAL) if alt else ""
+                label = _literal(alt[2], plain) if alt else ""
             parts.append(f"［图片：{label}］" if label else "［图片］")
             continue
         parts.append(_link(label, match["auto"] or match["url"], plain))
-    parts.append(line[start:].translate(_LITERAL))
+    parts.append(_literal(line[start:], plain))
     # !<https://...> 等相邻片段不能在转换后拼出新图片。
     return "".join(parts).replace("![", "！[")
 
@@ -85,5 +90,5 @@ def comment_text(body: str, *, plain: bool) -> str:
                 text = "-" + text[1:]
             lines[index] = prefix + _inline(text, plain)
             continue
-        lines[index] = line.translate(_LITERAL)
+        lines[index] = _literal(line, plain)
     return "\n".join(lines)
