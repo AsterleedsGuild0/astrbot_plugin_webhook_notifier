@@ -67,6 +67,7 @@
     .minus { color: var(--red); }
     code { font: 19px/1.5 "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
     .branches { gap: 16px; }
+    .branches code, .branches strong { flex: none; max-width: calc(50% - 35px); }
     .branches span, .path b, li code { flex: none; }
     .path b, li code { color: var(--accent); }
     .push .title { margin-top: 22px; }
@@ -81,10 +82,14 @@
   </style>
 </head>
 <body>
+  {# 全页 CSS 策略也扫描正文。仅在文本节点将 CSS 起始符转成等价字符引用。 #}
+  {% macro text(value) -%}
+    {{ value|e|replace('(', '&#40;'|safe)|replace('@', '&#64;'|safe) }}
+  {%- endmacro %}
   {% set card = event.github %}
   <main data-tone="{{ card.tone|e }}"{% if event.event == 'push' %} class="push"{% endif %}>
     <header>
-      <div>{% if card.owner %}{{ card.owner|e }} / {% endif %}<strong>{{ card.repo|e }}</strong></div>
+      <div>{% if card.owner %}{{ text(card.owner) }} / {% endif %}<strong>{{ text(card.repo) }}</strong></div>
       <h1>
         <svg width="27" height="27" viewBox="0 0 24 24" aria-hidden="true">
           {% if card.icon == 'comment' %}
@@ -108,14 +113,14 @@
           {% else %}<circle cx="12" cy="12" r="1.6" fill="currentColor"/>{% endif %}
           {% endif %}
         </svg>
-        {{ card.headline|e }}
+        {{ text(card.headline) }}
       </h1>
     </header>
     <div class="title">
       {% if card.number %}
-      <h2><span class="number">#{{ card.number }}</span> {{ card.title|e }}</h2>
+      <h2><span class="number">#{{ card.number }}</span> {{ text(card.title) }}</h2>
       {% elif event.event == 'push' %}
-      <h2><strong>{{ card.branch|e }}</strong> <span class="count">· {{ card.count }} 条提交</span></h2>
+      <h2><strong>{{ text(card.branch) }}</strong> <span class="count">· {{ card.count }} 条提交</span></h2>
       {% else %}
       <h2>签名验证通过</h2>
       {% endif %}
@@ -139,25 +144,25 @@
     {% elif card.head or card.base %}
     <p class="branches">
       <svg width="22" height="22" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 8v8m12-8c0 6-12 2-12 8"/></svg>
-      {% if card.head %}<code>{{ card.head|e }}</code>{% endif %}
+      {% if card.head %}<code>{{ text(card.head) }}</code>{% endif %}
       {% if card.head and card.base %}<span>→</span>{% elif card.base %}<span>目标分支</span>{% else %}<span>源分支</span>{% endif %}
-      {% if card.base %}<strong>{{ card.base|e }}</strong>{% endif %}
+      {% if card.base %}<strong>{{ text(card.base) }}</strong>{% endif %}
     </p>
     {% elif card.detail %}
-    <p class="detail">{{ card.detail|e }}</p>
+    <p class="detail">{{ text(card.detail) }}</p>
     {% elif card.file_path %}
-    <p class="path"><code>{{ card.file_path|e }}</code>{% if card.line %}<b>:{{ card.line|e }}</b>{% endif %}</p>
+    <p class="path"><code>{{ text(card.file_path) }}</code>{% if card.line %}<b>:{{ card.line|e }}</b>{% endif %}</p>
     {% elif event.event == 'push' %}
     {% if card.shown %}
     <ol>
-      {% for commit in event.fields[:card.shown] %}<li><code>{{ commit.label|e }}</code><span>{{ commit.value|e }}</span></li>{% endfor %}
+      {% for commit in event.fields[:card.shown] %}<li><code>{{ text(commit.label) }}</code><span>{{ text(commit.value) }}</span></li>{% endfor %}
     </ol>
     {% endif %}
     {% if card.remaining %}<p class="more">另有 {{ card.remaining }} 条</p>{% endif %}
     {% endif %}
     <footer>
       {% if card.author %}
-      <strong>{{ card.author|e }}</strong>
+      <strong>{{ text(card.author) }}</strong>
       {% if event.event == 'push' %}<span>推送人</span>{% elif card.icon == 'merge' %}<span>合并人</span>{% endif %}
       {% if card.time %}<span>·</span>{% endif %}
       {% endif %}

@@ -12,7 +12,6 @@ from astrbot.api import logger
 
 from .display import DEFAULT_DISPLAY_TIMEZONE, create_display_context
 from .github import FORM_TYPE, GitHubEvent, GitHubProviderAdapter, GitHubSkip, decode_github
-from .github_avatar import github_avatar
 from .github_card import github_card_template
 from .idempotency import (
     ClaimResult,
@@ -1194,7 +1193,6 @@ class WebhookServer:
         if builtin_omp:
             render_options.update(viewport_height=160, full_page=True)
         if isinstance(event, GitHubEvent):
-            event_data["github"]["avatar"] = await github_avatar(event.avatar_url)
             render_options.update(type="png", viewport_height=160, full_page=True)
             render_options.pop("quality", None)
         images = []

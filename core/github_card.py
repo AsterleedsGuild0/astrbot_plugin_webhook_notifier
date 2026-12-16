@@ -26,7 +26,7 @@ def _headline(event: GitHubEvent) -> tuple[str, str, str]:
     if event.event == "issue_comment":
         return f"{event.subject} 新评论", "blue", "comment"
     if event.event == "pull_request_review_comment":
-        return "代码行评论", "blue", "code"
+        return "文件评论" if event.file_comment else "代码行评论", "blue", "code"
     if event.event == "pull_request_review":
         if event.action == "approved":
             return "PR 审查", "green", "check"
@@ -84,7 +84,7 @@ def github_card_view(
         "number": event.number,
         "title": event.summary,
         "author": event.author,
-        "avatar": "",
+        "avatar": event.avatar_data,
         "initial": event.author[:1].upper(),
         "detail": detail,
         "head": event.head,

@@ -33,8 +33,10 @@ class GitHubEvent(NormalizedEvent):
     number: int | None = None
     author: str = ""
     avatar_url: str = ""
+    avatar_data: str = ""
     comment_body: str = ""
     file_path: str = ""
+    file_comment: bool = False
     line: str = ""
     excerpt: str = ""
     close_reason: str = ""
@@ -112,8 +114,6 @@ def _count(item: dict, key: str) -> int | None:
 
 
 def _location(comment: dict) -> str:
-    if comment.get("subject_type") == "file":
-        return ""
     for prefix in ("", "original_"):
         end = _count(comment, prefix + "line")
         if end:
@@ -302,7 +302,9 @@ class GitHubProviderAdapter(ProviderAdapter):
             event.fields = [_field("评论人", event.author)]
             if kind == "pull_request_review_comment":
                 event.file_path = _text(comment, "path")
-                event.line = _location(comment)
+                event.file_comment = comment.get("subject_type") == "file"
+                if not event.file_comment:
+                    event.line = _location(comment)
                 event.fields.append(_field("文件", event.file_path))
             event.links.insert(0, _link("查看评论", _text(comment, "html_url")))
         event.avatar_url = _optional_text(actor, "avatar_url")

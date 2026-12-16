@@ -488,6 +488,55 @@ async def test_delivery_cache_expires_after_processing(whn, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["revoke", "migrate", "renderer"])
+async def test_target_is_checked_after_avatar_before_t2i(whn, monkeypatch, local_upload, change):
+    whn.config["render_mode"] = "html_image"
+    started, resume = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def avatar(url):
+        started.set()
+        await resume.wait()
+        return ""
+
+    async def render(template, data, *, umo=None, **kwargs):
+        calls.append(umo)
+        return png_bytes()
+
+    monkeypatch.setattr(qq_delivery, "github_avatar", avatar)
+    whn.plugin.html_render = render
+    secret = await whn.create()
+    sender = whn.plugin._server._sender
+    select = sender.github_render_umo
+    choices = []
+
+    def select_renderer(umos, **options):
+        choices.append(resume.is_set())
+        return select(umos, **options)
+
+    monkeypatch.setattr(sender, "github_render_umo", select_renderer)
+    payload = payload_for("issue_comment")
+    payload["comment"]["user"]["avatar_url"] = "https://avatars.githubusercontent.com/u/23?v=4"
+    assert (await whn.post(secret, data=json.dumps(payload).encode()))[0] == 202
+    await asyncio.wait_for(started.wait(), 3)
+    if change == "revoke":
+        await collect(whn.plugin, event("revoke repo"))
+    elif change == "migrate":
+        (summary,) = await collect(whn.plugin, event("move repo group current"))
+        verify = re.search(r"whn token (verify \S+ \S+)", summary.text)[1]
+        await collect(whn.plugin, event(verify, group=True))
+        assert whn.record().targets[0].umo == f"{BOT}:GroupMessage:group-id"
+    resume.set()
+    await whn.drain()
+    if change == "renderer":
+        assert choices == [True] and calls == [f"{BOT}:FriendMessage:person"]
+        assert whn.http.paths.count(USER + "/info") == 1
+    else:
+        assert not choices and not calls
+        assert whn.http.paths == [USER + "/info"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("rebuild", [False, True])
 async def test_revocation_during_render_drops_running_and_queued_work(whn, rebuild):
     whn.config["render_mode"] = "html_image"

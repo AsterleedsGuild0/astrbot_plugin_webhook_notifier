@@ -339,6 +339,31 @@ def test_push_uses_payload_branch_and_count_including_zero_and_truncated_lists()
     )
 
 
+def test_css_like_github_text_is_literal_in_card_but_not_allowed_in_css():
+    literal = 'new URL("a") & url (b) @import "c" expression(d) <img src="bad">'
+    issue = payload_for("issues", action="opened")
+    issue["issue"].update(body=literal, title=literal)
+    html = render_html_default(parse("issues", issue))
+    assert unescape(html).count(literal) == 2 and "<img" not in html
+
+    push = payload_for("push")
+    push["commits"][0]["message"] = literal
+    push["repository"]["default_branch"] = "release/url(foo)"
+    push["ref"] = "refs/heads/release/url(foo)"
+    html = render_html_default(parse("push", push))
+    assert literal in unescape(html) and "release/url(foo)" in unescape(html)
+
+    review = payload_for("pull_request_review_comment")
+    review["comment"]["path"] = "src/@import/url(foo).ts"
+    assert "src/@import/url(foo).ts" in unescape(
+        render_html_default(parse("pull_request_review_comment", review))
+    )
+    for template in ('<style>p{background:{{ event.value }}}</style>',
+                     '<p style="background:{{ event.value }}">text</p>'):
+        with pytest.raises(ValueError, match="危险 CSS"):
+            render_html_template(template, {"value": "url(https://example.invalid/a)"})
+
+
 def test_opened_pr_keeps_zero_stats_but_omits_unavailable_values():
     payload = payload_for("pull_request", action="opened")
     pr = payload["pull_request"]
@@ -402,6 +427,8 @@ def test_review_comment_location_and_link(location, expected):
     html = render_html_default(event)
     path = re.search(r'<p class="path">(.*?)</p>', html)[1]
     assert re.sub("<[^>]*>", "", path) == "src/hello.py" + expected
+    headline = "文件评论" if location.get("subject_type") == "file" else "代码行评论"
+    assert headline in html
     assert _message(event, text=False, image="pic")["markdown"]["content"] == f"pic\n\n[源码]({target})"
 
 
@@ -415,6 +442,10 @@ def test_review_body_uses_native_safe_links_once_and_preserves_buttons(state, ve
     event = parse("pull_request_review", payload)
     html = render_html_default(event)
     assert verdict in html and "改这里" not in html
+    plain = _message(event, text=True, image=None)["content"]
+    assert "改这里" not in plain and "源码" not in plain
+    assert "审查人：Reviewer" in plain and "审查结论：" in plain
+    assert f"查看审查：{PR}#pullrequestreview-9" in plain and f"查看 PR：{PR}" in plain
     for image in ("pic", None):
         message = _message(event, text=False, image=image)
         content = message["markdown"]["content"]

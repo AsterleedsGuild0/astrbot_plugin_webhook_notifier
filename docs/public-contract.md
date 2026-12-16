@@ -25,8 +25,8 @@
 | `issues` | `opened`、`closed`、`reopened`；编号、标题、动作、操作者 | 议题 |
 | `issue_comment` | `created`；Issue 或 PR 编号、标题、评论人、评论正文 | 评论、议题或 PR |
 | `pull_request` | `opened`、`closed`、`reopened`；编号、标题、动作、操作者。合并关闭只发一条「已合并」，另收到默认分支推送时单独通知 | PR |
-| `pull_request_review` | `submitted`；审查人、结论和审查意见（如有） | 审查、PR |
-| `pull_request_review_comment` | `created`；文件路径、评论人、评论正文，卡片尽量保留行号 | 行评论、PR |
+| `pull_request_review` | `submitted`；审查人和结论。图片及 Markdown 降级消息另附审查意见（如有），纯文本不附正文 | 审查、PR |
+| `pull_request_review_comment` | `created`；文件路径、评论人、评论正文。区分文件评论与代码行评论，有行号时尽量保留 | 评论、PR |
 
 - `POST` 支持 `application/json` 和 `application/x-www-form-urlencoded` 的单个 `payload`，使用 UTF-8、无压缩。按 Endpoint Secret 对**解码前的完整字节**计算 HMAC-SHA256，以恒定时间比较 `X-Hub-Signature-256: sha256=<hex>`。不接受 Bearer、PAT 或仅 SHA-1。验签先于解析和事件过滤。缺签名或错误签名 `401`；不支持的媒体类型 `415`；超过 `server.body_limit_bytes`（默认 256 KiB）`413`；签名通过但正文、事件名或投递 ID 无效 `400`。
 - 每个 Endpoint 的[忽略名单](command-reference.md#github-忽略名单)默认空。`--ignore-sender` 和 `token ignore add` 将用户名解析为数字 ID，也可直接填写 `id:数字`。除 `ping` 外，新规则只匹配顶层 `sender.id` 的整数值；旧登录名规则仍按 `sender.login` 忽略大小写匹配。接收事件时不查询 GitHub。只看触发者，不看显示名、邮箱、提交作者、推送人字段或议题作者。任一规则命中即跳过整条事件。

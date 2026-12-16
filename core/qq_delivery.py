@@ -20,6 +20,7 @@ from astrbot.api.message_components import Image, Plain
 from yarl import URL
 
 from .github import GitHubEvent
+from .github_avatar import github_avatar
 from .github_comment import comment_text
 from .models import NormalizedEvent, TargetAlias
 
@@ -102,14 +103,14 @@ async def _put_png(signed_url: str, data: bytes, md5: str) -> None:
 def _message(event: NormalizedEvent, *, text: bool, image: str | None) -> dict:
     comment = ""
     if isinstance(event, GitHubEvent) and event.comment_body:
-        comment = comment_text(event.comment_body, plain=text)
+        if not text or event.event != "pull_request_review":
+            comment = comment_text(event.comment_body, plain=text)
     if image is None:
         lines = [event.title, event.summary]
         lines.extend(f"{field['label']}：{field['value']}" for field in event.fields)
         if text:
             if comment:
-                label = "审查意见" if event.event == "pull_request_review" else "评论"
-                lines.append(f"{label}：{comment}")
+                lines.append(f"评论：{comment}")
             lines.extend(f"{link['label']}：{link['url']}" for link in event.links)
             return {"msg_type": 0, "content": "\n".join(filter(None, lines))}
         # 标题、作者和路径不作为 Markdown 解析；正文单独重建安全链接。
@@ -371,6 +372,11 @@ class QQDelivery:
             if render is not None:
                 try:
                     self._check(None)
+                    if isinstance(event, GitHubEvent) and event.avatar_url:
+                        event.avatar_data = await github_avatar(event.avatar_url)
+                        # 下载期间 Endpoint、平台或私聊策略可能已变；复核后再选 T2I。
+                        for target, _, _ in ready:
+                            self._check(target)
                     png = await render(
                         event, tuple(target.umo for target, _, _ in ready)
                     )
