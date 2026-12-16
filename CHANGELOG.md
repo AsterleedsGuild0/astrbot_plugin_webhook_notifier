@@ -1,8 +1,18 @@
 # 更新日志
 
-## 未发布
+## v2.8.0 - 2026-12-16
 
 - #58 GitHub 的 Issue 评论、PR 对话和代码行评论不再只发前 200 字。默认模式下，标题图下方显示评论全文，文中链接可直接打开并保留文件行号。「查看评论」和「查看议题」或「查看 PR」仍在消息底部。
+- #54 不想收到自己触发的 GitHub 通知？私聊原 Bot 发送 `whn token ignore <名称> add <GitHub 用户名>`。可一次添加多个账号，插件按数字 ID 过滤。每个 Endpoint 的[忽略名单](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/v2.8.0/docs/command-reference.md#github-忽略名单)彼此独立。
+- #50 创建群 Endpoint 只需两步：私聊申请并领取凭据，10 分钟内在目标群完成管理员验证。验证通过后凭据立即生效，不必再回私聊确认。详见[把 GitHub 通知发到 QQ 群](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/v2.8.0/docs/end-to-end-setup.md#github-仓库通知)。
+- #55 所有者可在私聊直接执行 `whn token delete <名称>`，无需先撤销。**删除立即生效，无法恢复。** 只想停用并保留记录时仍可用 `revoke`。
+- #57 修复 AstrBot 重启后 QQ 官方群可能收不到 OMP 通知、Webhook 却返回成功的问题。现在根据 QQ 的发送回执判断是否受理，无需先在群里 @ 机器人。
+
+### 升级须知
+
+- 从 v2.7.1 升级，已激活的 Endpoint 地址和凭据不变，无需更新 OMP 或 OpenCode 客户端。
+- 旧版尚未发放凭据的群申请会过期，包括已在 QQ 官方群验证、还没回私聊确认的申请。请私聊原 Bot 删除过期记录后重新申请。旧版 OneBot 群已验证但尚未领取 Token 的，仍可用 `whn token rotate <名称>` 领取。
+- 首次申请 GitHub 通知前，请停服并成对备份 `webhook_tokens.json` 和 `server_secret`。回装 v2.7.1 后，按数字 ID 忽略的账号可能重新触发通知。详见[备份与恢复说明](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/v2.8.0/docs/security-and-operations.md#github-secret-与备份)。
 
 ## v2.7.1 - 2026-12-14
 
