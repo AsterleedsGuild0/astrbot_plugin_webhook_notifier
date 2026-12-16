@@ -11,6 +11,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+from core.renderer import render_image_caption, render_subagent_timeline
+from tests.test_omp_v2 import parse
+
 
 SPEC = importlib.util.spec_from_file_location(
     "deploy_dev", Path(__file__).resolve().parents[1] / "scripts" / "deploy_dev.py"
@@ -233,12 +236,18 @@ def verification_target(tmp_path, endpoint, monkeypatch):
     image = tmp_path / "received.png"
     Image.new("RGB", (2, 2), "white").save(image)
     messages = []
-    for key, caption, count in deploy_dev.VISUAL_EXPECTED:
-        segments = [{"type": "text"}]
+    for key, _, count in deploy_dev.VISUAL_EXPECTED:
         for index in range(1, count + 1):
             (baselines / f"{key}-{index}.png").write_bytes(image.read_bytes())
-            segments.append({"type": "image", "format": "png", "width": 2, "height": 2, "path": str(image)})
-        messages.append({"marked": caption is not None, "text": caption, "segments": segments})
+    # 模拟读回时从冒烟事件生成实际文字，不能把独立验收预期当作接收结果。
+    segment = {"type": "image", "format": "png", "width": 2, "height": 2, "path": str(image)}
+    for _, body in deploy_dev.visual_payloads(deploy_dev.VISUAL_MARKER, deploy_dev.VISUAL_AT):
+        event = parse(body, {"X-OMP-Event": body["event"]})
+        caption = render_image_caption(event)
+        marked = deploy_dev.VISUAL_MARKER in caption
+        messages.append({"marked": marked, "text": caption, "segments": [{"type": "text"}, segment]})
+        if render_subagent_timeline(event) is not None:
+            messages.append({"marked": False, "segments": [segment]})
     probe = tmp_path / "probe"
     probe.write_text(
         f"#!{sys.executable}\nimport json, sys\n"
@@ -267,6 +276,17 @@ def test_standalone_verification_without_deployer(verification_target, endpoint,
     assert len(endpoint[1]) == 7
     assert all(item["authorization"] == "Bearer verification-test-token" for item in endpoint[1])
     assert "接收端验收通过" in capsys.readouterr().out
+
+
+def test_verification_rejects_unshortened_timeline_caption(verification_target, monkeypatch, capsys):
+    previous = tuple(
+        (key, "【已完成】[视觉基准] 多代理时间线" if key == "timeline" else caption, count)
+        for key, caption, count in deploy_dev.VISUAL_EXPECTED
+    )
+    monkeypatch.setattr(deploy_dev, "VISUAL_EXPECTED", previous)
+    assert deploy_dev.main(["--skip-deploy", *verification_target]) == 1
+    output = capsys.readouterr()
+    assert "timeline：文字为" in output.out + output.err
 
 
 def test_deploy_then_verify_replaces_default_smoke(fake_deployer, verification_target, endpoint):
