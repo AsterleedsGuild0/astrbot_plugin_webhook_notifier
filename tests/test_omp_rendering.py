@@ -21,6 +21,23 @@ from tests.test_omp_v2 import envelope, parse
 from tests.test_server import FakeRegistry, FakeSender, _make_endpoint
 
 
+def test_two_near_square_questions_do_not_orphan_the_last_option():
+    body = extended("action_required")
+    body["instance"] = "桌面"
+    questions = [
+        {"text": str(j) + "问" * 29, "options": [
+            {"label": "方案" + str(i), "description": "步骤与预期效果"} for i in range(5)
+        ]} for j in range(2)
+    ]
+    body["interaction"].update(questionCount=2, questions=questions)
+    pages = main_pages(render_html_data(parse(body))["event"], BUILT_IN_WIDTH)
+    assert len(pages) == 2
+    for page, question in zip(pages, questions):
+        [block] = page["action_view"]["blocks"]
+        assert block["text"] == question["text"]
+        assert [option["label"] for option in block["options"]] == [q["label"] for q in question["options"]]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("theme", ["light", "dark"])
 async def test_long_question_keeps_numbering_multi_and_recommendation(theme):
