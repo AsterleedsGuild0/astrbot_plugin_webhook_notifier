@@ -19,6 +19,8 @@ from astrbot.api.event import MessageChain
 from astrbot.api.message_components import Image, Plain
 from yarl import URL
 
+from .github import GitHubEvent
+from .github_comment import comment_text
 from .models import NormalizedEvent, TargetAlias
 
 _API = "https://api.bot.qq.com"
@@ -98,19 +100,26 @@ async def _put_png(signed_url: str, data: bytes, md5: str) -> None:
 
 
 def _message(event: NormalizedEvent, *, text: bool, image: str | None) -> dict:
+    comment = ""
+    if isinstance(event, GitHubEvent) and event.comment_body:
+        comment = comment_text(event.comment_body, plain=text)
     if image is None:
         lines = [event.title, event.summary]
         lines.extend(f"{field['label']}：{field['value']}" for field in event.fields)
         if text:
+            if comment:
+                lines.append(f"评论：{comment}")
             lines.extend(f"{link['label']}：{link['url']}" for link in event.links)
             return {"msg_type": 0, "content": "\n".join(filter(None, lines))}
-        # GitHub 文本不是 QQ Markdown 源码，尤其不能把评论图片交给 QQ 转存。
+        # 标题、作者和路径不作为 Markdown 解析；正文单独重建安全链接。
         content = "\n".join(filter(None, lines)).translate(
             str.maketrans("[]<>", "［］＜＞")
         )
         markdown = {"content": content}
     else:
         markdown = {"content": image, "force_verify_image_resource": True}
+    if comment:
+        markdown["content"] += "\n\n" + comment
     buttons = [
         {
             "id": str(i),

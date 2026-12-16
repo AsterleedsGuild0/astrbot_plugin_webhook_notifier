@@ -32,7 +32,7 @@ class GitHubEvent(NormalizedEvent):
     subject: str = ""
     number: int | None = None
     author: str = ""
-    excerpt: str = ""
+    comment_body: str = ""
     file_path: str = ""
     branch: str = ""
     commit_count: int = 0
@@ -239,11 +239,10 @@ class GitHubProviderAdapter(ProviderAdapter):
             comment = _object(payload, "comment")
             event.emitted_at = _event_time(comment, "created_at")
             event.author = _text(_object(comment, "user"), "login")
-            event.excerpt = _text(comment, "body")[:200]
+            event.comment_body = _text(comment, "body")
             event.fields = [_field("评论人", event.author)]
             if kind == "pull_request_review_comment":
                 event.file_path = _text(comment, "path")
                 event.fields.append(_field("文件", event.file_path))
-            event.fields.append(_field("评论", event.excerpt))
             event.links.insert(0, _link("查看评论", _text(comment, "html_url")))
         return event

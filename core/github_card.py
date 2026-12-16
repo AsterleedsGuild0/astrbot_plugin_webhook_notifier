@@ -68,7 +68,7 @@ def github_card_view(
         "number": event.number,
         "title": event.summary,
         "author": event.author,
-        "excerpt": event.excerpt,
+        "is_comment": bool(event.comment_body),
         "file_path": event.file_path,
         "branch": event.branch,
         "count": event.commit_count,

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="{{ event.theme|e }}">
+<html lang="zh-CN" data-theme="{{ event.theme|e }}"{% if event.github.is_comment %} class="comment"{% endif %}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -49,7 +49,7 @@
       background: var(--paper);
       overflow-wrap: anywhere;
     }
-    h1, h2, p, blockquote, ol { margin: 0; }
+    h1, h2, p, ol { margin: 0; }
     svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     header, h1, footer, .byline, .path { display: flex; align-items: center; gap: 12px; }
     header { justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
@@ -62,14 +62,27 @@
     .byline { margin-top: 16px; gap: 10px; }
     .byline strong { font-weight: 650; }
     .role { flex: none; }
-    .comment { margin-top: 20px; padding: 18px 24px 20px; border-radius: 14px; background: var(--inset); }
-    .comment .byline { margin-top: 0; }
-    .comment svg { color: var(--accent); }
-    blockquote { margin-top: 6px; color: var(--body); }
-    h2, blockquote, .path code, .commits li span { white-space: pre-wrap; }
+    h2, .path code, .commits li span { white-space: pre-wrap; }
     .path { margin-top: 8px; color: var(--muted); font-size: 22px; }
     code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
     footer { margin-top: 24px; gap: 10px; }
+
+    .comment body { padding: 0; background: var(--paper); }
+    .comment main { width: min(780px, 100vw); padding: 25px 30px 23px; }
+    .comment h2 { margin-top: 14px; font-size: 32px; line-height: 1.32; }
+    .comment footer {
+      margin-top: 20px;
+      padding-top: 14px;
+      border-top: 1px solid var(--inset);
+      font-size: 22px;
+    }
+    .comment footer strong {
+      margin-left: auto;
+      color: var(--ink);
+      font-size: 24px;
+      line-height: 1.32;
+      font-weight: 650;
+    }
 
     .push { padding: 20px 24px 16px; }
     .push h1 { word-break: keep-all; }
@@ -105,7 +118,6 @@
       h2 { font-size: 24px; }
       body, .commits li { font-size: 20px; }
       .source, footer, .role, .path, .commits code { font-size: 17px; }
-      .comment { padding: 14px 16px; }
     }
   </style>
 </head>
@@ -143,15 +155,8 @@
     {% if card.number %}
     <h2><span class="number">#{{ card.number }}</span> {{ card.title|e }}</h2>
     {% endif %}
-    {% if card.excerpt %}
-    <div class="comment">
-      <div class="byline">
-        <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M3 18v-6C3 7 6 4 11 4v3c-3 .4-4.2 2.1-4.2 4H11v7Zm11 0v-6c0-5 3-8 8-8v3c-3 .4-4.2 2.1-4.2 4H22v7Z"/></svg>
-        <strong>{{ card.author|e }}</strong>
-      </div>
+    {% if card.is_comment %}
       {% if card.file_path %}<p class="path"><code>{{ card.file_path|e }}</code></p>{% endif %}
-      <blockquote>{{ card.excerpt|e }}</blockquote>
-    </div>
     {% elif event.event == 'push' %}
     <div class="push-meta">
       <h2>{{ card.count }} 条提交</h2>
@@ -170,6 +175,7 @@
     <footer>
       <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18V5a2 2 0 0 1 2-2h13v14H6a2 2 0 0 0 0 4h13v-4M8 7h5M8 10h3"/></svg>
       <span>{{ card.repository|e }}</span>
+      {% if card.is_comment %}<strong>{{ card.author|e }}</strong>{% endif %}
       {% if card.remaining %}<span class="more">另有 {{ card.remaining }} 条</span>{% endif %}
     </footer>
   </main>

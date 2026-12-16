@@ -26,8 +26,8 @@ from .test_command_security import (
     collect,
     sent_credential,
 )
-from .test_github import payload_for
-from .test_github_qq import BotHTTP, USER, GROUP, COMPLETE, DELETE, platform, png_bytes
+from .test_github import ISSUE, PR, payload_for
+from .test_github_qq import BotHTTP, USER, GROUP, COMPLETE, DELETE, MEDIA, platform, png_bytes
 
 from astrbot_plugin_webhook_notifier.core import qq_delivery, server
 from astrbot_plugin_webhook_notifier.main import WebhookNotifierPlugin
@@ -501,10 +501,78 @@ async def test_revocation_during_render_drops_running_and_queued_work(whn, rebui
     assert whn.http.paths == [USER + "/info"]
 
 
+@pytest.fixture
+def local_upload(monkeypatch):
+    @asynccontextmanager
+    async def put(url, **kwargs):
+        yield SimpleNamespace(
+            status=200, headers={"ETag": hashlib.md5(kwargs["data"]).hexdigest()}
+        )
+
+    @asynccontextmanager
+    async def session(**kwargs):
+        yield SimpleNamespace(put=put)
+
+    monkeypatch.setattr(qq_delivery, "aiohttp", SimpleNamespace(ClientSession=session))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind,parent,size,count,anchor",
+    [
+        ("issue_comment", ISSUE, 0, 0, "#issuecomment-9"),
+        ("issue_comment", PR, 516, 1, "#issuecomment-9"),
+        ("pull_request_review_comment", PR, 1099, 5, "#discussion_r9"),
+    ],
+)
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_comment_delivery(whn, local_upload, kind, parent, size, count, anchor, fallback):
+    whn.config["render_mode"] = "html_image"
+    payload = payload_for(kind, pr_comment=parent == PR)
+    body = "**已复测**，请运行 `check`。"
+    if size:
+        refs = "\n".join(
+            f"- [源码 {i}](https://github.com/example/lib/blob/v1/file.py#L{i}-L{i+10})"
+            for i in range(1, count + 1)
+        )
+        body += "\n\n> 验证记录\n\n" + refs + "\n\n完整结尾"
+        body = body.replace("验证记录", "验证记录" + "测" * (size - len(body)))
+    payload["comment"]["body"] = body
+    seen = []
+
+    async def render(template, data, *, options, umo=None, **kwargs):
+        seen.append((data["rendered_html"], options))
+        if fallback:
+            raise TimeoutError()
+        return png_bytes()
+
+    whn.plugin.html_render = render
+    secret = await whn.create()
+    data = json.dumps(payload, ensure_ascii=False).encode()
+    assert (await whn.post(secret, data=data, kind=kind))[0] == 202
+    await whn.drain()
+    [(html, options)] = seen
+    assert "已复测" not in html and "Writer" in html and "解决渲染问题" in html
+    assert options["viewport_width"] == 780 and options["full_page"]
+    if kind == "pull_request_review_comment":
+        assert "src/hello.py" in html
+    [message] = whn.http.messages
+    assert message["msg_type"] == 2
+    header, content = message["markdown"]["content"].split("\n\n", 1)
+    assert content == body.replace("`check`", "「check」")
+    if fallback:
+        assert "Writer" in header and MEDIA not in header and COMPLETE not in whn.http.paths
+    else:
+        assert header == f"![通知卡片 #812px #372px]({MEDIA})"
+        assert whn.http.paths[-1] == DELETE and whn.http.paths.count(DELETE) == 1
+    [row] = message["keyboard"]["content"]["rows"]
+    assert [b["action"]["data"] for b in row["buttons"]] == [parent + anchor, parent]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("blocked", ["send", "complete", "complete_timeout"])
 async def test_shutdown_cancels_delivery_and_cleans_known_material(
-    whn, monkeypatch, tmp_path, blocked
+    whn, monkeypatch, tmp_path, blocked, local_upload
 ):
     whn.config["render_mode"] = "html_image"
     whn.http.block = USER + "/messages" if blocked == "send" else COMPLETE
@@ -520,17 +588,6 @@ async def test_shutdown_cancels_delivery_and_cleans_known_material(
         seen.append((data["rendered_html"], kwargs))
         return str(path)
 
-    @asynccontextmanager
-    async def put(url, **kwargs):
-        yield SimpleNamespace(
-            status=200, headers={"ETag": hashlib.md5(kwargs["data"]).hexdigest()}
-        )
-
-    @asynccontextmanager
-    async def session(**kwargs):
-        yield SimpleNamespace(put=put)
-
-    monkeypatch.setattr(qq_delivery, "aiohttp", SimpleNamespace(ClientSession=session))
     whn.plugin.html_render = render
     secret = await whn.create()
     assert (await whn.post(secret))[0] == 202
@@ -561,6 +618,6 @@ async def test_shutdown_cancels_delivery_and_cleans_known_material(
         assert not whn.http.messages
     html, options = seen[0]
     assert "Writer" in html and "Issue 新评论" in html and "example/project" in html
-    assert "#43" in html and "解决渲染问题" in html and "<blockquote>" in html
+    assert "#43" in html and "解决渲染问题" in html and "保留结尾" not in html
     assert "详细信息" not in html and "生成时间" not in html
     assert options["return_url"] is False and options["options"]["type"] == "png"

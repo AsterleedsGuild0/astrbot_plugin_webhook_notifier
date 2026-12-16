@@ -18,7 +18,7 @@ from core.models import ServerConfig, TargetAlias
 from core.registry import EndpointRegistry
 from core.sender import Sender
 from core.server import WebhookServer
-from .test_github import ISSUE, parse, payload_for
+from .test_github import COMMENT, ISSUE, parse, payload_for
 
 USER = "/v2/users/person"
 GROUP = "/v2/groups/group-id"
@@ -208,7 +208,7 @@ async def test_one_material_until_last_target_and_real_keyboard(delivery, caplog
     first, second = d.bot.messages
     assert first == second and set(first) == {"msg_type", "markdown", "keyboard"}
     assert first["msg_type"] == 2 and first["markdown"] == {
-        "content": f"![通知卡片 #812px #372px]({MEDIA})",
+        "content": f"![通知卡片 #812px #372px]({MEDIA})\n\n{COMMENT}",
         "force_verify_image_resource": True,
     }
     buttons = first["keyboard"]["content"]["rows"][0]["buttons"]
@@ -310,6 +310,7 @@ async def test_image_failure_only_falls_back_before_sending(
     assert len(d.bot.messages) == (2 if fallback else 0)
     for msg in d.bot.messages:
         assert msg["msg_type"] == 2 and "Writer" in msg["markdown"]["content"]
+        assert msg["markdown"]["content"].endswith(COMMENT)
         assert len(msg["keyboard"]["content"]["rows"][0]["buttons"]) == 2
     if failure in ("etag", "redirect", "unsafe"):
         assert COMPLETE not in d.bot.paths

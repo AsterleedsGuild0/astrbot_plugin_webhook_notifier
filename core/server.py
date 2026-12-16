@@ -11,7 +11,7 @@ from aiohttp import web
 from astrbot.api import logger
 
 from .display import DEFAULT_DISPLAY_TIMEZONE, create_display_context
-from .github import FORM_TYPE, GitHubProviderAdapter, GitHubSkip, decode_github
+from .github import FORM_TYPE, GitHubEvent, GitHubProviderAdapter, GitHubSkip, decode_github
 from .github_card import github_card_template
 from .idempotency import (
     ClaimResult,
@@ -541,7 +541,8 @@ class WebhookServer:
         umo = self._sender.github_render_umo(
             umos, supports_umo="umo" in inspect.signature(self._html_render).parameters
         )
-        template = ActiveTemplate(BUILT_IN_ID, "Built-in", github_card_template(), 812, 0, "")
+        width = 780 if isinstance(event, GitHubEvent) and event.comment_body else 812
+        template = ActiveTemplate(BUILT_IN_ID, "Built-in", github_card_template(), width, 0, "")
         image, _ = await self._render_image_attempt(event, template, "github", umo=umo)
         return image
 
@@ -1203,7 +1204,9 @@ class WebhookServer:
         render_options = self._get_render_options()
         render_options["viewport_width"] = template.canvas_width
         if event.provider == "github":
-            render_options.update(type="png", viewport_height=240, full_page=True)
+            # 评论标题图可能只有一行标题，让 full_page 按内容撑开。
+            height = 160 if isinstance(event, GitHubEvent) and event.comment_body else 240
+            render_options.update(type="png", viewport_height=height, full_page=True)
             render_options.pop("quality", None)
         try:
             image_result = await self._html_render(

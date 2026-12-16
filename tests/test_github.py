@@ -15,7 +15,7 @@ from core.qq_delivery import _message
 REPO = "https://github.com/example/project"
 ISSUE = f"{REPO}/issues/43"
 PR = f"{REPO}/pull/43"
-COMMENT = "测试" * 100 + "不要显示"
+COMMENT = "测试" * 100 + "保留结尾"
 
 
 def payload_for(kind, *, private=False, action="created", pr_comment=False):
@@ -143,7 +143,7 @@ def test_public_and_private_notification_and_button_targets(
         )
         assert "解决渲染问题" in text
         if kind.endswith("comment"):
-            assert "Writer" in text and COMMENT[:200] in text and "不要显示" not in text
+            assert "Writer" in text and COMMENT in text
             assert buttons[0]["render_data"]["label"] == "查看评论"
         elif kind == "pull_request_review":
             assert "Reviewer" in text
@@ -253,7 +253,7 @@ def test_github_card_leads_with_specific_action(
     text = " ".join(re.sub(r"<[^>]+>", " ", html.split("<body>")[1]).split())
     assert text.startswith(headline)
     footer = "example/project 另有 2 条" if kind == "push" else "example/project"
-    assert text.endswith(footer)
+    assert text.endswith(footer + " Writer" if kind.endswith("comment") else footer)
     assert html.count("<time>") == 1 and "GitHub" in text
     assert not any(s in text for s in ("详细信息", "生成时间", "info", "查看"))
     assert not re.search(r"<(?:table|img|script|button|a)\b", html)
@@ -268,8 +268,7 @@ def test_github_card_leads_with_specific_action(
     else:
         assert "#43 解决渲染问题" in text
         if kind.endswith("comment"):
-            assert f"<blockquote>{COMMENT[:200]}</blockquote>" in html
-            assert "不要显示" not in html
+            assert "测试" not in html and "保留结尾" not in html
             if kind == "pull_request_review_comment":
                 assert "src/hello.py" in text
 
@@ -292,7 +291,8 @@ def test_card_preserves_long_untrusted_text_without_echoing_links_or_payload():
     )
     assert ISSUE not in html and PR not in html
     decoded = unescape(html)
-    for value in (repo, title, path, excerpt, "Writer<&>"):
+    assert excerpt not in decoded
+    for value in (repo, title, path, "Writer<&>"):
         assert value in decoded
     for text in (True, False):
         message = _message(event, text=text, image=None)
@@ -402,6 +402,33 @@ def test_id_rule_cannot_be_matched_by_login_text():
     assert parse("issue_comment", payload, ("id:1",)).author == "Writer"
 
 
+@pytest.mark.parametrize("plain,image", [(True, None), (False, None), (False, "header")])
+def test_comment_rebuilds_links_without_reactivating_images(plain, image):
+    payload = payload_for("issue_comment")
+    target = REPO + "/blob/main/a_b.py?plain=1#L4-L20"
+    payload["comment"]["body"] = (
+        f'[代码]({target} "查看代码")\n![示意图](https://invalid.example/p.png)\n'
+        '<img src="https://invalid.example/html" alt="结果">\n'
+        "[错误](javascript:alert(1)) [登录](https://a:b@example.org/)\n"
+        "[伪造](qqbot-media://image/v1/other) !<https://example.org/x>\n"
+        "`![示例](x)`\n```\n[勿跳转](https://example.org/code)\n```\n"
+        "![引用][id]\n[id]: https://example.org/ref\n最后一行"
+    )
+    message = _message(parse("issue_comment", payload), text=plain, image=image)
+    content = message["content"] if plain else message["markdown"]["content"]
+    assert (target if plain else f"[代码]({target})") in content
+    assert "［图片：示意图］" in content and "［图片：结果］" in content
+    assert all(s not in content for s in (
+        "![", "<img", "invalid.example", "javascript:", "a:b@", "qqbot-media:",
+        "[勿跳转](", "[引用]", "[id]:",
+    ))
+    assert "最后一行" in content
+    if plain:
+        assert message["msg_type"] == 0 and ISSUE + "#issuecomment-9" in content
+    else:
+        assert message["msg_type"] == 2 and "keyboard" in message
+
+
 def test_comment_is_not_remote_media_or_executable_template():
     payload = payload_for("issue_comment")
     payload["comment"]["body"] = (
@@ -409,9 +436,10 @@ def test_comment_is_not_remote_media_or_executable_template():
     )
     event = parse("issue_comment", payload)
     html = render_html_default(event)
-    assert "<img" not in html and "{{7*7}}" in html and "&lt;img" in html
+    assert "<img" not in html and "{{7*7}}" not in html and "example.invalid" not in html
     markdown = _message(event, text=False, image=None)["markdown"]["content"]
     assert "![" not in markdown and "<img" not in markdown
+    assert "［图片：fetch］" in markdown and "{{7*7}}" in markdown
     payload["comment"]["html_url"] = "https://github.com@example.invalid/"
     with pytest.raises(ProviderError):
         parse("issue_comment", payload)
