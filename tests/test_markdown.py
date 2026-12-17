@@ -74,6 +74,7 @@ class _Sender:
     def __init__(self) -> None:
         self.texts: list[str] = []
         self.images: list[str | bytes] = []
+        self.captions: list[str] = []
         self.target_aliases: list[str | None] = []
 
     def preflight_private_notification_policy(self, *_args, **_kwargs):
@@ -104,6 +105,7 @@ class _Sender:
         if delivery_attempt_callback is not None:
             delivery_attempt_callback.mark()
         self.images.append(image)
+        self.captions.append(_kwargs.get("caption", ""))
         self.target_aliases.append(target_alias)
         return [{"name": target_alias or "all", "ok": True, "error": None}]
 
@@ -337,7 +339,23 @@ async def test_default_endpoint_routes_markdown_after_real_reload(tmp_path) -> N
 
 
 @pytest.mark.asyncio
-async def test_server_forwards_target_alias_in_text_mode() -> None:
+@pytest.mark.parametrize("value", [None, 0, 1, "false", "true", [], {}])
+async def test_server_rejects_non_boolean_show_caption(value: Any) -> None:
+    sender = _Sender()
+    server = WebhookServer(
+        ServerConfig(), _Registry(), sender, provider_registry=_provider_registry()
+    )
+    response = await server._process_request(
+        cast(Any, _Request(_payload(show_caption=value))), "req-md-bad-caption"
+    )
+    assert response.status == 400
+    assert json.loads(response.body)["data"]["error"] == "invalid_payload"
+    assert not sender.images and not sender.texts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{}, {"show_caption": False}])
+async def test_server_forwards_target_alias_in_text_mode(options: dict[str, bool]) -> None:
     sender = _Sender()
     server = WebhookServer(
         ServerConfig(),
@@ -347,7 +365,7 @@ async def test_server_forwards_target_alias_in_text_mode() -> None:
         provider_registry=_provider_registry(),
     )
     response = await server._process_request(
-        cast(Any, _Request(_payload(target_alias="ops"))), "req-md-text"
+        cast(Any, _Request(_payload(target_alias="ops", **options))), "req-md-text"
     )
 
     assert response.status == 200
@@ -420,12 +438,16 @@ async def test_html_image_and_fallback_paths() -> None:
         provider_registry=_provider_registry(),
     )
     server._render_image_attempt = _fake_image_attempt(captured)  # type: ignore[method-assign]
-    response = await server._process_request(
-        cast(Any, _Request(_payload())), "req-md-image"
-    )
-    assert response.status == 200
-    assert sender.images == [b"image"]
-    assert 'class="markdown-body"' in captured["html"]
+    for index, options in enumerate(({"show_caption": False}, {}, {"show_caption": True})):
+        payload = _payload(id=f"image-{index}", **options)
+        response = await server._process_request(
+            cast(Any, _Request(payload)), f"req-md-image-{index}"
+        )
+        assert response.status == 200
+        assert 'class="markdown-body"' in captured["html"]
+        assert "CPA 自动更新" in captured["html"]
+    assert sender.images == [b"image"] * 3
+    assert sender.captions == ["", "CPA 自动更新", "CPA 自动更新"]
 
     async def fail_image(*_args, **_kwargs):
         error = RuntimeError("fail")
@@ -447,12 +469,13 @@ async def test_html_image_and_fallback_paths() -> None:
     )
     fallback_server._render_image_attempt = fail_image  # type: ignore[method-assign]
     fallback_response = await fallback_server._process_request(
-        cast(Any, _Request(_payload(id="fallback-id"))), "req-md-fallback"
+        cast(Any, _Request(_payload(id="fallback-id", show_caption=False))), "req-md-fallback"
     )
     fallback_body = json.loads(cast(bytes, fallback_response.body))
     assert fallback_body["data"]["render_mode"] == "text"
     assert fallback_body["data"]["fallback_reason"] == "html_render_failed"
     assert fallback_sender.texts and "更新完成" in fallback_sender.texts[0]
+    assert "CPA 自动更新" in fallback_sender.texts[0]
 
 
 def _fake_image_attempt(captured: dict[str, Any]):

@@ -237,6 +237,7 @@ URL 与 Token 任一缺失／非法均不发送，日志只含固定分类、HTT
 - 部署必须先升级并重载 AstrBot 服务端，再部署并完全重启 OpenCode Client；旧服务端严格 allowlist 不接受新增 `userWaitTimeline`。
 - 新增 `markdown` provider：不新增公开路由，仍使用现有 Endpoint Path、Bearer Token、目标别名白名单、幂等、Sender、`text`/`html_image`/fallback 链路。创建后 provider 仍不可变。
 - `markdown` provider 只接受 `event=markdown.message`。`markdown` 为必填非空字符串，最多 32768 个 Unicode 字符且 UTF-8 不超过 64 KiB；可选 `title` 最多 200 字符、`id` 最多 128 字符、`target_alias` 最多 128 字符。未知字段、错误类型、空值、错误事件或超限输入按既有 JSON 错误结构返回 4xx。
+- `show_caption` 可选，必须是 JSON 布尔值，默认 `true`。设为 `false` 时，只有本次成功发送的图片不附带图外预览文字。卡片内的标题、纯文本通知和渲染失败时的文本回退都不变。同一 Endpoint 的其他请求不受影响。
 - 受限 Markdown 子集包括标题、段落、无序/有序列表、粗体/斜体、inline code、fenced code 和普通 `http(s)` 链接。Raw HTML、图片、Jinja/模板执行与远程资源加载不受支持；相关输入按文本显示。HTML 图片继续复用内置卡片、sandbox、CSP、T2I 与文本 fallback。
 
 最小请求示例：
@@ -258,7 +259,7 @@ URL 与 Token 任一缺失／非法均不发送，日志只含固定分类、HTT
 以下向后兼容能力已纳入 `v1.3.0` 稳定公共契约；正式 tag、GitHub Release 与远端正式 ZIP 已验证，插件市场安装/更新与生产 AstrBot 远端资产 smoke 仍待验证：
 
 - 修复 OpenCode Desktop 会话元数据回退路径中的标题回退行为；该修复不把 anomaly 诊断信号表述为已经确认的 Desktop 内部根因。
-- 通用 `markdown` provider 使用现有 Endpoint Path 与 Bearer 鉴权提供信息推送：只接受 `event=markdown.message`，允许字段为 `event`、`id`、`title`、`markdown`、`target_alias`；`markdown` 必须为非空字符串并受 32,768 字符与 64 KiB 限制，可选字段有界校验，未知字段拒绝，内容只由受限 Markdown parser 渲染，不执行 Jinja 或远程资源。
+- 通用 `markdown` provider 使用现有 Endpoint Path 与 Bearer 鉴权提供信息推送：只接受 `event=markdown.message`，允许字段为 `event`、`id`、`title`、`markdown`、`target_alias`、`show_caption`；`markdown` 必须为非空字符串并受 32,768 字符与 64 KiB 限制，可选字段有界校验，未知字段拒绝，内容只由受限 Markdown parser 渲染，不执行 Jinja 或远程资源。
 - OpenCode 根会话上下文保持向后兼容：子会话卡片保留当前会话并显示“所属主会话”，完整 root-cycle 时间线显示“所属会话”。出站只允许安全清洗后的 `session.rootName`；父链使用匿名 `parentRef` 且最多解析 16 层，缺失、环路或超深时省略，不传 raw ID、`parentID`、`rootRef`、路径或原始对象；未携带该可选字段的旧 payload 继续接受。
 - 兼容部署顺序保持为：先升级并重载 AstrBot 服务端，再部署并完全重启 OpenCode Client；旧服务端 strict allowlist 可能拒绝新增的 `session.rootName`。
 

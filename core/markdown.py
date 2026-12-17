@@ -23,7 +23,7 @@ MAX_INLINE_NESTING = 16
 MAX_INLINE_OPERATIONS = 400_000
 INLINE_OPERATION_MULTIPLIER = 12
 
-_ALLOWED_FIELDS = frozenset({"event", "id", "title", "markdown", "target_alias"})
+_ALLOWED_FIELDS = frozenset({"event", "id", "title", "markdown", "target_alias", "show_caption"})
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)\s*#*\s*$")
 _UNORDERED_RE = re.compile(r"^ {0,3}[-+*][ \t]+(.+)$")
 _ORDERED_RE = re.compile(r"^ {0,3}(\d{1,9})[.)][ \t]+(.+)$")
@@ -121,6 +121,10 @@ def normalize_markdown_payload(
     if _CONTROL_RE.search(markdown):
         raise _invalid("markdown")
 
+    show_caption = payload.get("show_caption", True)
+    if not isinstance(show_caption, bool):
+        raise _invalid("show_caption")
+
     title = "Markdown 通知"
     if "title" in payload:
         title = _bounded_optional_text(
@@ -151,6 +155,7 @@ def normalize_markdown_payload(
         session_scope=SessionScope.UNKNOWN,
         source={"name": "Markdown", "url": None},
         markdown=markdown,
+        show_caption=show_caption,
     )
 
 

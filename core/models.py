@@ -107,6 +107,8 @@ class NormalizedEvent:
     task_duration_ms: int | None = None
     # GitHub 缺少可靠发生时间时供内置卡片标注接收时间，不充当 emitted_at。
     received_at: str = ""
+    # 单次图片消息的图外预览，不传给卡片模板。
+    show_caption: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         result = {

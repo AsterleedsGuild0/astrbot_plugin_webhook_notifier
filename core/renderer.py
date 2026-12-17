@@ -4841,6 +4841,8 @@ def render_image_caption(
 ) -> str:
     """图片消息前的单行文字，与卡片共用展示副本。"""
 
+    if not event.show_caption:
+        return ""
     return build_image_caption(
         build_display_event_data(
             event.to_dict(), flatten_source=True, display_context=display_context
