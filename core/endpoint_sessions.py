@@ -84,12 +84,16 @@ def _onebot_avatar(umo: str) -> str:
 
 
 def _c2c_avatar(platform, event) -> str:
-    # Do not forward arbitrary URLs, query strings or avatars belonging to another app/user.
-    source = getattr(event.message_obj.raw_message.author, "avatar", None)
+    # qq-botpy 1.2.1 drops avatar from C2CMessage.author; AstrBot preserves the payload.
+    data = getattr(event.message_obj.raw_message, "raw_data", None)
+    author = data.get("author") if isinstance(data, dict) else None
+    if not isinstance(author, dict) or author.get("user_openid") != event.get_sender_id():
+        return ""
+    source = author.get("avatar")
     if not isinstance(source, str):
         return ""
     match = re.fullmatch(r"https://thirdqq\.qlogo\.cn/qqapp/([1-9][0-9]*)/([A-Za-z0-9_-]+)/(?:0|40|100|640)", source)
-    if match and match[1] == str(platform.appid) and match[2] == event.get_sender_id():
+    if match and match[1] == str(platform.appid) and match[2] == author["user_openid"]:
         return source
     return ""
 
@@ -126,7 +130,7 @@ class SessionDirectory:
         avatar = _c2c_avatar(platform, event) if platform.meta().name == "qq_official" else ""
         if not name or name in ("N/A", target.split(":", 2)[2]):
             name = previous.name if previous else ""
-        contacts[target] = Session(target, name, avatar or (previous.avatar if previous else ""))
+        contacts[target] = Session(target, name, avatar)
 
     def _contacts(self, platform, bot: str) -> dict[str, Session]:
         cached = self._observed.get(bot)

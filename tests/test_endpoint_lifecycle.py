@@ -202,7 +202,7 @@ async def test_official_avatar_is_bound_to_event_user_and_application(whn, page,
     item = event("status")
     item.bot = directory.get_client()
     item.get_sender_name = lambda: "联系人"
-    item.message_obj.raw_message.author.avatar = source
+    item.message_obj.raw_message.raw_data["author"]["avatar"] = source
     await whn.plugin.remember_session(item)
     sessions = {s["id"]: s for s in (await page("sessions"))["sessions"]}
     assert sessions["person"]["avatar"] == (source if allowed else "")
@@ -213,6 +213,28 @@ async def test_official_avatar_is_bound_to_event_user_and_application(whn, page,
     assert recipients[BOT]["avatar"] == sessions["person"]["avatar"]
     assert recipients[BOT]["name"] == "联系人" and not recipients["other"]["name"]
     assert not recipients["other"]["avatar"]
+
+
+@pytest.mark.parametrize("payload", [
+    None, {}, {"author": None}, {"author": []}, {"author": {"user_openid": "person"}},
+    {"author": {"avatar": "https://thirdqq.qlogo.cn/qqapp/123/person/640"}},
+    {"author": {"user_openid": "other", "avatar": "https://thirdqq.qlogo.cn/qqapp/123/person/640"}},
+])
+async def test_official_avatar_requires_matching_raw_author(whn, page, directory, payload):
+    directory.appid = "123"
+    item = event("status")
+    item.bot = directory.get_client()
+    item.get_sender_name = lambda: "联系人"
+    raw = item.message_obj.raw_message
+    source = "https://thirdqq.qlogo.cn/qqapp/123/person/640"
+    raw.raw_data["author"]["avatar"] = source
+    await whn.plugin.remember_session(item)
+    # Newer adapters also expose a parsed avatar. It must not bypass the raw identity check.
+    raw.author.avatar = source
+    raw.raw_data = payload
+    await whn.plugin.remember_session(item)
+    contact = next(s for s in (await page("sessions"))["sessions"] if s["id"] == "person")
+    assert contact["name"] == "联系人" and not contact["avatar"]
 
 
 @pytest.fixture
