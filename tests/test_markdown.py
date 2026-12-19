@@ -66,6 +66,9 @@ def _endpoint() -> EndpointRecord:
 
 
 class _Registry:
+    def __init__(self):
+        self.deliveries = {}
+
     def authenticate_delivery(self, _path: str, _authorization: str | None, *, body, signature):
         return DeliveryAuthentication(True, None, "ok", _endpoint())
 

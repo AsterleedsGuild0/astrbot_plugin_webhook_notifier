@@ -35,6 +35,7 @@ AstrBot Webhook 通知插件：将 GitHub 仓库动态、Oh My Pi（OMP）和 Op
 - 按 Endpoint 绑定推送目标，Token 可独立轮换、撤销，不允许调用方任意指定收件人。
 - 过滤短时成功任务与成功子任务通知，减少打扰；失败和待处理事件不按时长过滤。
 - OMP 卡片可选浅色／深色主题；HTML 图片链路异常时自动降级为文本。
+- 在 [Endpoint 管理](#在插件页管理-endpoint) 中按 Bot 和目标查找入口，复制完整 URL，查看最近一次投递结果并修改设置。
 - 在认证后的 Plugin Page 复制、编辑、预览、保存、应用或删除自定义 HTML 模板。
 
 ---
@@ -100,6 +101,19 @@ JSON
 
 ---
 
+## 在插件页管理 Endpoint
+
+1. 登录 AstrBot WebUI，打开 Webhook Notifier 的 **Plugin Page → Endpoint 与通知模板**。通知模板管理和 Webhook Base URL 仍可直接使用。
+2. 私聊创建入口的 Bot，发送 `/whn pair`（按该会话替换唤醒词）。QQ 官方 Bot 请用单聊，不用频道私信。将收到的配对码填入页面，点击「配对」。配对码 5 分钟内只能用一次，重新申请会使旧码失效，不要转发。
+3. 在「配对管理」里可继续添加其他 Bot，或逐个解绑。配对只授权当前插件页面，最长 2 小时。点击「刷新」可同步私聊命令的改动，无需再次配对。重新登录、重载插件或 WebUI 重建插件页面后，请重新配对。共用设备时离开前请解绑。
+4. 按名称、Bot 或目标搜索，再按 Provider、入口状态或投递结果筛选。同名入口要核对 **Bot 实例和群聊／私聊目标**。点击启用中入口的复制按钮即可取得完整 URL，不包含凭据。改名不改变地址。
+
+所有者可改名、切换 OMP 卡片主题，以及在已启用的 GitHub 入口按用户名（不含 `@`）添加、移除忽略规则。新增用户名会解析成数字 ID，数字 ID 以字符串显示，不因账号改名而失效。已有的纯 ID 和旧用户名规则可单独移除。与原 Bot 私聊执行 `whn token list`、`whn token ignore <名称> list` 可核对结果。
+
+**撤销**停用地址和凭据，记录和名称保留，不能恢复。**永久删除**直接移除记录并释放名称，无需先撤销；同名重建也不能复用原地址或凭据。管理员可查看和撤销他人入口，但不能代改或代删。创建、迁移和轮换凭据仍在聊天中操作。
+
+「最近一次投递」显示本次插件运行期间最新一次处理的结果和本地时间，不保留历史。已入队不代表已发送，交给 AstrBot 不等于平台确认，平台受理也不能证明用户收到通知。「已跳过」表示策略或平台条件未满足；「发送失败」请按详情排查。没有记录时可先确认请求是否通过鉴权、解析以及是否为重复事件。
+
 ## 接入 GitHub
 
 **在 QQ 里选接收通知的群，在 GitHub 里选仓库和事件。** 下文的 `repo` 是你给 Endpoint 起的名字，可以换成项目简称。创建时不用填仓库地址，也不需要 GitHub 访问令牌。
@@ -132,13 +146,13 @@ JSON
 
 ### 3. 在目标仓库添加 Webhook
 
-登录 AstrBot WebUI，打开 Webhook Notifier 的 **Plugin Page → 通知模板管理 → Webhook Base URL**，点击「复制」。如果只看到本机地址，请管理员先[配置公网入口](docs/end-to-end-setup.md#配置-webhook-notifier)。
+登录 AstrBot WebUI，在 [Endpoint 管理](#在插件页管理-endpoint) 配对原 Bot，核对目标后复制完整 Webhook URL。如果只看到本机地址，请管理员先[配置公网入口](docs/end-to-end-setup.md#配置-webhook-notifier)。
 
 打开要监控的 GitHub 仓库，进入 **Settings → Webhooks → Add webhook**：
 
 | GitHub 字段 | 填写方式 |
 | --- | --- |
-| Payload URL | Base URL 和完整的 Endpoint Path 之间只留一个 `/`。例如 `https://hooks.example.invalid/webhook` 加 `u/<路径标识>`，填 `https://hooks.example.invalid/webhook/u/<路径标识>`。不要重复加 `/webhook`，也不要用 `repo` 猜路径 |
+| Payload URL | 粘贴刚复制的完整 URL，例如 `https://hooks.example.invalid/webhook/u/<路径标识>`。不要重复加 `/webhook`，也不要用 `repo` 猜路径 |
 | Content type | 选择 `application/json` |
 | Secret | 只粘贴私聊中 `GitHub Secret:` 后面的值，不含标签，不放进 URL |
 | SSL verification | 保持 **Enable SSL verification** |

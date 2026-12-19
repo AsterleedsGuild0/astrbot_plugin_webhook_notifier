@@ -4,10 +4,65 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <title>通知模板管理</title>
+    <title>Webhook Notifier · Endpoint 与通知模板</title>
   </head>
   <body>
-    <div class="app-shell">
+    <div id="notice-region" class="notice-region" role="status" aria-live="polite"></div>
+    <main id="endpoint-page" class="ep">
+      <header class="ep-bar">
+        <strong class="ep-brand">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3h20v17H2zM6 8l3 3-3 3m7 1h4"/></svg>
+          Webhook Notifier
+        </strong>
+        <button class="ep-mobile" data-templates>通知模板管理</button>
+        <div class="ep-base" hidden>
+          <span id="ep-base-label">Base URL</span>
+          <code id="ep-base"></code>
+          <button id="ep-copy-base" aria-label="复制 Base URL"></button>
+        </div>
+        <button id="ep-pair-toggle" aria-controls="ep-pairing" hidden>配对管理</button>
+      </header>
+      <aside class="ep-rail">
+        <nav aria-label="插件管理">
+          <strong aria-current="page"><svg viewBox="0 0 24 24"><path d="M9 6h8a4 4 0 0 1 0 8H7a2 2 0 0 0 0 4h8"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/></svg>Endpoint 管理</strong>
+          <button data-templates><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M2 9h20M9 9v12"/></svg>通知模板管理</button>
+        </nav>
+        <div id="ep-bots"></div>
+      </aside>
+      <div class="ep-sheet">
+        <section id="ep-pairing" hidden>
+          <h2>配对原 Bot</h2>
+          <p>私聊创建 Endpoint 的 Bot，发送 <code>/whn pair</code>，将收到的一次性配对码填在下方。若唤醒词不是 <code>/</code>，请换成本会话的唤醒词。</p>
+          <form id="ep-pair">
+            <input id="ep-code" type="password" autocomplete="off" aria-label="一次性配对码" placeholder="输入 5 分钟内有效的配对码" required />
+            <button class="button button-primary">配对</button>
+          </form>
+          <p>只授权当前页面，2 小时后失效。可逐个配对多个 Bot。用页面内的「刷新」同步更改，重新打开页面需再次配对。离开共享设备前请解绑。</p>
+          <div id="ep-bindings"></div>
+        </section>
+        <div class="ep-loading" role="status">正在连接 AstrBot…</div>
+        <div class="ep-panes" hidden>
+          <section class="ep-index">
+            <div class="ep-between">
+              <h1>Endpoint 管理 <small id="ep-count"></small></h1>
+              <button id="ep-refresh" aria-label="刷新列表"><svg viewBox="0 0 24 24"><path d="M20 9a8.5 8.5 0 1 0 .4 5M20 4v5h-5"/></svg>刷新</button>
+            </div>
+            <div id="ep-tabs" aria-label="入口状态"></div>
+            <div class="ep-filters">
+              <input type="search" id="ep-search" placeholder="搜索名称、Bot 或目标" aria-label="搜索名称、Bot 或目标" />
+              <select id="ep-bot" class="ep-mobile" aria-label="Bot"></select>
+              <select id="ep-provider" aria-label="Provider"></select>
+              <select id="ep-outcome" aria-label="投递结果"></select>
+            </div>
+            <div class="ep-colheads"><span>名称 / Provider</span><span>Bot 与目标</span><span>最近投递</span><span>URL</span></div>
+            <div id="ep-rows"></div>
+            <p class="ep-note">时间为浏览器本地时间。结果仅保留至插件重载，平台受理不代表收件人已收到通知。</p>
+          </section>
+          <aside id="ep-detail" aria-label="Endpoint 详情" tabindex="-1"></aside>
+        </div>
+      </div>
+    </main>
+    <div class="app-shell" id="templates-page" hidden>
       <header class="page-header">
         <div class="page-heading">
           <div class="app-mark" aria-hidden="true">
@@ -23,6 +78,7 @@
           </div>
         </div>
         <div class="header-meta">
+          <button id="return-endpoints" class="button button-secondary">返回 Endpoint 管理</button>
           <span id="worker-status" class="status-chip" data-state="loading">
             <span class="status-dot" aria-hidden="true"></span>
             <span id="worker-status-text">编辑器初始化中</span>
@@ -30,7 +86,6 @@
         </div>
       </header>
 
-      <div id="notice-region" class="notice-region" role="status" aria-live="polite"></div>
 
       <section id="bridge-gate" class="gate-card" aria-live="polite">
         <div class="gate-spinner" aria-hidden="true"></div>
@@ -87,7 +142,7 @@
                 </button>
               </div>
               <p id="base-url-help" class="base-url-help">
-                聊天命令只返回 <code>Endpoint Path</code>。配置外部系统时，请由管理员自行将此 Base URL 与 Endpoint Path 组合。
+                聊天命令返回 <code>Endpoint Path</code>。在 Endpoint 管理中配对原 Bot 后，可直接复制完整的 Webhook URL。
               </p>
             </div>
 
@@ -262,7 +317,7 @@
       </section>
     </div>
 
-    <noscript>此模板管理页需要启用 JavaScript。</noscript>
+    <noscript>管理 Endpoint 和通知模板需要启用 JavaScript。</noscript>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

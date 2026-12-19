@@ -280,6 +280,7 @@ class FakeRegistry:
 
     def __init__(self) -> None:
         self.server_secret = "a" * 128
+        self.deliveries = {}
 
     def authenticate_delivery(self, path: str, authorization_header: str | None, *, body, signature):
         from core.models import DeliveryAuthentication
@@ -309,6 +310,7 @@ async def test_server_uses_single_registry_authentication_api():
     class AtomicAuthRegistry:
         def __init__(self):
             self.calls = []
+            self.deliveries = {}
 
         def authenticate_delivery(self, path, token, *, body, signature):
             from core.models import DeliveryAuthentication

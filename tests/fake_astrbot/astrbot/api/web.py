@@ -19,5 +19,5 @@ def json_response(data: Any, status: int = 200):
     return data, status
 
 
-def error_response(message: str, status: int = 400):
-    return {"error": message}, status
+def error_response(message: str, *, status_code: int = 400):
+    return {"status": "error", "message": message, "data": None}, status_code

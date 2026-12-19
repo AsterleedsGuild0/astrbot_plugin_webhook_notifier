@@ -1,4 +1,5 @@
 import './style.css'
+import { mountEndpoints } from './endpoints'
 import { BridgeUnavailableError, connectBridge, createTemplateApi, describeApiError } from './api'
 import { createConfirmAction } from './confirm'
 import {
@@ -232,22 +233,21 @@ function copyWithFallback(value) {
   return copied
 }
 
-async function copyBaseUrl() {
-  if (baseUrlStatus !== 'ready' || typeof baseUrl !== 'string') return
-
-  let copied = false
+async function copyText(text) {
   try {
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(baseUrl)
-      copied = true
-    } else {
-      copied = copyWithFallback(baseUrl)
+      await navigator.clipboard.writeText(text)
+      return true
     }
   } catch {
-    copied = copyWithFallback(baseUrl)
+    // The host may not delegate clipboard access to its sandboxed frame.
   }
+  return copyWithFallback(text)
+}
 
-  if (!copied) {
+async function copyBaseUrl() {
+  if (baseUrlStatus !== 'ready' || typeof baseUrl !== 'string') return
+  if (!(await copyText(baseUrl))) {
     selectBaseUrlText()
     showNotice('复制失败，请手动复制已选中的 Base URL。', 'error')
     return
@@ -927,4 +927,19 @@ window.addEventListener('unhandledrejection', (event) => {
   if (state.initialized) showNotice(`未处理的请求错误：${String(event.reason)}`, 'error')
 })
 
-start()
+const endpointsPage = document.getElementById('endpoint-page')
+const templatesPage = document.getElementById('templates-page')
+for (const link of endpointsPage.querySelectorAll('[data-templates]')) {
+  link.addEventListener('click', () => {
+    endpointsPage.hidden = true
+    templatesPage.hidden = false
+    window.scrollTo(0, 0)
+    if (!editors) start()
+  })
+}
+document.getElementById('return-endpoints').addEventListener('click', () => {
+  templatesPage.hidden = true
+  endpointsPage.hidden = false
+  window.scrollTo(0, 0)
+})
+mountEndpoints({ copyText, confirmAction, showNotice, setTheme })

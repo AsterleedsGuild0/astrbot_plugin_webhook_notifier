@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -19,6 +20,7 @@ from uuid import uuid4
 
 from astrbot.api import logger
 
+from .delivery_status import DeliveryStatus
 from .github_ignore import is_id_rule, is_login, removal_keys
 from .models import (
     CARD_THEMES,
@@ -208,6 +210,7 @@ class EndpointRegistry:
         self._backup_path = self._data_dir / f"{REGISTRY_FILENAME}.v1.bak"
         self._server_secret = load_server_secret(self._data_dir)
         self._lock = threading.RLock()
+        self.deliveries: dict[str, DeliveryStatus] = {}
         self._records: dict[str, EndpointRecord] = {}
         self._quarantine: dict[str, EndpointRecord] = {}
         self._pending: dict[str, dict[str, Any]] = {}
@@ -1128,6 +1131,29 @@ class EndpointRegistry:
             if record.status in VISIBLE_STATUSES
         ]
 
+    @staticmethod
+    def _management_copy(record: EndpointRecord) -> EndpointRecord:
+        current = deepcopy(record)
+        if current.status == EndpointStatus.PENDING_VERIFICATION.value and _pending_expired(
+            current.pending_expires_at, datetime.now(timezone.utc)
+        ):
+            current.status = EndpointStatus.EXPIRED.value
+        return current
+
+    @contextmanager
+    def locked_managed(self, path: str):
+        """Keep path selection and name-based mutation atomic. Never await in this scope."""
+        with self._lock:
+            record = next((r for r in self._records.values() if r.path == path), None)
+            yield self._management_copy(record) if record else None
+
+    def list_managed(self, owners: frozenset[tuple[str, str]] | None) -> list[EndpointRecord]:
+        with self._lock:
+            return [
+                self._management_copy(r) for r in self._records.values()
+                if owners is None or (r.owner_platform_id, r.owner_user_id) in owners
+            ]
+
     def list_all_for_admin(self) -> list[EndpointRecord]:
         with self._lock:
             return sorted(
@@ -1278,7 +1304,10 @@ class EndpointRegistry:
         with self._lock:
             if key not in self._records:
                 return ("not_found", None)
-            return self._transaction(mutate)
+            path = self._records[key].path
+            result = self._transaction(mutate)
+            self.deliveries.pop(path, None)
+            return result
 
     def revoke_endpoint_by_owner_name(
         self, owner_platform_id: str, owner_user_id: str, name: str

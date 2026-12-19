@@ -30,7 +30,7 @@ class Context:
     def get_platform_inst(self, platform_id: str):
         return SimpleNamespace(meta=lambda: SimpleNamespace(id=platform_id, name="aiocqhttp"))
 
-    def get_config(self, umo: str) -> Any:
+    def get_config(self, umo: str | None = None) -> Any:
         self.get_config_calls.append(umo)
         if umo in self._config_exceptions:
             raise self._config_exceptions[umo]

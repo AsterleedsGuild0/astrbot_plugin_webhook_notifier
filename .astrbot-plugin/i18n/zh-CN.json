@@ -1,8 +1,8 @@
 {
   "pages": {
     "template-editor": {
-      "title": "通知模板管理",
-      "description": "管理 Webhook 通知模板、预览渲染结果并选择当前应用模板。"
+      "title": "Endpoint 与通知模板",
+      "description": "配对原 Bot，管理 Endpoint、查看最近投递结果，或编辑和预览通知模板。"
     }
   }
 }

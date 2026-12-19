@@ -142,7 +142,6 @@ def test_base_url_ui_uses_minimum_bridge_contract_without_sensitive_management()
     assert 'id="copy-base-url-button"' in html
     assert 'id="base-url-warning"' in html
     assert "当前为本地监听地址" in html
-    assert "自行将此 Base URL 与 Endpoint Path 组合" in html
     assert "navigator.clipboard" in main_source
     assert "document.execCommand('copy')" in main_source
     assert "baseUrl = result.base_url" in main_source
@@ -157,13 +156,10 @@ def test_base_url_ui_uses_minimum_bridge_contract_without_sensitive_management()
 
     forbidden_management_terms = (
         "server_secret",
-        "endpoint-list",
-        "endpoint-input",
         "token-input",
         "token-list",
         "token",
         "registry",
-        "owner",
         "umo",
     )
     assert all(term not in frontend_source for term in forbidden_management_terms)
@@ -181,7 +177,6 @@ def test_built_base_url_ui_is_synced_without_embedding_sensitive_fields() -> Non
     assert "copy-base-url-button" in html
     assert "当前为本地监听地址" in html
     assert b"server_secret" not in built_source
-    assert b"endpoint-list" not in built_source
     assert b"token-input" not in built_source
 
 

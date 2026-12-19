@@ -823,6 +823,7 @@ def test_registers_plugin_page_apis_in_constructor():
     routes = {item[0] for item in context.web_apis}
     assert routes == {
         "/astrbot_plugin_webhook_notifier/base-url",
+        "/astrbot_plugin_webhook_notifier/endpoints",
         "/astrbot_plugin_webhook_notifier/templates",
         "/astrbot_plugin_webhook_notifier/templates/<template_id>",
         "/astrbot_plugin_webhook_notifier/templates/save",

@@ -88,6 +88,7 @@ class DeliveryAttemptTracker:
 
     def __init__(self) -> None:
         self.attempted = False
+        self.accepted_groups = 0
         # 仅本次请求复用群关系；渲染后仍校验实例和时效。
         self.groups: dict[str, tuple[QQDelivery, float] | str] = {}
 
@@ -559,6 +560,8 @@ class Sender:
                     target, message_chain, lambda: _mark_attempt(delivery_attempt_callback), expires,
                     preceding=preceding,
                 )
+                if isinstance(delivery_attempt_callback, DeliveryAttemptTracker):
+                    delivery_attempt_callback.accepted_groups += 1
                 sent = True
             else:
                 _mark_attempt(delivery_attempt_callback)
