@@ -1,5 +1,6 @@
 """Dashboard lifecycle against the registered page API, disk registry and loopback server."""
 
+from copy import copy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -112,6 +113,17 @@ async def test_private_omp_auto_name_move_reload_and_rotate(whn, page, directory
         assert value not in caplog.text + str(await page())
 
 
+def replace_adapter(whn, previous):
+    replacement = copy(previous)
+    replacement.client_self_id = "replacement"
+    client = copy(previous.get_client())
+    replacement.get_client = lambda: client
+    platforms = whn.context.platform_manager.platform_insts
+    platforms[platforms.index(previous)] = replacement
+    whn.context.get_platform_inst = {p.meta().id: p for p in platforms}.get
+    return replacement
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_official_known_sessions_bot_boundary_alias_and_guild_dm(whn, page, directory, streaming):
     async def observe(item):
@@ -122,10 +134,12 @@ async def test_official_known_sessions_bot_boundary_alias_and_guild_dm(whn, page
     directory.config["enable_guild_direct_message"] = True
     directory._session_scene["guild-dm"] = "friend"
     dm = event("status", user="guild-dm")
+    dm.bot = directory.get_client()
     dm.message_obj.raw_message.author = SimpleNamespace(id="guild-dm")
     await observe(dm)
     assert set(await keys(page)) == {"group-id", "team"}
     c2c = event("status")
+    c2c.bot = directory.get_client()
     c2c.get_sender_name = lambda: "日常助手"
     await observe(c2c)
     sessions = (await page("sessions"))["sessions"]
@@ -137,14 +151,26 @@ async def test_official_known_sessions_bot_boundary_alias_and_guild_dm(whn, page
     await page("create", provider="omp", bot=BOT, ignored=["me"], target=first["team"], status=400)
     await page("create", provider="github", bot=BOT, theme="dark", target=first["team"], status=400)
     await page("create", provider="github", bot=BOT, ignored=["@invalid"], target=first["team"], status=400)
-    directory.client_self_id = "replacement"
+    replacement = replace_adapter(whn, directory)
+    replacement._session_scene = {"person": "friend"}
+    await observe(c2c)
+    assert "person" not in await keys(page)
     await page("create", provider="markdown", bot=BOT, target=first["person"], status=400)
     assert not (await page())["endpoints"] and not whn.lookups
+    fresh = event("status")
+    fresh.bot = replacement.get_client()
+    fresh.get_sender_name = lambda: "新实例联系人"
+    await observe(fresh)
+    await observe(c2c)
+    current, = (await page("sessions"))["sessions"]
+    assert current["key"] == first["person"] and current["name"] == "新实例联系人"
 
 
 @pytest.fixture
 def onebot_sessions(whn, monkeypatch):
-    platform = SimpleNamespace(client_self_id="instance", meta=lambda: SimpleNamespace(id="aiocqhttp", name="aiocqhttp"))
+    client = SimpleNamespace()
+    platform = SimpleNamespace(client_self_id="instance", get_client=lambda: client,
+                               meta=lambda: SimpleNamespace(id="aiocqhttp", name="aiocqhttp"))
     whn.context.platform_manager = SimpleNamespace(platform_insts=[platform])
     whn.context.get_platform_inst = {"aiocqhttp": platform}.get
     db = SimpleNamespace(get_umo_aliases=AsyncMock(return_value=[]))
@@ -191,6 +217,7 @@ async def test_onebot_status_without_history_or_group_name_is_instance_scoped(wh
     platform, _, _ = onebot_sessions
     assert not (await page("sessions"))["sessions"]
     message = onebot("status", group="30003")
+    message.bot = platform.get_client()
     message.unified_msg_origin = "aiocqhttp:GroupMessage:10001_30003"
     message.message_obj = SimpleNamespace(group=SimpleNamespace(group_name=None))
     del message.message_str
@@ -200,9 +227,15 @@ async def test_onebot_status_without_history_or_group_name_is_instance_scoped(wh
     params = dict(bot="aiocqhttp", provider="markdown", target=session["key"])
     row, = (await page("create", **params))["endpoints"]
     assert row["targets"] == ["群聊 30003"]
-    platform.client_self_id = "new-instance"
+    replacement = replace_adapter(whn, platform)
+    await whn.plugin.remember_session(message)
     assert not (await page("sessions"))["sessions"]
     await page("create", status=400, **params)
+    fresh = copy(message)
+    fresh.bot = replacement.get_client()
+    await whn.plugin.remember_session(fresh)
+    assert (await page("sessions"))["sessions"] == [session]
+    await page("create", **params)
 
 
 async def test_expired_move_does_not_prompt_or_modify_registry(whn, page, monkeypatch):

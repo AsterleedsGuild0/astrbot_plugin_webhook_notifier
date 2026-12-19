@@ -61,7 +61,7 @@ class SessionDirectory:
         """Remember OneBot sessions and verified QQ C2C metadata for this adapter only."""
         bot = event.get_platform_id()
         platform = self.context.get_platform_inst(bot)
-        if platform is None or platform.meta().name != event.get_platform_name():
+        if platform is None or platform.meta().name != event.get_platform_name() or event.bot is not platform.get_client():
             return
         target = event.unified_msg_origin
         if platform.meta().name == "aiocqhttp":
