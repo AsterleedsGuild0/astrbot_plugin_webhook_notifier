@@ -1,5 +1,17 @@
 # 更新日志
 
+## v2.9.0 - 2026-12-20
+
+- #59、#63 在 AstrBot 侧栏打开「Webhook Notifier」，可以按 Bot、会话或名称查找 Endpoint，查看当前目标最近一次投递的结果，管理 GitHub 忽略名单和 OMP 主题。「平台已受理」不代表收件人已读，重载后不保留最近投递记录。
+- 管理员可从已有会话中选择接收目标，新建入口、迁移目标或轮换凭据。迁移不改变地址和凭据。已安装可选的 [QQ 群身份映射](https://github.com/AsterleedsGuild0/astrbot_plugin_qq_group_bridge) 时，还能用群号区分已识别的 QQ 官方群。未安装时仍按原会话投递。
+- #60 OMP 长卡按问题、选项和运行信息分页，缩短图片外的通知摘要。Markdown 长文也支持分页；只想发送图片时，可在 Markdown 请求里设置 `show_caption: false`。
+- #61、#62 GitHub 卡片突出事件动作和操作者，审查意见与评论中的链接可以直接打开。头像可跨仓库、跨重载复用，后台刷新失败时继续显示旧图。
+
+### 升级须知
+
+- 从 v2.8.0 升级，已激活的 Endpoint 地址和凭据不变，无需更新 OMP 或 OpenCode 客户端。首次申请 GitHub 通知前，请先停用插件，成对备份 `webhook_tokens.json` 和 `server_secret`。从更早版本升级请同时查看 [v2.8.0 升级须知](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/releases/tag/v2.8.0)。
+- **Dashboard 管理员可管理所有 Bot 和所有者的入口，无需 QQ 配对。** 网页新建的入口由 Dashboard 管理，接收人不会获得管理权。请核对接收目标，妥善保管管理员账号。新凭据只在创建或轮换成功时显示一次，详见[安全与运维](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/v2.9.0/docs/security-and-operations.md)。
+
 ## v2.8.0 - 2026-12-16
 
 - #58 GitHub 的 Issue 评论、PR 对话和代码行评论不再只发前 200 字。默认模式下，标题图下方显示评论全文，文中链接可直接打开并保留文件行号。「查看评论」和「查看议题」或「查看 PR」仍在消息底部。

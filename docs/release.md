@@ -1,6 +1,6 @@
 # 发布流程
 
-本项目通过 GitHub Actions 构建插件 ZIP 并发布到 GitHub Release。当前发布目标为 `v2.8.0`：GitHub 评论全文和文内链接、按账号过滤通知、简化群申请与删除、修复 QQ 官方群 OMP 投递。从 v2.7.1 升级无需更改已激活的 Endpoint 或更新 OMP、OpenCode 客户端。AstrBot 最低版本仍为 `>=4.26.8`。本地准备与 `workflow_dispatch` dry-run 均不创建 tag 或 Release，只有推送 `v*` tag 才触发正式发布。
+本项目通过 GitHub Actions 构建插件 ZIP 并发布到 GitHub Release。当前发布目标为 `v2.9.0`：Dashboard 管理 Endpoint、OMP 和 Markdown 长卡分页、GitHub 通知卡片与头像缓存。从 v2.8.0 升级无需更改已激活的 Endpoint 或更新 OMP、OpenCode 客户端。AstrBot 最低版本仍为 `>=4.26.8`；可选的 QQ 群身份映射需 AstrBot `>=4.30.5,<5`。本地准备与 `workflow_dispatch` dry-run 均不创建 tag 或 Release，只有推送 `v*` tag 才触发正式发布。
 
 **升级和回装**：升级前先完成[旧版群申请](security-and-operations.md#pending)，尚未发放凭据的申请会在加载时过期。首次申请 GitHub 通知前，先停服并成对备份 `webhook_tokens.json` 和 `server_secret`。回装 v2.7.1 后，按数字 ID 设置的忽略规则不再生效；只支持 v2 的旧插件无法加载含 GitHub 记录的 v3 注册表。即使没有 GitHub 记录，回装不支持迁移的版本前也要先完成群迁移，或等迁移申请过期后用当前版本重载清理。详见[备份与恢复说明](security-and-operations.md#github-secret-与备份)。
 
@@ -35,7 +35,7 @@ uv run --frozen python scripts/deploy_dev.py --env-file <含部署器与环境�
 - 文件使用 `KEY=VALUE`，可同时包含上述部署器／环境配置和凭据：`ASTRBOT_DASHBOARD_URL`、`ASTRBOT_API_KEY`（Dashboard 中创建、仅需 `plugin` scope）、`WEBHOOK_NOTIFIER_URL`、`WEBHOOK_NOTIFIER_TOKEN`。凭据仅通过环境或文件传递，没有 Dashboard URL／API Key 命令行参数；文件放在 Git 忽略的私有位置，不进入仓库。
 - 外部部署器由运行本脚本的同一 Python 解释器调用，接口为 `<deployer> query|deploy --plugin astrbot_plugin_webhook_notifier --environment <环境标识> --zip <包> [--env-file <文件>]`；`--no-rollback` 仅传给 `deploy`。成功时 stdout 必须只有一个 JSON 对象，包含 `plugin_id`、`version`、`activated`，部署结果另含 `previous`。未安装的查询结果为 `version=null`、`activated=false`；部署成功必须返回已加载的版本和 `activated=true`。失败返回非零；本脚本不原样显示子进程输出，避免泄露凭据或服务端响应。
 - `--dry-run` 调用只读 `query`，校验包并查询线上版本，不安装、回滚或发送通知；省略 `--zip` 时仍按 `--label` 构建测试包。`--skip-smoke` 只跳过默认通知；`--verify` 则用下述接收端验收取代默认冒烟。
-- 卸载固定 `delete_config=false`、`delete_data=false`，Endpoint Registry 与插件配置保留。上次成功包及状态由外部部署器按环境、Dashboard 地址与插件隔离管理，不再读写本仓库的旧部署状态，也不自动迁移旧记录。上传／加载失败时，只有存在不同的已校验成功包且目标既未加载、也不在失败插件列表中，才默认尝试回装；回装后仍以原部署失败非零退出。冒烟／接收端验收失败不触发回滚。部署 v2.8.0 时加 `--no-rollback`，避免自动回装无法读取当前数据的旧版。
+- 卸载固定 `delete_config=false`、`delete_data=false`，Endpoint Registry 与插件配置保留。上次成功包及状态由外部部署器按环境、Dashboard 地址与插件隔离管理，不再读写本仓库的旧部署状态，也不自动迁移旧记录。上传／加载失败时，只有存在不同的已校验成功包且目标既未加载、也不在失败插件列表中，才默认尝试回装；回装后仍以原部署失败非零退出。冒烟／接收端验收失败不触发回滚。未确认回装版本能读取现有数据时加 `--no-rollback`。
 - 冒烟卡片发送到凭据中的 Endpoint 目标；默认冒烟只验证 HTTP 与业务结果，卡片显示效果仍需在目标聊天中查看。AstrBot 升级后先用 `--dry-run` 并核对外部部署器对 Dashboard 接口的兼容性。查询、部署失败或成功响应无效时，不发送通知也不执行接收端验收。
 
 #### 接收端验收（`--verify`）
@@ -95,18 +95,18 @@ uv run --frozen python scripts/deploy_dev.py --skip-deploy --verify <…> --prob
 
 ## 发布前检查
 
-本轮发布顺序：同步版本与更新日志 → 本地门禁和 ZIP 检查 → 提交并推送准备提交 → Actions dry-run 成功 → 将 `v2.8.0` tag 指向该提交并推送 → 核对正式 workflow、Release 标志及远端 ZIP。dry-run 后若修改源码，必须验证新提交后再打 tag。这里列出的是待执行门禁，不表示本轮已通过。
+本轮发布顺序：同步版本与更新日志 → 本地门禁和 ZIP 检查 → 提交并推送准备提交 → Actions dry-run 成功 → 将 `v2.9.0` tag 指向该提交并推送 → 核对正式 workflow、Release 标志及远端 ZIP。dry-run 后若修改源码，必须验证新提交后再打 tag。这里列出的是待执行门禁，不表示本轮已通过。
 
 升级前确认 AstrBot >= 4.26.8。AstrBot >= 4.29.2 的 `trace_enable` 默认关闭；开启时 Token 会明文进入 Trace SQLite／Dashboard，插件不会检查或阻止。排障后关闭 Trace 并轮换开启期间交付的 Token，详见[安全与运维](security-and-operations.md#astrbot-trace-风险)。
 
 1. 确认目标版本号一致：
-   - `metadata.yaml` 和 `main.py @register` 使用 SemVer 风格插件版本；本轮为 `v2.8.0`。
-   - `pyproject.toml` 使用规范 PEP 440 版本；本轮为 `2.8.0`，`uv.lock` 根项目版本同步更新。
+   - `metadata.yaml` 和 `main.py @register` 使用 SemVer 风格插件版本；本轮为 `v2.9.0`。
+   - `pyproject.toml` 使用规范 PEP 440 版本；本轮为 `2.9.0`，`uv.lock` 根项目版本同步更新。
    - `integrations/omp/package.json` 的 `version` 与插件版本等价。OMP marketplace 的安装与升级都按这个版本判断，Release workflow 会校验它与 tag 一致；`.omp-plugin/marketplace.json` 不写版本。
    - marketplace 读取默认分支，客户端改动只在发版时推送到 `main`，避免用户装到尚未发布的客户端。
    - 三者通过 PEP 440 规范化后必须等价，不要求 tag 去除 `v` 后与项目版本逐字相等。
-   - `CHANGELOG.md` 顶部存在对应版本小节；本轮为 `## v2.8.0 - 2026-12-16`，升级须知说明已激活地址、旧版群申请、客户端兼容性和启用 GitHub 前的备份要求。
-   - 发布准备与 dry-run 不创建 `v2.8.0` tag；仅在门禁通过后推送 tag 触发正式 Release。
+   - `CHANGELOG.md` 顶部存在对应版本小节；本轮为 `## v2.9.0 - 2026-12-20`，升级须知说明已有地址、管理员权限、客户端兼容性和启用 GitHub 前的备份要求。
+   - 发布准备与 dry-run 不创建 `v2.9.0` tag；仅在门禁通过后推送 tag 触发正式 Release。
    - 发布后用 Release 原件部署线上，并分别以浅色与深色测试 Endpoint 执行 `--verify`（见上文接收端验收）。
 2. 维护本地锁定验证依赖：
 
@@ -288,7 +288,7 @@ git push origin v1.0.0
 如果 Actions 不可用，且已经获得明确的远端发布授权，可以使用 GitHub CLI 手动发布目标版本。以下仅为流程示意；优先修复并使用现有 Actions 流程，不自动切换兜底：
 
 ```bash
-TARGET_TAG=v2.8.0
+TARGET_TAG=v2.9.0
 uv sync --frozen --group dev
 uv run --frozen ruff check .
 uv run --frozen pytest
