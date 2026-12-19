@@ -201,7 +201,7 @@ async def test_omp_uses_group_policy_theme_and_duration(whn, group, page):
     assert (await page())["endpoints"][0]["delivery"] is None
 
 
-@pytest.mark.parametrize("change", ["revoke", "move", "login"])
+@pytest.mark.parametrize("change", ["revoke", "move", "policy", "login"])
 async def test_no_send_after_await_or_duplicate_while_in_flight(whn, page, group, change):
     row, = (await page())["endpoints"]
     group.http.block = UPLOAD
@@ -213,6 +213,8 @@ async def test_no_send_after_await_or_duplicate_while_in_flight(whn, page, group
             request.cookies.clear()
         elif change == "move":
             whn.plugin._registry.move_known_target(BOT, "person", "work", f"{BOT}:FriendMessage:person")
+        elif change == "policy":
+            await page("policy", row, policy={"types": ["failed"]})
         else:
             await reply(whn, event("revoke work"))
     finally:

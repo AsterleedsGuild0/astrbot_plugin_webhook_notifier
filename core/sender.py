@@ -14,6 +14,7 @@ from astrbot.api.message_components import Image, Plain
 from astrbot.api.star import Context
 
 from .github_avatar import GitHubAvatarCache
+from .github_mentions import GitHubMentions
 from .markdown import markdown_text_parts
 from .models import EndpointRecord, NormalizedEvent, TargetAlias
 from .qq_delivery import QQDelivery, QQPreparationFailed, QQRejected, RenderCard, Skipped
@@ -120,10 +121,12 @@ class Sender:
     def __init__(
         self, context: Context, enable_private_notifications: bool = False,
         *, github_avatars: GitHubAvatarCache | None = None,
+        github_mentions: GitHubMentions | None = None,
     ) -> None:
         self._context = context
         self._enable_private_notifications = enable_private_notifications
         self._github_avatars = github_avatars
+        self._github_mentions = github_mentions
 
     def preflight_private_notification_policy(
         self,
@@ -273,7 +276,7 @@ class Sender:
 
         return await QQDelivery(http, check).deliver(
             endpoint.targets, event, render, fallback_to_text, self._github_avatars,
-            on_attempt=on_attempt,
+            on_attempt=on_attempt, mentions=self._github_mentions,
         )
 
     async def send_text(
@@ -593,7 +596,11 @@ class Sender:
                     if tracker:
                         tracker.mark_page()
                     if is_current and not is_current():
-                        raise Skipped("endpoint_changed")
+                        # 此目标至少一页已提交，不能再按整条跳过处理或重试。
+                        return {
+                            "name": target.name, "ok": False,
+                            "error": "endpoint_changed", "retryable": False,
+                        }
                 else:
                     sent = await self._context.send_message(target.umo, message_chain)
             elapsed_ms = int((time.monotonic() - _start) * 1000)

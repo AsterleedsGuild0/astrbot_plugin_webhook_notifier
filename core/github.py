@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote
 
 from .display import parse_aware_timestamp
+from .github_comment import added_mentions
 from .models import NormalizedEvent
 from .providers import ProviderAdapter, ProviderError
 
@@ -42,6 +43,8 @@ class GitHubEvent(NormalizedEvent):
     avatar_url: str = ""
     avatar_data: str = ""
     comment_body: str = ""
+    mention_logins: tuple[str, ...] = ()
+    mention_key: str = ""
     file_path: str = ""
     file_comment: bool = False
     line: str = ""
@@ -238,6 +241,15 @@ def _ref_change(event: GitHubEvent, payload: dict, repo: dict) -> None:
         event.links = [_link("查看仓库", url)]
 
 
+def _mentions(event: GitHubEvent, payload: dict, source: dict) -> None:
+    # Never create an extra notification for an edit or reuse a parent/thread body.
+    event.mention_logins = added_mentions(source.get("body"), payload["action"], payload.get("changes"))
+    if event.mention_logins:
+        source_id = source.get("id")
+        identity = str(source_id) if type(source_id) is int and source_id > 0 else source["html_url"]
+        event.mention_key = f"{event.event}:{identity}"
+
+
 def _comment(event: GitHubEvent, comment: dict) -> None:
     event.emitted_at = _event_time(comment, "created_at")
     _author(event, _object(comment, "user"))
@@ -359,6 +371,7 @@ class GitHubProviderAdapter(ProviderAdapter):
             event.summary = sha[:7]
             event.links = [_link("查看提交", f"{_text(repo, 'html_url')}/commit/{sha}")]
             _comment(event, comment)
+            _mentions(event, payload, comment)
             return event
 
         if kind in ("discussion", "discussion_comment"):
@@ -387,6 +400,8 @@ class GitHubProviderAdapter(ProviderAdapter):
                 "opened": "新建", "created": "新建",
                 "closed": "已关闭", "reopened": "重新打开",
             }[action]
+            if kind in ("issues", "pull_request") and action in ("opened", "edited"):
+                _mentions(event, payload, item)
             if action in ("opened", "created"):
                 event.emitted_at = _event_time(item, "created_at")
                 if kind == "pull_request":
@@ -437,8 +452,11 @@ class GitHubProviderAdapter(ProviderAdapter):
                 _field("审查人", event.author),
             ]
             event.links.insert(0, _link("查看审查", _text(review, "html_url")))
+            _mentions(event, payload, review)
         else:
-            _comment(event, _object(payload, "comment"))
+            comment = _object(payload, "comment")
+            _comment(event, comment)
+            _mentions(event, payload, comment)
             return event
         event.avatar_url = _optional_text(actor, "avatar_url")
         return event

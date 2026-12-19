@@ -12,7 +12,7 @@ from aiohttp import web
 
 from astrbot.api import logger
 
-from .delivery_status import DeliverySlot, DeliveryStatus
+from .delivery_status import DeliveryGuard, DeliverySlot, DeliveryStatus
 from .display import DEFAULT_DISPLAY_TIMEZONE, create_display_context
 from .endpoint_probe import sample_event
 from .github import FORM_TYPE, GitHubEvent, GitHubProviderAdapter, GitHubSkip, decode_github
@@ -32,8 +32,9 @@ from .models import (
     ServerConfig,
 )
 from .notification_policy import (
+    OMP_NOTIFICATION_TYPES,
     normalize_min_completion_duration,
-    normalize_notification_mode,
+    notification_defaults,
     should_filter_by_duration,
     should_notify,
 )
@@ -146,6 +147,7 @@ class WebhookServer:
         self._sender = sender
         self._html_render: Callable | None = html_render
         self._plugin_config: dict[str, Any] = plugin_config or {}
+        self.notification_defaults = notification_defaults(self._plugin_config)
         self._template_registry = template_registry
         self._provider_registry = provider_registry or ProviderRegistry()
         self._display_context = display_context or create_display_context(
@@ -159,7 +161,7 @@ class WebhookServer:
             DeliverySlot, OrderedDict[bytes, None]
         ] = WeakKeyDictionary()
         self._github_queue: asyncio.Queue[
-            tuple[EndpointRecord, NormalizedEvent, ClaimResult, DeliveryStatus]
+            tuple[EndpointRecord, NormalizedEvent, ClaimResult, DeliveryStatus, DeliveryGuard]
         ] = asyncio.Queue(maxsize=GITHUB_QUEUE_CAPACITY)
         self._github_worker: asyncio.Task[None] | None = None
         self._closing = False
@@ -209,7 +211,7 @@ class WebhookServer:
             await asyncio.gather(self._github_worker, return_exceptions=True)
             self._github_worker = None
         while not self._github_queue.empty():
-            _, _, claim, delivery = self._github_queue.get_nowait()
+            _, _, claim, delivery, _ = self._github_queue.get_nowait()
             delivery.update("skipped", "queue_stopped")
             self._github_store.release(claim)
             self._github_queue.task_done()
@@ -273,29 +275,16 @@ class WebhookServer:
     def _get_fallback_to_text(self) -> bool:
         return bool(self._plugin_config.get("fallback_to_text", True))
 
-    def _get_notification_mode(self) -> str:
-        """读取全局通知降噪模式。
-
-        缺失配置使用 focused；运行时非法值 fail-open 为 all。
-        """
-        if "notification_mode" not in self._plugin_config:
-            return normalize_notification_mode()
-        return normalize_notification_mode(self._plugin_config.get("notification_mode"))
-
     @staticmethod
     def _session_scope_value(event: NormalizedEvent) -> str:
         scope = event.session_scope
         return scope.value if hasattr(scope, "value") else str(scope)
 
-    def _get_min_completion_duration_seconds(self) -> int:
-        """读取全局最短完成通知时长阈值（秒），非法配置归一化后 fail-open 为 0。"""
-        return normalize_min_completion_duration(
-            self._plugin_config.get("min_completion_duration_seconds")
-        )
-
     def set_min_completion_duration_seconds(self, value: int) -> None:
-        """运行时更新内存中的阈值（由 main.py 持久化成功后调用）。"""
-        self._plugin_config["min_completion_duration_seconds"] = value
+        """Replace rather than mutate a defaults snapshot held by an in-flight list request."""
+        self.notification_defaults = self.notification_defaults | {
+            "min_completion_duration_seconds": normalize_min_completion_duration(value),
+        }
 
     def _get_render_options(self) -> dict[str, Any]:
         raw = self._plugin_config.get("render_options", "")
@@ -516,6 +505,8 @@ class WebhookServer:
             return skipped(str(exc))
         except ProviderError as exc:
             return self._error_response(400, exc.code, str(exc), request_id)
+        if endpoint.paused:
+            return skipped("endpoint_paused")
         if self._sender.preflight_private_notification_policy(endpoint):
             return skipped("private_notifications_disabled")
         if self._closing:
@@ -545,7 +536,7 @@ class WebhookServer:
             self._github_store.finalize(claim)
             return skipped("workflow_not_failed")
         delivery = slot.start("queued", event=kind)
-        self._github_queue.put_nowait((endpoint, event, claim, delivery))
+        self._github_queue.put_nowait((endpoint, event, claim, delivery, slot.guard))
         if workflow is not None:
             if event.action == "success":
                 del self._failed_workflows[slot][workflow]
@@ -567,12 +558,29 @@ class WebhookServer:
                      "delivered": False, "retryable": False},
         }, status=202)
 
+    def discard_paused(self, path: str) -> None:
+        """Release queue capacity immediately, preserving other endpoints' FIFO order."""
+        slot = self._registry.deliveries.get(path)
+        if slot is not None:
+            self._failed_workflows.pop(slot, None)
+        for _ in range(self._github_queue.qsize()):
+            item = self._github_queue.get_nowait()
+            endpoint, _, claim, delivery, _ = item
+            if endpoint.path == path:
+                delivery.update("skipped", "endpoint_paused")
+                self._github_store.finalize(claim)
+            else:
+                self._github_queue.put_nowait(item)
+            self._github_queue.task_done()
+
     async def send_test(
         self, endpoint: EndpointRecord, authorized: Callable[[], bool], *, timeout: float,
     ) -> DeliveryStatus:
         """Run outbound policy and rendering with a private receipt, not an inbound claim."""
+        guard = self._registry.delivery_slot(endpoint).guard
+
         def current() -> bool:
-            return not self._closing and authorized() and self._registry.matches_test_snapshot(endpoint)
+            return not self._closing and guard() and authorized() and self._registry.matches_test_snapshot(endpoint)
 
         if not current():
             return DeliveryStatus("skipped", "endpoint_changed")
@@ -631,11 +639,14 @@ class WebhookServer:
 
     async def _deliver_github(self) -> None:
         while not self._closing and not self._github_queue.empty():
-            endpoint, event, claim, delivery = self._github_queue.get_nowait()
+            endpoint, event, claim, delivery, guard = self._github_queue.get_nowait()
             try:
+                if not guard():
+                    delivery.update("skipped", guard.reason)
+                    continue
                 await self._send_github(
                     endpoint, event, delivery,
-                    lambda: not self._closing and self._registry.is_current_github(endpoint),
+                    lambda: not self._closing and guard() and self._registry.is_current_github(endpoint),
                 )
             except asyncio.CancelledError:
                 delivery.update("uncertain", "interrupted")
@@ -689,28 +700,38 @@ class WebhookServer:
                 request_id,
             )
 
-        notification_mode = self._get_notification_mode()
-        if not should_notify(
-            mode=notification_mode,
-            session_scope=event.session_scope,
-            status=event.status,
-        ):
+        defaults = self.notification_defaults
+        policy = endpoint.policy
+        notification_mode = policy.get("notification_mode", defaults["notification_mode"])
+        types = policy.get("types")
+        reason = None
+        if endpoint.paused:
+            reason = "endpoint_paused"
+        # Only a known, explicitly deselected status is filtered. Future values still pass.
+        elif types is not None and event.status in OMP_NOTIFICATION_TYPES and event.status not in types:
+            reason = "notification_type_filtered"
+        elif not should_notify(notification_mode, event.session_scope, event.status):
+            reason = "notification_mode_filtered"
+        if reason:
+            scope = self._session_scope_value(event)
             logger.info(
                 "[WebhookNotifier] notification filtered "
                 f"provider={event.provider} event={event.event} "
-                f"mode={notification_mode} scope={self._session_scope_value(event)} "
-                f"status={event.status} reason=notification_mode_filtered"
+                f"mode={notification_mode} scope={scope} status={event.status} reason={reason}"
             )
-            slot.start("skipped", "notification_mode_filtered", event=event.event)
-            return self._build_notification_mode_skip_response(
+            slot.start("skipped", reason, event=event.event)
+            return self._build_policy_skip_response(
                 request_id=request_id,
                 provider=event.provider,
                 event_name=event.event,
-                scope=self._session_scope_value(event),
+                scope=scope,
+                reason=reason,
             )
 
         # 时长过滤：notification_mode 放行后才判断；仅 canonical completed 参与。
-        duration_threshold = self._get_min_completion_duration_seconds()
+        duration_threshold = policy.get(
+            "min_completion_duration_seconds", defaults["min_completion_duration_seconds"]
+        )
         if should_filter_by_duration(
             status=event.status,
             task_duration_ms=event.task_duration_ms,
@@ -778,6 +799,7 @@ class WebhookServer:
                 tracker=test_tracker,
             )
 
+        guard = slot.guard
         key = make_idempotency_key(
             endpoint_provider=endpoint.provider,
             endpoint_path=endpoint.path,
@@ -790,6 +812,13 @@ class WebhookServer:
         if claim.status is ClaimStatus.WAITER:
             self._log_idempotency(request_id, "waited")
             claim = await self._idempotency_store.wait(claim)
+            if claim.status is ClaimStatus.OWNER and not guard():
+                self._idempotency_store.release(claim)
+                slot.start("skipped", guard.reason, event=event.event)
+                return self._build_policy_skip_response(
+                    request_id=request_id, provider=event.provider, event_name=event.event,
+                    scope=self._session_scope_value(event), reason=guard.reason,
+                )
         if claim.status is ClaimStatus.REPLAY:
             self._log_idempotency(request_id, "replayed")
             return self._build_idempotency_skip_response(request_id, event)
@@ -812,6 +841,7 @@ class WebhookServer:
             request_id,
             slot,
             claim=claim,
+            tracker=DeliveryAttemptTracker(guard),
         )
 
     async def _dispatch_owned_event(
@@ -826,7 +856,7 @@ class WebhookServer:
         tracker: DeliveryAttemptTracker | None = None,
     ) -> web.Response:
         if tracker is None:
-            tracker = DeliveryAttemptTracker()
+            tracker = DeliveryAttemptTracker(slot.guard)
         delivery = slot.start("processing", event=event.event)
         try:
             response = await self._dispatch_render_send(
@@ -1522,13 +1552,14 @@ class WebhookServer:
         data["threshold_seconds"] = threshold_seconds
         return web.json_response({"code": 0, "message": "skipped", "data": data})
 
-    def _build_notification_mode_skip_response(
+    def _build_policy_skip_response(
         self,
         *,
         request_id: str,
         provider: str,
         event_name: str,
-        scope: str = "unknown",
+        scope: str,
+        reason: str,
     ) -> web.Response:
         """Return the non-retryable response for a policy-filtered event."""
         render_mode = self._get_render_mode()
@@ -1548,8 +1579,8 @@ class WebhookServer:
                     "fallback_to_text": False,
                     "fallback_reason": None,
                     "skipped": True,
-                    "skip_reason": "notification_mode_filtered",
-                    "reason": "notification_mode_filtered",
+                    "skip_reason": reason,
+                    "reason": reason,
                     "rendered": False,
                     "retryable": False,
                 },

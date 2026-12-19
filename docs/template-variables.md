@@ -54,6 +54,7 @@ Subagent timeline 是 root `opencode.session_idle` 的可选数据；其他 even
 | `event.source` | string | `OpenCode Desktop` | HTML 兼容字段；OpenCode 来源是实例名，见下文 |
 | `event.actor` | object | `{"name": null, "url": null}` | 事件执行者信息 |
 | `event.model_variant` | string，可选 | `medium` | OpenCode runtime 的 variant；仅在存在模型时于展示副本中追加到模型值，不单独显示 |
+| `event.session_cost_usd` | number，可选 | `0.38` | OMP 主会话累计估算费用（美元），不含子代理，不与本次运行费用相加。缺失时不显示 |
 | `event.fields` | array of object | `[{"label": "模型", "value": "openai/gpt-5.5"}]` | 展示字段列表 |
 | `event.links` | array of object | `[]` | 链接列表；当前 OMP 通常为空 |
 | `event.raw` | object | `{}` | Provider 原始兼容数据，不建议默认展示 |

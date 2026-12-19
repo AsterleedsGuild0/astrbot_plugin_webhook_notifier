@@ -40,6 +40,14 @@ Plugin Page 的 Base URL 接口只返回 Base URL 与是否已配置，不返回
 
 聊天命令的权限独立判断。原 Bot 下的所有者可以管理自己的入口；AstrBot 超级管理员在私聊中可以查询和撤销他人的记录，但不能代改或代删。
 
+管理员还可暂停和恢复入口、修改 OMP 通知策略、管理 GitHub 群提及。暂停不是撤销：凭据仍然有效，只跳过通知。若怀疑凭据泄露，请轮换或撤销。接入示例不含真实凭据，粘贴后补入凭据的命令、终端历史和配置文件仍须保密。
+
+### GitHub 群提及与成员数据
+
+已启用 GitHub 群入口的 QQ 官方 Bot 会记录与它互动过的群成员。插件数据目录中的 `github_mentions.sqlite3` 保存 Bot、应用和群标识、群成员标识、可用昵称和最近互动时间、管理员建立的 GitHub 账号映射及防重复提醒的指纹，不保存聊天正文。按私有数据限制文件与备份的访问权限。停服备份时如需保留映射，一并备份该库。
+
+同一 Bot 和群的入口共用映射。迁移或删除某个入口不会把成员带到新群，也不会清空旧群映射。成员离群、换号或误选时，在原群入口的「GitHub 用户映射」中修改或移除。历史互动不是在群证明。GitHub 用户名查询会访问 GitHub 公开 API；浏览器显示账号头像时会访问 GitHub 头像服务。Webhook 发送方不能指定 QQ 成员标识。
+
 ### Token direct send 边界
 
 在私聊中创建、申请群通知或轮换凭据时：
@@ -72,7 +80,9 @@ AstrBot >= 4.29.2 提供 `trace_enable`（默认 `false`）。开启后，`event
 
 GitHub 对原始请求体签名，不能拿 Bearer 摘要代替签名密钥。插件用 `server_secret`、Endpoint 实例标识与每次轮换生成的随机摘要派生独立 Secret，不单独存储其明文。**同时持有 Registry 和 `server_secret` 就能重建 Secret**，请限制两者及备份的访问权限。丢失 `server_secret` 后需轮换并同步更新各仓库 Webhook。不要记录签名头、原始载荷或 QQ 素材 URL。
 
-**首次申请前备份**：停服后成对备份 `webhook_tokens.json` 和 `server_secret`。只有旧 Provider 时仍写 Registry v2。只要含 GitHub 记录（包括待验证、已过期和已撤销），整份快照就写 v3，保护实例标识和忽略名单。只支持 v2 的旧插件会拒绝整库加载，其他 Provider 也无法用这份快照启动。请勿手改版本、删字段或让不同版本同时写入。
+**首次申请或使用新版设置前备份**：停服后成对备份 `webhook_tokens.json` 和 `server_secret`。没有 GitHub 记录时使用 v2；有 GitHub 记录（包括待验证、已过期和已撤销）时使用 v3。只要有入口暂停或单独设置了 OMP 通知策略，整份快照就使用 v4。旧版无法识别时会拒绝整库加载，其他 Provider 也不能启动。请勿手改版本、删字段或让不同版本同时写入。
+
+**回装至不支持 v4 的版本**：先停止上游发送或隔离入口，以免恢复后重新开始推送。在当前版本恢复全部已暂停入口，并将所有 OMP 入口的独立策略恢复为继承全局。最后一项清除后自动写回 v2 或 v3。确认旧版能读该格式，再停服备份和回装。若误装导致加载失败，保留数据和配套密钥，先装回支持 v4 的版本。旧版不提供暂停和独立策略，重新开放前请核对发送范围。
 
 **回装至旧版**：只支持数字 ID 管理的版本仍按 ID 过滤；v2.7.1 能读写含 `id:` 规则的 v3 快照，但只按旧登录名过滤，单靠 ID 忽略的事件会重新通知。两种旧版重新写入快照时都会保留 ID，但丢失随 ID 保存的用户名。恢复新版后，在原 Bot 单聊用 `token ignore <名称> list` 核对；只有 ID 的条目可用 `remove id:数字` 移除。要补回用户名，先核对当前账号的 ID，再按用户名重新添加。
 
@@ -211,9 +221,9 @@ Token 失效或 Endpoint 配置错误时不要在 URL 中嵌入新 Token。回�
 
 ---
 
-## Registry v2/v3 的用户可见概念
+## Registry v2/v3/v4 的用户可见概念
 
-Registry v2 和 v3 都按平台实例隔离用户资产，核心 scope 为：
+Registry 各版本均按平台实例隔离用户资产，核心 scope 为：
 
 - managed Endpoint：`owner_platform_id + owner_user_id + endpoint_name`；
 - pending request：`owner_platform_id + request_id`。
@@ -306,7 +316,7 @@ Registry 加载失败不是“忽略坏数据继续服务”的场景。应保�
 
 adapter 实例重建或迁移后，`platform_id` 可能变化。不要通过聊天命令、直接编辑 JSON、替换字符串或按 adapter 名称猜测归属。
 
-项目提供独立 helper 迁移 Registry v2/v3 managed 记录。完整步骤见 [platform_id 离线 Rebind Runbook](platform-id-rebind-runbook.md)。关键边界：
+项目提供独立 helper 迁移 Registry v2/v3/v4 managed 记录。完整步骤见 [platform_id 离线 Rebind Runbook](platform-id-rebind-runbook.md)。关键边界：
 
 - dry-run 为零写入只读操作，但仍建议停服以获得稳定快照；
 - execute 与 rollback 必须先停止 AstrBot 和插件；

@@ -6,8 +6,13 @@ import json
 
 import pytest
 
+from core.omp_layout import main_pages
 from core.providers import ProviderError
-from core.renderer import render_html_data, render_html_default, render_image_caption, render_text_default
+from core.renderer import (
+    DEFAULT_HTML_TEMPLATE, render_html_data, render_html_default, render_html_template,
+    render_image_caption, render_text, render_text_default,
+)
+from core.template_registry import BUILT_IN_WIDTH
 from tests.test_omp_v2 import envelope, parse
 
 SENTINEL = "PRIVATE_SIGNAL_SENTINEL"
@@ -101,6 +106,47 @@ def usage_card(**extra):
     return labels(parse(body))["本次运行用量"]
 
 
+@pytest.mark.parametrize("amount,display", [
+    (0.00999, "<$0.01"), (0.01, "$0.01"), (0.378, "$0.38"), (100_000, "$100000.00"),
+])
+def test_session_cost_is_separate_and_available_in_templates(amount, display):
+    body = envelope()
+    body["signals"] = {"usage": {**SIGNALS["usage"], "costUsd": 0.032, "sessionCostUsd": amount}}
+    event = parse(body)
+    value = f"约 {display}（仅主会话）"
+    text = render_text_default(event)
+    assert f"费用约 $0.03（按官方价格估算，含子代理）\n会话累计：{value}" in text
+    template = "{{ event.session_cost_usd }}"
+    assert render_text(event, template) == str(float(amount))
+    for theme in ("light", "dark"):
+        data = render_html_data(event, theme=theme)["event"]
+        assert f"<p>{float(amount)}</p>" in render_html_template(f"<p>{template}</p>", data)
+        html = "".join(render_html_template(DEFAULT_HTML_TEMPLATE, page) for page in main_pages(data, BUILT_IN_WIDTH))
+        assert f'data-theme="{theme}"' in html
+        assert "费用约 $0.03（按官方价格估算，含子代理）" in html
+        assert html.count("会话累计") == 1 and value.replace("<", "&lt;") in html
+
+
+def test_session_cost_does_not_require_run_cost_or_appear_for_older_clients():
+    body = envelope()
+    body["signals"] = {"usage": dict(SIGNALS["usage"])}
+    assert "session_cost_usd" not in render_html_data(parse(body))["event"]
+    assert "会话累计" not in render_text_default(parse(body))
+    body["signals"]["usage"]["sessionCostUsd"] = 0.4
+    shown = labels(parse(body))
+    assert shown["会话累计"] == "约 $0.40（仅主会话）"
+    assert "费用约" not in shown["本次运行用量"]
+
+
+@pytest.mark.parametrize("scope", ["unknown", "subagent"])
+def test_session_cost_is_only_for_root_runs(scope):
+    body = envelope("failed")
+    body["session"]["scope"] = scope
+    body["signals"] = {"usage": {**SIGNALS["usage"], "sessionCostUsd": 1}}
+    with pytest.raises(ProviderError):
+        parse(body)
+
+
 def test_usage_cost_and_speed_lines():
     assert usage_card(costUsd=0.0320504, ttftMs=3531, outputTps=44.2) == (
         "共 35k tokens（输入 2.6k · 输出 478 · 缓存读 31.9k）\n"
@@ -121,6 +167,9 @@ def test_usage_optional_lines_appear_independently(extra, lines):
 
 @pytest.mark.parametrize("key,value", [
     ("costUsd", 0), ("costUsd", -0.01), ("costUsd", True), ("costUsd", "0.03"), ("costUsd", 100_001),
+    ("sessionCostUsd", 0), ("sessionCostUsd", -1), ("sessionCostUsd", True), ("sessionCostUsd", "0.3"),
+    ("sessionCostUsd", None), ("sessionCostUsd", []), ("sessionCostUsd", {}), ("sessionCostUsd", 100_000.01),
+    ("sessionCostUsd", float("nan")), ("sessionCostUsd", float("inf")), ("sessionCostUsd", -float("inf")),
     ("ttftMs", 0), ("ttftMs", 1.5), ("ttftMs", 3_600_001),
     ("outputTps", 0), ("outputTps", -1), ("outputTps", None),
 ])

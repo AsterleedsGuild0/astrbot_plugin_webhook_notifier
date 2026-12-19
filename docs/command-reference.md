@@ -36,6 +36,8 @@
 | `<唤醒词>whn token move <名称> private` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 立即迁回本人私聊 |
 | `<唤醒词>whn token verify <request_id> <code>` | 仅目标群 | 群主或群管理员；`aiocqhttp` 还必须是原申请者 | `aiocqhttp`、`qq_official` | 新建时完成群管理员验证；迁移时直接切换目标 |
 | `<唤醒词>whn token list` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 列出当前平台 scope 内可见 Endpoint |
+| `<唤醒词>whn token pause <名称>` | 原 Bot 私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 暂停通知和测试，保留凭据和设置 |
+| `<唤醒词>whn token resume <名称>` | 原 Bot 私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 恢复接收新通知，不补发 |
 | `<唤醒词>whn test <名称>` | 仅私聊 | Endpoint 所有者 | `aiocqhttp`、`qq_official` | 向已启用入口绑定的会话发送测试通知；QQ 官方仅限原 Bot 单聊（C2C） |
 | `<唤醒词>whn token ignore <名称> <add\|remove\|list\|clear> [规则 ...]` | 原 Bot 单聊（C2C） | Endpoint owner | 仅 `qq_official` | [管理 GitHub 忽略名单](#github-忽略名单) |
 | `<唤醒词>whn token rename <原名称> <新名称>` | 仅私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 只改管理名称，URL 和凭据不变 |
@@ -247,7 +249,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 1. 私聊原 Bot。QQ 官方 Bot 在单聊（C2C）发送 `<唤醒词>whn token move omp group current`；OneBot 发送 `<唤醒词>whn token move omp group <数字群号>`。
 2. 在 10 分钟内到目标群执行 Bot 返回的 `<唤醒词>whn token verify <请求ID> <验证码>`，换成该群的唤醒词。OneBot 必须由本人以群主或管理员身份在指定群验证；QQ 官方 Bot 允许任一群主或管理员验证，**在哪个普通群通过验证，就迁到哪个群**，不要把验证命令转给无关人员。
 
-验证前、验证失败或申请过期时，通知仍发往原会话。验证通过后，新通知只发往新群，无需再执行其他命令。迁回本人私聊只需私聊发送 `<唤醒词>whn token move omp private`，立即生效，不能指定其他人。同一 Endpoint 再次迁移或撤销后，旧验证命令失效。
+验证前、验证失败或申请过期时，仍绑定原会话。验证通过后，新通知只发往新群。迁回本人私聊只需私聊发送 `<唤醒词>whn token move omp private`，立即生效，不能指定其他人。同一 Endpoint 再次迁移或撤销后，旧验证命令失效。迁移不会恢复已暂停的通知。
 
 迁移不改变主动消息权限。未开启 `enable_private_notifications` 时，迁回私聊后通知会跳过。GitHub 仍只支持 QQ 官方 Bot WebSocket，群投递仍需 `bot_state` 接口权限；转群前请确认群成员可以查看仓库内容。
 
@@ -264,6 +266,21 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 ```
 
 列表展示当前 scope 内用户可见的 Endpoint 名称、Provider、OMP Endpoint 的卡片主题、Path、状态、目标别名和时间摘要。已撤销或已过期记录不在默认用户列表中显示；quarantine 记录也不可见。
+
+### 暂停和恢复
+
+只想暂时停收通知时，私聊创建入口的 Bot（QQ 官方 Bot 使用单聊 C2C）。例如，暂停名为 `work` 的入口，查看列表，之后再恢复：
+
+```text
+<唤醒词>whn token pause work
+<唤醒词>whn token list
+<唤醒词>whn token resume work
+```
+
+- 只有所有者能在聊天中操作。管理员也可以在 Dashboard 的 Endpoint 管理页操作。入口必须已激活且已领取凭据。暂停后列表显示“已暂停”，重载后仍然有效。
+- 暂停不改变名称、目标、URL、凭据和通知设置。请求仍须通过鉴权和格式校验。因暂停跳过时返回 HTTP 200、`message=skipped`、`data.skip_reason=endpoint_paused`、`data.delivered=false` 和 `data.retryable=false`，发送端无需重试。暂停时不能发送测试通知。
+- 已排队但未发送的 GitHub 通知会丢弃，已经提交给平台的消息无法撤回。恢复后只处理新事件，不补发。改名、迁移、轮换凭据或修改通知设置都不会自动恢复。若另行轮换过凭据，请使用新凭据。
+- 如果凭据泄露，请用 [撤销](#撤销) 让凭据失效，不能用 `resume` 恢复。要释放名称并清除记录，请用 [永久删除](#永久删除)。
 
 ### 改名
 

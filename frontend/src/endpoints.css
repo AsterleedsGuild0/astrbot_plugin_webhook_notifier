@@ -84,7 +84,8 @@
 .ep-result strong { font-size: 13px; color: var(--text-secondary); }
 .ep .ep-accepted, .ep .ep-active { color: var(--accent-text); }
 .ep .ep-danger, .ep .ep-failed { color: var(--danger); }
-.ep .ep-warning, .ep .ep-uncertain, .ep .ep-skipped, .ep .ep-queued, .ep .ep-processing, .ep .ep-pending_verification { color: var(--warning); }
+.ep .ep-warning, .ep .ep-uncertain, .ep .ep-skipped, .ep .ep-queued, .ep .ep-processing, .ep .ep-pending_verification, .ep .ep-paused { color: var(--warning); }
+.ep-badge.ep-paused { background: var(--warning-soft); }
 .ep-copy-row { color: var(--text-secondary); }
 .ep-copy { display: inline-block; width: 11px; height: 12px; position: relative; margin: 4px 0 0 4px; border: 1.4px solid currentColor; border-radius: 2px; }
 .ep-copy::before { content: ''; position: absolute; top: -5px; left: -5px; width: 8px; height: 9px; border-left: 1.4px solid currentColor; border-top: 1.4px solid currentColor; border-radius: 2px; }
@@ -167,8 +168,40 @@ body:has(.ep-dialog[open]) { overflow: hidden; }
 #ep-selection { color: var(--accent-text); font-weight: 600; }
 #ep-form footer { display: flex; gap: 10px; justify-content: end; border-top: 1px solid var(--border); padding: 14px 24px; }
 #ep-issued { padding: 24px; }
-#ep-issued h3 { margin-top: 18px; }
+#ep-issued .ep-copy-field h3 { margin-top: 18px; }
 #ep-issued > button { display: block; margin: 18px 0 0 auto; }
+.ep-guide { margin-top: 10px; }
+.ep-guide summary { padding-block: 7px; cursor: pointer; color: var(--accent-text); font-weight: 600; }
+.ep-guide summary:hover { color: var(--accent-strong); }
+.ep-guide + .ep-buttons { margin-top: 8px; }
+.ep-snippet { margin-top: 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-subtle); }
+.ep-snippet h3 { margin: 0; font-size: 13px; }
+.ep-snippet button, .ep-policy .ep-between button, .ep-mapping-editor .ep-between button { color: var(--accent-text); font-size: 13px; }
+.ep #ep-detail .ep-snippet .ep-between, .ep-snippet .ep-between { margin: 0; padding-inline: 12px 4px; border-bottom: 1px solid var(--border); }
+.ep-snippet code { display: block; overflow-wrap: anywhere; white-space: pre-wrap; padding: 10px 12px; }
+.ep #ep-detail .ep-delivery-toggle { padding-block: 10px; }
+.ep-delivery-toggle p, .ep-policy h3 { margin: 0; }
+.ep-policy .ep-policy-form, .ep .ep-mapping-editor { display: block; }
+.ep-policy fieldset { border: none; margin: 14px 0 0; padding: 0; }
+.ep-policy legend { padding: 0; font-weight: 600; font-size: 13px; }
+.ep-policy .ep-badge { font-size: 12px; }
+.ep-policy :is(select, input[type=number]), .ep-mapping-editor select { display: block; width: 100%; margin-top: 5px; font-weight: 400; }
+.ep-choices { display: flex; flex-wrap: wrap; gap: 0 14px; }
+#ep-detail .ep-check { display: flex; align-items: center; gap: 7px; cursor: pointer; margin: 0; padding-block: 6px; font-weight: 450; }
+.ep-check input { flex: none; min-height: 0; width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--accent-text); }
+.ep-policy-form .ep-buttons, .ep-mapping-editor .ep-buttons { margin-top: 12px; }
+.ep-policy-form p:empty, .ep-verified:empty, .ep-mapping-editor:empty { display: none; }
+.ep-mapping-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.ep-mapping-dialog header, .ep-mapping-dialog footer { padding: 14px 24px; }
+.ep-mapping-dialog header { border-bottom: 1px solid var(--border); }
+.ep-mapping-dialog footer { text-align: right; border-top: 1px solid var(--border); }
+.ep-mapping, .ep-mapping-editor { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
+.ep-mapping { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 4px; }
+.ep-mapping .ep-recipient { margin-bottom: 4px; }
+.ep-mapping-editor .ep-buttons input { min-width: 0; flex: 1; }
+.ep-mapping-editor .ep-buttons input + button { flex: none; }
+.ep-mapping-editor select + small { display: block; margin-top: 5px; }
+.ep-verified { padding: 10px 0; }
 @media (max-width: 500px) {
   #ep-refresh span { display: none; }
   .ep-toolbar { gap: 2px; }
@@ -210,7 +243,10 @@ body:has(.ep-dialog[open]) { overflow: hidden; }
   .ep h1 { font-size: 20px; }
   .ep button, .ep input, .ep select { min-height: 44px; }
   .ep input { font-size: 16px; }
-  #ep-tabs { gap: 0 4px; justify-content: space-between; margin: 0 0 12px; }
+  #ep-tabs { gap: 0 12px; justify-content: space-between; margin: 0 0 12px; overflow-x: auto; flex-wrap: nowrap; }
+  #ep-tabs button { flex: none; }
+  .ep-mapping-dialog header, .ep-mapping-dialog footer { padding-inline: 15px; }
+  .ep .ep-check input { min-height: 0; }
   #ep-tabs button { font-size: clamp(11px, 3.3vw, 14px); padding-inline: 0; }
   .ep-filters { display: grid; grid-template-columns: .95fr 1fr 1.1fr; gap: 6px; }
   .ep-filters select { width: 100%; max-width: none; padding-inline: 5px; font-size: 13px; }

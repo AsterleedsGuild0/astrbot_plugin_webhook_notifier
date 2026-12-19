@@ -1,4 +1,6 @@
 import { recipient, recipientLabel } from './recipient'
+import { copyField } from './endpoint-controls'
+import { accessGuide } from './endpoint-access'
 
 const $ = id => document.getElementById(`ep-${id}`)
 
@@ -142,23 +144,6 @@ export function endpointEditor({ providers, label, sessions, request, copyText }
     }
   }
 
-  function copyField(title, value) {
-    const code = textNode('code', value)
-    const button = textNode('button', '复制')
-    button.setAttribute('aria-label', `复制 ${title}`)
-    button.onclick = async () => {
-      if (await copyText(code.textContent)) button.textContent = '已复制'
-      else {
-        window.getSelection().selectAllChildren(code)
-        button.textContent = '请手动复制'
-      }
-    }
-    const box = document.createElement('div')
-    box.className = 'ep-url'
-    box.append(code, button)
-    issued.append(textNode('h3', title), box)
-  }
-
   function dismiss() {
     issued.replaceChildren()
     issued.close()
@@ -172,9 +157,10 @@ export function endpointEditor({ providers, label, sessions, request, copyText }
     issued.append(title, textNode('p', label(row)))
     if (!data.listening) issued.append(textNode('p', 'HTTP 服务未启动，请检查监听端口和插件日志。', 'ep-danger'))
     else if (!data.configured) issued.append(textNode('p', '当前为本地监听地址，外部系统通常无法直接访问。', 'ep-warning'))
-    copyField('完整 Webhook URL', row.url)
-    copyField(row.provider === 'github' ? 'Webhook Secret' : 'Bearer Token', credential)
-    issued.append(textNode('p', '凭据只显示这一次。关闭后无法查看，遗失请轮换。', 'ep-warning'))
+    issued.append(copyField('完整 Webhook URL', row.url, copyText),
+      copyField(row.provider === 'github' ? 'Webhook Secret' : 'Bearer Token', credential, copyText),
+      textNode('p', '凭据只显示这一次。关闭后无法查看，遗失请轮换。', 'ep-warning'),
+      accessGuide(row, data.configured, copyText))
     const done = textNode('button', '关闭', 'button button-primary')
     done.onclick = dismiss
     issued.append(done)

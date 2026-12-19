@@ -70,7 +70,7 @@ def _actions(action: dict, width: int) -> list[dict]:
         # 独占一页的整题允许略高，给浏览器换行留出余量；不放宽拼题或续页预算。
         split = used + total > width * 1.16
         fragment = dict(block, options=[])
-        if split and title != f"问题 {index}":
+        if split and "progress" not in action and title != f"问题 {index}":
             fragment["title"] = f"问题 {index} · {title}" if title else f"问题 {index}"
             if not title:
                 prompt += 38

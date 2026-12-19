@@ -24,8 +24,10 @@ export type Run = {
   compactions: number; compactionFailures: number; compactionPending: boolean;
   fallback?: NonNullable<Signals["fallback"]>; todo?: Todo;
 };
+/** 主动提醒跨运行去重，随会话释放。只保存事项键和内容的进程内摘要，以及最近一分钟的入队时刻。 */
+type AttentionHistory = { latest: Map<string, string>; sent: number[] };
 /** goal 绑定在会话上：创建或更新可能发生在两次运行之间。baseline：子代理 session_start 时的累计快照（首个请求早于 agent_start）。 */
-export type Binding = { owner: symbol; key: string; touched: number; run?: Run; snapshot?: () => Snapshot; goal?: Goal; baseline?: unknown };
+export type Binding = { owner: symbol; key: string; touched: number; run?: Run; snapshot?: () => Snapshot; goal?: Goal; baseline?: unknown; attention?: AttentionHistory };
 
 export const TTL = 86_400_000;
 export const MAX_SESSIONS = 128;

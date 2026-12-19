@@ -2,12 +2,12 @@
 
 ## 文档信息
 
-- 服务端协议：`omp.run_finished` / `omp.action_required` version 2，保留 V1 接收
+- 服务端协议：运行收束、交互观察、主动提醒和凭据停用告警使用 V2，保留 V1 接收
 - 客户端维护源：[`integrations/omp/`](../integrations/omp/)，带 `package.json#omp.extensions` 的 extension 包，入口 `index.ts`
-- 当前 API 研究及本机版本：OMP `18.12.6`，2026-10-24
+- 事件 API 研究基线：OMP `18.12.6`；会话累计费用和主动提醒工具实测版本：OMP `19.8.4`
 - 发布状态：v2.1.0 起随插件 Release ZIP 分发；v2.2.0 起由单文件 Hook 改为整个客户端包
 
-本文说明如何将 OMP 运行收束和交互观察发送到 Webhook Notifier。维护源只发送 V2，不自动降级。历史 V1 基线来自 [`ParticleG/omp-config`](https://github.com/ParticleG/omp-config/blob/main/agent/hooks/post/onebot.ts)；V1 接收兼容和状态纠错见[公共契约](public-contract.md#v1-接收兼容与纠错)。
+本文说明如何将 OMP 通知发送到 Webhook Notifier。维护源只发送 V2，不自动降级。历史 V1 基线来自 [`ParticleG/omp-config`](https://github.com/ParticleG/omp-config/blob/main/agent/hooks/post/onebot.ts)；V1 接收兼容和状态纠错见[公共契约](public-contract.md#v1-接收兼容与纠错)。
 
 macOS 开发环境可以通过[本地开发同步](#本地开发同步)部署包目录副本。仓库中的源码存在不等于本机已经加载；切换入口和启动同步需单独执行。
 
@@ -41,7 +41,7 @@ OMP 自带 Bun/TypeScript 运行能力，客户端包没有运行依赖，不需
 | 文件 | 职责 |
 | --- | --- |
 | `package.json` | `omp.extensions` 声明唯一入口 `./index.ts`；`version` 与插件版本一致 |
-| `index.ts` | 订阅公开事件，判定运行收束与待处理交互，组装 V2 Envelope |
+| `index.ts` | 订阅公开事件，判定运行收束与待处理交互，按需注册主动提醒工具，组装 V2 事件 |
 | `transport.ts` | 读取环境变量配置；有界队列、并发、重试和 HTTP／业务结果分类 |
 | `state.ts` | 运行、交互与会话绑定状态，最终状态映射，子代理父子关联 |
 | `timeline.ts` | 根运行收束时的子代理观察段与用户等待区间 |
@@ -189,19 +189,45 @@ export OMP_SESSION_WEBHOOK_TIMEOUT_MS='30000'
 | `OMP_SESSION_WEBHOOK_TOKEN` | `ONEBOT_WEBHOOK_TOKEN` | 创建 Endpoint 时单独返回的 Bearer Token；本插件鉴权必需 |
 | `OMP_SESSION_WEBHOOK_TIMEOUT_MS` | `ONEBOT_WEBHOOK_TIMEOUT_MS` | 100–30000 的整数毫秒，默认 30000 |
 | `OMP_SESSION_WEBHOOK_INSTANCE` | 无 | 显式实例别名，清洗控制字符并限制 96 字符 |
-| `OMP_SESSION_WEBHOOK_ACTION_CONTENT` | 无 | 待处理提醒的内容模式：`summary`（默认，与 v2.1.0 相同，发送 ask 题干与选项、计划标题、审批工具名）或 `strict`（只发送交互类别）。无法识别的取值按 `strict` 处理并记录 `action_content_invalid` |
+| `OMP_SESSION_WEBHOOK_ATTENTION` | 无 | 仅设为 `1` 且已配置有效的 Endpoint URL 与 Token 时，注册根会话主动提醒工具 `request_attention`。默认不注册 |
+| `OMP_SESSION_WEBHOOK_ACTION_CONTENT` | 无 | `summary`（默认）可发送 ask 题干与选项、计划标题、审批工具名、主动提醒的摘要和待决事项；`strict` 不发这些内容。无法识别的取值按 `strict` 处理并记录 `action_content_invalid` |
 
 主变量优先；`ONEBOT_*` 仅保留已承诺的配置兼容。URL、Token 取首个非空值，URL 必须为 http(s)，不得含用户信息、查询或 fragment；Token 不得含换行。timeout 取首个有效值，否则使用默认值。凭据不读文件、不写日志。
 
 ---
 
+## 主动提醒：需要你决定
+
+**先升级 AstrBot 服务端，再升级 OMP 客户端。** 旧服务端拒收 `omp.attention_required`，客户端不会改发 ask 或运行完成事件。已有 OMP Endpoint 可直接复用。在启动 OMP 的环境中设置 `OMP_SESSION_WEBHOOK_ATTENTION=1`，重启 OMP 后生效。关闭时移除该变量并重启。未开启时工具列表和提示词不变。
+
+根 Agent 只有显式调用 `request_attention` 才会触发提醒。比如，请用户选定发布窗口时，后台的回归检查仍可继续。它不等待 HTTP 或用户回答，不会自动批准任何操作，也不能在 QQ 上答复。必须得到回答才能继续当前回合时仍用 `ask`。扩展不扫描回复、子代理输出或其他工具的参数来推断待决事项。
+
+调用参数示例（五项均必填）：
+
+```json
+{
+  "key": "release-window",
+  "summary": "回归检查正在进行，发布窗口尚未确定",
+  "decisions": ["今晚发布，还是等到明天例行维护？"],
+  "urgency": "normal",
+  "blocksProgress": false
+}
+```
+
+- `key` 在会话内标识同一事项，最多 64 字符，不外发。`summary` 最多 200 字符，`decisions` 含 1–8 条非空文本，每条最多 200 字符。
+- `urgency` 取 `normal` 或 `urgent`，只影响显示。`blocksProgress` 是布尔值，表明相关后续工作是否在等待，不会暂停任何任务。
+- `queued` 仅表示已入队，**不代表送达**。同一会话中，同一 `key` 与上次入队内容相同返回 `deduplicated`，内容改变可再次入队。每个会话在任意 60 秒内最多入队 5 条，超出返回 `rate_limited`。队列已满、无法取得当前运行，或已有 8192 个不同事项键时再提交新键，返回 `unavailable`。子会话若调用则返回 `unsupported`，应把问题交给根会话。状态只保留在会话内存中，不提供撤回、催办或重启补发。
+- `strict` 模式下 `attention` 只有紧急程度、是否等待、事项数；`summary` 另发清洗后的摘要和事项。任何一项清洗后无可用文本，整条提醒仅发上述三个属性。清洗无法识别所有秘密，**敏感场景请设 `OMP_SESSION_WEBHOOK_ACTION_CONTENT=strict`**。两种模式都会发送会话名和工作目录名等运行元数据。
+
+本地复验：在插件源码目录执行 `bun scripts/omp_native/attention.ts`（需要 PATH 上有 `omp`）。脚本为子进程创建临时 HOME，使用脚本化模型和回环 HTTP，不读取个人模型配置或访问真实接收端。收到提醒且根会话已取得工具结果后才断开 HTTP 连接并允许后台子代理结束，随后检查同一周期的运行收束事件。
+
 ## 生命周期与 HTTP 契约
 
 完整字段、状态、大小、匿名引用、运行／交互边界和重试语义以[OMP V2 公共契约](public-contract.md#v210omp-v2-运行收束与交互观察)为准。
 
-- 新客户端只发送 `omp.run_finished`、`omp.action_required`，整数 `version=2`，Header 与 body 事件一致。
+- 客户端发送 `omp.run_finished`、`omp.action_required`、`omp.credential_disabled` 和可选的 `omp.attention_required`，整数 `version=2`，Header 与 body 事件一致。
 - `completed` 是运行正常结束，不证明业务验收成功；最终失败、中止、待处理和未知分别表达。
-- 请求去重与解决撤销在客户端有界内存中进行；150ms 内解决不产生过期提醒，队列发送和重试前再次检查。ask 是调用观察，审批不证明已呈现 UI，计划审阅区间可能包含处理耗时。
+- 仅交互观察按请求配对、去重与撤销；150ms 内解决不产生过期提醒，队列发送和重试前再次检查。ask 是调用观察，审批不证明已呈现 UI，计划审阅区间可能包含处理耗时。主动提醒不受该窗口影响，也不计为等待区间。
 - 观察 handler 快速返回，不 await 网络；发送并发 2、队列 64、最多 3 次尝试，重试 ID 不变。退出不阻塞。
 - HTTP 401/403 不重试；429/5xx／网络失败有界重试。策略跳过、部分失败和幂等重放不换 ID 重发；HTTP 200 不自动视为送达。
 - 默认卡片复用现有文本／HTML 链路；时间统一按全局 `display_timezone` 展示，不改变传输时间。
@@ -219,9 +245,15 @@ v2.4.0 起本次运行用量另带估算费用与速度，默认发送、没有�
 - 费用只读 OMP 自己的估算值（`sessionManager.getUsageStatistics()` 的 `cost`／`subagentCost`，与 OMP 界面 `$… this turn` 同源，按模型目录价格计算），插件不维护价格表，也不读取 CPA 或 Keeper 的价格。主会话通知合计主会话与已关联子代理（task、eval `agent()`、workpool）的费用；关联不完整时整体不发，不发部分合计。目录没有定价的模型费用为 0，不发送。
 - 速度来自 OMP 在每条助手消息上记录的 `ttft`、`duration` 与输出 token：首字延迟取中位数，输出速度按首字之后的生成时间计算。首字延迟是客户端测得的时间，含到 CPA 等代理的连接开销；OpenAI Codex 传输优先走 WebSocket，回退 HTTP 前的握手超时也会计入。
 
+主会话收束时，卡片和纯文本还会单列「会话累计：约 $0.38（仅主会话）」。**先升级并重载 AstrBot 服务端，再升级客户端并重启 OMP**，否则旧服务端会拒收带 `signals.usage.sessionCostUsd` 的通知。旧客户端不显示这一行。
+
+- 「本次运行用量」里的费用包含已关联子代理；「会话累计」只看 OMP 记在主会话自身的费用。子代理用量较大时，前者可能比后者高，不能把两项相加。
+- 累计值取收束时 `sessionManager.getUsageStatistics()` 的 `cost − subagentCost`。在 OMP 19.8.4 的本地测试中，无论用 `wait` 同步等待任务还是让后台任务完成后自动续跑，主会话 `cost` 都计入了辅助请求，但不含子代理会话自身的费用，`subagentCost` 均为 0。若 OMP 将子代理费用并入 `cost` 并单列 `subagentCost`，则扣除该项。恢复会话时沿用 OMP 保留的累计值，不从通知历史补算。
+- 不足一美分显示 `<$0.01`。统计缺失、口径不明或数值无效时省略；估算取决于模型定价与用量记录，不代表实际扣款。自定义模板可读取 `event.session_cost_usd`，详见[公共契约](public-contract.md#信封与隐私)。
+
 `ask` 待处理提醒兼容 OMP 18.18.3 之前的 `questions[]` 参数与 OMP ≥ 18.18.3 的 HTML 表单 `{ html }`（调用宿主对应版本的表单解析模块）：发送最多 4 道带名字段的题干、最多 8 个去重选项标签、唯一预选项的推荐标记，以及多选题的 `multi: true`（旧参数 `questions[].multi === true`，HTML 表单的 checkbox 组与 `<select multiple>` 且选项多于一个）；单选题省略 `multi`。表单说明段落、表格、图片、隐藏／未命名字段、默认值、占位文字、选项 `value`、自动 “Other” 与用户回答均不发送。启用带 `multi: true` 的新客户端前必须先升级 AstrBot 服务端。
 
-禁止出站或日志出现正文、完整路径、原始 ID、工具参数、计划、原始错误、凭据身份（邮箱、账号、组织、凭据行 ID）和原始对象。OMP Sender 只记录固定失败分类，不保留异常正文与 traceback。V1 继续接收，但标准化不再透出旧完整路径、raw 元数据或原始 ID；`error`／`aborted` 纠正，普通 `stop` 缺最终证据时为 `unknown`。
+不发送回复正文、完整路径、原始 ID、上述明确允许的字段之外的工具参数、计划正文、原始错误、凭据身份（邮箱、账号、组织、凭据行 ID）和原始对象。提醒内容不写入通知日志。OMP Sender 只记录固定失败分类，不保留异常正文与 traceback。V1 继续接收，但标准化不再透出旧完整路径、raw 元数据或原始 ID；`error`／`aborted` 纠正，普通 `stop` 缺最终证据时为 `unknown`。
 
 ## 本地验证与层级
 

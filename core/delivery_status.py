@@ -29,7 +29,7 @@ _EVENTS = {
     "create", "delete", "release", "workflow_run", "discussion", "discussion_comment",
     "pull_request_review_thread", "commit_comment",
     "pull_request_review_comment", "markdown.message", "omp.session_stop", "omp.run_finished",
-    "omp.action_required", "omp.credential_disabled", "opencode.session_idle",
+    "omp.action_required", "omp.attention_required", "omp.credential_disabled", "opencode.session_idle",
     "opencode.session_error", "opencode.permission_asked", "opencode.question_asked",
 }
 
@@ -44,14 +44,16 @@ _REASONS = {
     "adapter_capability_unknown": "无法确认 Bot 的投递能力，请检查平台实例和连接。",
     "adapter_changed": "平台实例已变更，请核对 Bot 实例和连接。",
     "endpoint_changed": "Endpoint 已变更或停用，请刷新后核对入口状态。",
+    "endpoint_paused": "入口已暂停，恢复后只处理新通知。",
     "target_scope_mismatch": "目标与 Bot 不匹配，请核对接收会话所属实例。",
     "invalid_target": "目标会话无效，请核对会话类型和标识。",
     "ignored_sender": "发起人在忽略名单中，请核对下方的用户名和数字 ID。",
     "branch_filtered": "只通知默认分支的非删除推送，请核对仓库默认分支和推送类型。",
     "action_filtered": "该操作不在通知范围内，请核对 GitHub 事件的 action。",
     "unsupported_event": "不支持此 GitHub 事件，请检查仓库的 Webhook 事件订阅。",
-    "notification_mode_filtered": "当前通知模式已过滤此事件，请核对插件的通知模式和会话范围。",
-    "completion_below_duration_threshold": "任务耗时低于通知阈值，请核对插件设置中的最短完成时长。",
+    "notification_type_filtered": "此入口未选择该通知类型，请核对 OMP 入口的通知设置。",
+    "notification_mode_filtered": "当前通知模式已过滤此事件，请核对生效的降噪模式和会话范围。",
+    "completion_below_duration_threshold": "任务耗时低于通知阈值，请核对生效的最短完成时长。",
     "idempotency_capacity": "并发处理的事件过多，本次未发送。请稍后再试。",
     "interrupted": "处理期间服务中断，未记录最终结果。",
     "queue_stopped": "服务停止时事件仍在排队，未提交发送。",
@@ -160,12 +162,26 @@ def _remove(path: Path) -> None:
         logger.warning("[WebhookNotifier] 无法清除旧投递记录，请检查插件数据目录权限。")
 
 
+class DeliveryGuard:
+    """Shared by unfinished work on one route until pause, move or deletion."""
+
+    reason = ""
+
+    def __call__(self) -> bool:
+        return not self.reason
+
+
 class DeliverySlot:
     """One route, newest dispatch first. Late completions never reinsert evicted entries."""
 
     def __init__(self, path: Path | None = None) -> None:
         self._path = path
         self.records: deque[DeliveryStatus] = deque(maxlen=HISTORY_LIMIT)
+        self.guard = DeliveryGuard()
+
+    def pause(self) -> None:
+        self.guard.reason = "endpoint_paused"
+        self.guard = DeliveryGuard()
 
     @property
     def latest(self) -> DeliveryStatus | None:
@@ -183,6 +199,7 @@ class DeliverySlot:
 
     def detach(self) -> None:
         # Old queued requests and waiters retain this slot after a committed move.
+        self.guard.reason = "endpoint_changed"
         path, self._path = self._path, None
         if path:
             _remove(path)

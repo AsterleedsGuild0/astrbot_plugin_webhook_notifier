@@ -245,6 +245,23 @@ def test_invalid_github_labels_never_rebind_or_replace_existing_rules(tmp_path, 
     assert path.read_bytes() == damaged
 
 
+@pytest.mark.parametrize("version,paused", [(2, True), (4, "false"), (4, 1), (4, None)])
+def test_invalid_pause_or_unprotected_downgrade_fails_without_rewrite(tmp_path, version, paused):
+    registry = EndpointRegistry(tmp_path)
+    scope = ("bot", "owner", "work")
+    registry.create_private_endpoint(*scope, "bot:FriendMessage:owner")
+    registry.set_paused(*scope, paused=True)
+    path = tmp_path / REGISTRY_FILENAME
+    snapshot = json.loads(path.read_bytes())
+    snapshot["version"] = version
+    next(iter(snapshot["records"].values()))["paused"] = paused
+    damaged = json.dumps(snapshot).encode()
+    path.write_bytes(damaged)
+    with pytest.raises(RegistryLoadError):
+        EndpointRegistry(tmp_path)
+    assert path.read_bytes() == damaged
+
+
 def test_only_snapshots_with_github_records_require_new_reader(tmp_path):
     registry = EndpointRegistry(tmp_path)
     old, token = registry.create_private_endpoint(

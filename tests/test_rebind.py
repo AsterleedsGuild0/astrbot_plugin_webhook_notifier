@@ -63,6 +63,23 @@ def test_rebind_in_mixed_snapshot_preserves_unrelated_github_identity(tmp_path):
     assert rebound.get_scoped("new-bot", "owner", "plain").path == plain.path
 
 
+def test_rebind_keeps_paused_route_and_omp_filter_together(tmp_path):
+    registry = EndpointRegistry(tmp_path)
+    record, token = registry.create_private_endpoint(
+        "old-bot", "owner", "daily", "old-bot:FriendMessage:owner", provider="omp",
+    )
+    settings = {"types": ["failed"]}
+    registry.set_endpoint_policy("old-bot", "owner", "daily", settings)
+    registry.set_paused("old-bot", "owner", "daily", paused=True)
+    execute_rebind(_registry_path(tmp_path), "old-bot", "new-bot", confirm_offline=True)
+    rebound = EndpointRegistry(tmp_path)
+    moved = rebound.get_scoped("new-bot", "owner", "daily")
+    assert moved.paused and moved.policy == settings
+    rebound.set_paused("new-bot", "owner", "daily", paused=False)
+    current = rebound.authenticate_delivery(record.path, f"Bearer {token}").record
+    assert current.policy == settings and current.targets[0].umo == "new-bot:FriendMessage:owner"
+
+
 def test_rebind_discards_move_challenge_without_expiring_active_endpoint(tmp_path):
     registry = EndpointRegistry(tmp_path)
     record, token = registry.create_private_endpoint(

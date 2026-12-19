@@ -245,7 +245,7 @@ class PreparedSubagentTimeline:
 
 # 默认文本模板（与 FSD 一致）
 DEFAULT_TEXT_TEMPLATE = """\
-[{{ event.source.name }}] {{ event.title }}
+{% if event.event == 'omp.attention_required' and event.action_view.urgent %}【紧急】{% endif %}[{{ event.source.name }}] {{ event.title }}
 
 状态：{{ event.status_display }}
 
@@ -1116,6 +1116,18 @@ DEFAULT_HTML_TEMPLATE = """\
       background: var(--band);
     }
 
+    .attention-urgent {
+      --action-border: #a31932;
+      --band: #b51d36;
+      --band-text: #fff;
+      --band-muted: #fff;
+    }
+    [data-theme="dark"] .attention-urgent {
+      --action-border: #a43745;
+      --band: #ff8088;
+      --band-text: #26090e;
+      --band-muted: #26090e;
+    }
     .action-headline { color: var(--band-text); font-size: 30px; font-weight: 800; line-height: 1.25; letter-spacing: -0.01em; }
     .action-elapsed { flex: none; color: var(--band-muted); font-size: 22px; font-weight: 600; }
     .action-body { padding: 26px 32px 28px; }
@@ -1218,10 +1230,11 @@ DEFAULT_HTML_TEMPLATE = """\
   {% if layout is defined and layout.probe %}
   <main class="markdown-body md-window"><div class="md-flow">{{ event.markdown_html }}</div></main>
   {% elif action %}
-  <main class="action-card">
+  <main class="action-card{% if action.urgent|default(false) %} attention-urgent{% endif %}">
     <div class="action-band">
-      <div class="action-headline">{{ action.headline|e }}</div>
-      {% if action.elapsed %}<div class="action-elapsed">已运行 {{ action.elapsed|e }}</div>{% endif %}
+      <div class="action-headline">{% if action.urgent|default(false) %}紧急 · {% endif %}{{ action.headline|e }}</div>
+      {% if action.progress|default('') %}<div class="action-elapsed">{{ action.progress|e }}</div>
+      {% elif action.elapsed %}<div class="action-elapsed">已运行 {{ action.elapsed|e }}</div>{% endif %}
       {% if event.page_label|default('') %}<span class="page-number">{{ event.page_label|e }}</span>{% endif %}
     </div>
     <div class="action-body">
@@ -4639,7 +4652,8 @@ def render_text_default(
 
     source_name = _get(data, ["source", "name"], "unknown")
     title = _get(data, ["title"], "事件")
-    lines.append(f"[{source_name}] {title}")
+    urgent = event.event == "omp.attention_required" and data["action_view"]["urgent"]
+    lines.append(f"{'【紧急】' if urgent else ''}[{source_name}] {title}")
     lines.append(
         f"状态：{_get(data, ['status_display'], _get(data, ['status'], '未知'))}"
     )

@@ -14,7 +14,7 @@ export function recipientLabel(item) {
   return [item.alias, title, `${kinds[item.kind]} ${item.id}`].filter(Boolean).join(' · ')
 }
 
-function avatar(item) {
+export function avatar(item) {
   const frame = document.createElement('span')
   frame.className = 'ep-avatar'
   frame.setAttribute('aria-hidden', 'true')

@@ -15,11 +15,12 @@ from astrbot.api.web import request
 
 from .delivery_status import HISTORY_LIMIT
 from .endpoint_sessions import Session, SessionDirectory
-from .github_ignore import IgnoreError, is_id_rule, is_login
+from .github_ignore import IgnoreError, is_id_rule, is_login, resolve_people
+from .github_mentions import GitHubMentions, official_group, profile
 from .models import CARD_THEMES, DEFAULT_CARD_THEME, EndpointRecord, EndpointStatus, THEMED_PROVIDER
 from .registry import (
     DASHBOARD_OWNER, EndpointRegistry, RegistryConflictError, VISIBLE_STATUSES,
-    normalize_endpoint_name,
+    active_github, normalize_endpoint_name, supports_omp_policy,
 )
 
 
@@ -80,10 +81,16 @@ def _actions(record: EndpointRecord) -> list[str]:
         actions.extend(("revoke", "rename"))
         if record.provider == THEMED_PROVIDER:
             actions.append("theme")
+        if supports_omp_policy(record):
+            actions.append("policy")
         if record.provider == "github" and record.status == EndpointStatus.ACTIVE.value:
             actions.extend(("add", "remove"))
         if record.status == EndpointStatus.ACTIVE.value and record.token_hash and not record.revoked_at:
-            actions.extend(("rotate", "test"))
+            actions.append("rotate")
+            if record.paused:
+                actions.append("resume")
+            else:
+                actions.extend(("pause", "test"))
             if len(record.targets) == 1:
                 actions.append("move")
     return actions
@@ -92,12 +99,15 @@ def _actions(record: EndpointRecord) -> list[str]:
 def _revision(record: EndpointRecord) -> str:
     # A confirmation must refer to this instance, owner, name, lifecycle and route after chat edits.
     snapshot = [record.path, record.created_at, record.owner_platform_id, record.owner_user_id,
-                record.name, record.status, record.token_hash, record.pending_request_id,
-                [(t.name, t.umo) for t in record.targets]]
-    return sha256(json.dumps(snapshot).encode()).hexdigest()
+                record.name, record.status, record.paused, record.token_hash, record.pending_request_id,
+                [(t.name, t.umo) for t in record.targets], record.policy]
+    return sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
 
 
-async def list_endpoints(registry: EndpointRegistry, base_url: str, directory: SessionDirectory | None) -> list[dict[str, Any]]:
+async def list_endpoints(
+    registry: EndpointRegistry, base_url: str, directory: SessionDirectory, omp_defaults: dict[str, Any],
+    *, include_profiles: bool,
+) -> list[dict[str, Any]]:
     records = registry.list_all_for_admin()
     rows = []
     for record in records:
@@ -107,7 +117,7 @@ async def list_endpoints(registry: EndpointRegistry, base_url: str, directory: S
             "path": record.path, "revision": _revision(record), "name": record.name,
             "bot": record.owner_platform_id,
             "owner": "Dashboard" if record.owner_user_id == DASHBOARD_OWNER else record.owner_user_id,
-            "provider": record.provider, "status": record.status,
+            "provider": record.provider, "status": record.status, "paused": record.paused,
             "url": f"{base_url}/{record.path}" if record.status == "active" else None,
             "actions": _actions(record), "delivery": latest.public() if latest else None,
         }
@@ -117,6 +127,9 @@ async def list_endpoints(registry: EndpointRegistry, base_url: str, directory: S
             row["credential_unclaimed"] = True
         if record.provider == THEMED_PROVIDER:
             row["theme"] = record.theme
+        if "policy" in row["actions"]:
+            row["policy"] = record.policy
+            row["effective_policy"] = omp_defaults | record.policy
         if record.provider == "github":
             row["ignored"] = [
                 {"login": record.ignore_sender_logins.get(rule), "id": rule[3:]}
@@ -127,20 +140,73 @@ async def list_endpoints(registry: EndpointRegistry, base_url: str, directory: S
 
     # Snapshot the delivery and route together before yielding. Writes must not depend
     # on a display lookup after credentials have been issued.
-    profiles = await directory.recipients({t.umo for r in records for t in r.targets}) if directory else {}
+    profiles = await directory.recipients({t.umo for r in records for t in r.targets}) if include_profiles else {}
     for record, row in zip(records, rows, strict=True):
-        row["targets"] = [
-            {**(profiles.get(t.umo) or Session(t.umo, "")).public(),
-             "alias": "" if t.name == "default" else t.name}
-            for t in record.targets
-        ]
+        row["targets"] = []
+        for target in record.targets:
+            info = (profiles.get(target.umo) or Session(target.umo, "")).public()
+            info["alias"] = "" if target.name == "default" else target.name
+            if active_github(record) and official_group(directory.context, target.umo):
+                info["mentions"] = True
+            row["targets"].append(info)
     return rows
 
 
 def _check_revision(record: EndpointRecord | None, body: dict) -> EndpointRecord:
     if record is None or body.get("revision") != _revision(record):
-        raise PageError("Endpoint 已变更，请刷新后重新核对 Bot、所有者、名称和目标。", 409)
+        raise PageError("Endpoint 已变更，请刷新后重新核对 Bot、所有者、名称、目标和通知设置。", 409)
     return record
+
+
+async def mention_action(registry: EndpointRegistry, mentions: GitHubMentions,
+                         reauthorize: Callable[[], None], body: dict) -> dict:
+    def group(record):
+        record = _check_revision(record, body)
+        if active_github(record):
+            for target in record.targets:
+                if Session(target.umo, "").key == body.get("target"):
+                    scope = official_group(mentions.context, target.umo)
+                    if scope:
+                        return scope
+        raise PageError("请选择已绑定到当前 GitHub Endpoint 的 QQ 官方 Bot 普通群。")
+
+    action = body["action"]
+    path = body.get("path")
+    if not isinstance(path, str):
+        raise PageError("请选择 Endpoint。")
+    if action in ("mention_save", "mention_delete"):
+        ids = [body.get("id")]
+        if "previous_id" in body:
+            ids.append(body["previous_id"])
+        if not all(isinstance(value, str) and is_id_rule("id:" + value) for value in ids):
+            raise PageError("请先核对 GitHub 数字 ID。")
+    with registry.locked_managed(path) as record:
+        scope = group(record)
+        if action == "mention_list":
+            return mentions.page(scope, body)
+        if action == "mention_delete":
+            result = mentions.page(scope, body)
+    if action != "mention_delete":
+        login = body.get("login")
+        if not is_login(login) or len(login) > 39 or login.endswith("[bot]"):
+            raise PageError("请输入 GitHub 个人用户名（不含 @）。")
+        if action == "mention_save" and not isinstance(body.get("member_openid"), str):
+            raise PageError("请选择互动过的群成员。")
+        people = await resolve_people((login,))
+        reauthorize()
+        with registry.locked_managed(path) as record:
+            if scope != group(record):
+                raise PageError("Bot 或群已变更，请刷新后重试。", 409)
+            (user_id, canonical), = people.items()
+            user = profile(user_id, canonical)
+            if action == "mention_lookup":
+                return {"user": user}
+            if user["id"] != body["id"]:
+                raise PageError("该用户名对应的 GitHub 数字 ID 已变更，请重新查询。", 409)
+            result = mentions.page(scope, body, user)
+    logger.info(f"[WebhookNotifier] endpoint page operation={action} role=dashboard_admin "
+                f"path_id={sha256(path.encode()).hexdigest()[:12]} target={body['target'][:12]}")
+    return result
 
 
 def delivery_history(registry: EndpointRegistry, body: dict) -> dict:
@@ -227,12 +293,23 @@ async def change_endpoint(registry: EndpointRegistry, directory: SessionDirector
         scope = (record.owner_platform_id, record.owner_user_id, record.name)
         if action == "move":
             registry.move_known_target(*scope, target)
+        elif action in ("pause", "resume"):
+            if body.keys() != {"action", "path", "revision"}:
+                raise PageError("暂停和恢复不接受其他参数。")
+            registry.set_paused(*scope, paused=action == "pause")
         elif action == "rotate":
             ok, credential = registry.rotate_token(*scope, cancel_move=True)
             if not ok:
                 raise RegistryConflictError(credential)
         elif action == "rename":
             registry.rename_endpoint(*scope, value)
+        elif action == "policy":
+            if body.keys() != {"action", "path", "revision", "policy"}:
+                raise PageError("请提交当前入口的通知策略。")
+            try:
+                registry.set_endpoint_policy(*scope, body["policy"])
+            except ValueError as exc:
+                raise PageError(str(exc)) from exc
         elif action == "theme":
             if value not in CARD_THEMES:
                 raise PageError("主题只能是 light 或 dark。")

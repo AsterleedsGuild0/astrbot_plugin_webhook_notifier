@@ -54,7 +54,9 @@ function client(id, parent, depth, name) {
   if (!parent && scenario === "signals") {
     let reads = 0;
     ctx.sessionManager.getHeader = () => ({ type: "session", id: "PRIVATE_OMP_SMOKE_SENTINEL", timestamp: "2026-10-01T00:00:00.000Z", cwd: "/private/PRIVATE_OMP_SMOKE_SENTINEL" });
-    ctx.sessionManager.getUsageStatistics = () => (reads++ ? { input: 3000, output: 500, cacheRead: 30000, cacheWrite: 0, totalTokens: 33500, cost: 1 } : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 });
+    ctx.sessionManager.getUsageStatistics = () => (reads++
+      ? { input: 3000, output: 500, cacheRead: 30000, cacheWrite: 0, totalTokens: 33500, cost: 1, subagentCost: 0.25 }
+      : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0.5, subagentCost: 0.25 });
     ctx.getContextUsage = () => ({ tokens: 9000, contextWindow: 1000000, percent: 0.9 });
   }
   if (parent) parent.jobs.push({ id, agentId: id, ownerId: parent.ctx.agent.id });
@@ -229,8 +231,11 @@ async def smoke(hook: Path) -> list[dict]:
                                "OMP_SESSION_WEBHOOK_URL": f"http://127.0.0.1:{gateway_port}/{case}",
                                "OMP_SESSION_WEBHOOK_TOKEN": "local-fixture-token",
                                "OMP_SESSION_WEBHOOK_TIMEOUT_MS": "100" if case == "timeout" else "1000"}
-                        process = await asyncio.create_subprocess_exec(bun, str(driver), cwd=temp, env=env,
-                                                                      stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                        # The isolated driver has no host form parser. Never fetch it from npm.
+                        process = await asyncio.create_subprocess_exec(
+                            bun, "--no-install", str(driver), cwd=temp, env=env,
+                            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                        )
                         try:
                             stdout, stderr = await asyncio.wait_for(process.communicate(), 12)
                         except BaseException:
@@ -259,6 +264,7 @@ async def smoke(hook: Path) -> list[dict]:
                             assert sent[0]["error"] == {"category": "server", "retried": True}
                             assert sent[0]["session"]["createdAt"] == "2026-10-01T00:00:00.000Z"
                             assert set(sent[0]["signals"]) == {"context", "compaction", "fallback", "usage", "goal", "todo"}
+                            assert sent[0]["signals"]["usage"]["sessionCostUsd"] == 0.75
                         if case == "timeline":
                             event = providers.get("omp").parse(headers={}, payload=sent[0], received_at=sent[0]["emittedAt"])
                             items = event.subagent_timeline["items"]
@@ -275,6 +281,7 @@ async def smoke(hook: Path) -> list[dict]:
                             if case in {"failed", "aborted", "signals"}:
                                 assert "已完成" not in rendered
                             if case == "signals":
+                                assert "会话累计：约 $0.75（仅主会话）" in rendered
                                 for label in ("错误类型", "会话已持续", "上下文占用", "自动压缩", "模型降级", "本次运行用量", "目标状态", "未完成待办"):
                                     assert label in rendered, label
                         if case in {"policy", "partial_failure"}:

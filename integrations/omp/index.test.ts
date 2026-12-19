@@ -1,17 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import register, { type Envelope } from "./index.ts";
+import type { AttentionAlert } from "./wire.ts";
 import { hasHtmlForm } from "./sanitize.ts";
 
 type Event = Record<string, unknown>;
 type Handler = (event: Event, context: ExtensionContext) => unknown;
-const envKeys = ["OMP_SESSION_WEBHOOK_URL", "ONEBOT_WEBHOOK_URL", "OMP_SESSION_WEBHOOK_TOKEN", "ONEBOT_WEBHOOK_TOKEN", "OMP_SESSION_WEBHOOK_TIMEOUT_MS", "ONEBOT_WEBHOOK_TIMEOUT_MS", "OMP_SESSION_WEBHOOK_INSTANCE", "OMP_SESSION_WEBHOOK_ACTION_CONTENT"];
+const envKeys = ["OMP_SESSION_WEBHOOK_URL", "ONEBOT_WEBHOOK_URL", "OMP_SESSION_WEBHOOK_TOKEN", "ONEBOT_WEBHOOK_TOKEN", "OMP_SESSION_WEBHOOK_TIMEOUT_MS", "ONEBOT_WEBHOOK_TIMEOUT_MS", "OMP_SESSION_WEBHOOK_INSTANCE", "OMP_SESSION_WEBHOOK_ACTION_CONTENT", "OMP_SESSION_WEBHOOK_ATTENTION"];
 const saved = new Map<string, string | undefined>();
 const SENTINEL = "PRIVATE_SENTINEL";
 let now: number;
 let timerId: number;
 let timers: Map<number, { at: number; fn: () => void }>;
-let requests: { url: string; init: RequestInit; body: Envelope }[];
+type TestEnvelope = Omit<Envelope, "event"> & { event: Envelope["event"] | AttentionAlert["event"]; attention?: AttentionAlert["attention"] };
+let requests: { url: string; init: RequestInit; body: TestEnvelope }[];
 let clients: { emit: (name: string, event?: Event, context?: ExtensionContext) => unknown }[];
 let sequence = 0;
 const claims = new WeakMap<ExtensionContext, { id: string; agentId: string; ownerId: string }[]>();
@@ -33,10 +35,23 @@ function client(ctx = context()) {
   const handlers = new Map<string, Handler>();
   const logs: unknown[][] = [];
   let thinking = "high";
-  const api = { on: (name: string, handler: Handler) => handlers.set(name, handler), logger: { warn: (...values: unknown[]) => logs.push(values) }, getThinkingLevel: () => thinking } as unknown as ExtensionAPI;
+  type Tool = {
+    name: string;
+    execute: (id: string, input: Event, signal: undefined, update: undefined, ctx: ExtensionContext) => Promise<{ content: { text: string }[] }>;
+  };
+  const tools = new Map<string, Tool>();
+  const api = {
+    on: (name: string, handler: Handler) => handlers.set(name, handler),
+    registerTool: (tool: Tool) => tools.set(tool.name, tool),
+    logger: { warn: (...values: unknown[]) => logs.push(values) }, getThinkingLevel: () => thinking,
+  } as unknown as ExtensionAPI;
   register(api);
   const value = {
-    ctx, logs, setThinking: (level: string) => { thinking = level; },
+    ctx, logs, tools, setThinking: (level: string) => { thinking = level; },
+    async attention(input: Event) {
+      const result = await tools.get("request_attention")!.execute("test", input, undefined, undefined, ctx);
+      return result.content[0].text;
+    },
     emit(name: string, event: Event = {}, target = ctx) {
       const handler = handlers.get(name);
       if (!handler) throw new Error(`Unobserved test event ${name}`);
@@ -102,6 +117,148 @@ afterEach(async () => {
   mock.restore();
   for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
   saved.clear();
+});
+
+describe("主动提醒 request_attention", () => {
+  const input = { key: SENTINEL, summary: "下一阶段", decisions: ["使用哪个方案？"], urgency: "normal", blocksProgress: false };
+  it("只有开启且 Endpoint 有效才改变工具列表", () => {
+    expect(client().tools.size).toBe(0);
+    process.env.OMP_SESSION_WEBHOOK_ATTENTION = "0";
+    expect(client().tools.size).toBe(0);
+    process.env.OMP_SESSION_WEBHOOK_ATTENTION = "1";
+    expect(client().tools.has("request_attention")).toBe(true);
+    delete process.env.OMP_SESSION_WEBHOOK_TOKEN;
+    expect(client().tools.size).toBe(0);
+    process.env.OMP_SESSION_WEBHOOK_TOKEN = "test";
+    process.env.OMP_SESSION_WEBHOOK_URL = "file:///local";
+    expect(client().tools.size).toBe(0);
+  });
+  it("根会话在后台任务结束前入队，子代理不发；没有 ask 等待区间，收束仍汇总子代理", async () => {
+    process.env.OMP_SESSION_WEBHOOK_ATTENTION = "1";
+    const root = client(); root.ctx.hasUI = false; root.emit("agent_start");
+    const sub = child(root.ctx, "test-child"); sub.emit("agent_start");
+    expect(await sub.attention(input)).toBe("unsupported");
+    root.ctx.sessionManager.getSessionName = () => "并行测试";
+    expect(await root.attention({ ...input, summary: "下一阶段  https://example.invalid", decisions: ["\u001b[31m使用 哪个方案？\n /private/file"] })).toBe("queued");
+    expect(requests).toEqual([]);
+    await advance(200);
+    expect(requests).toHaveLength(1);
+    const alert = requests[0];
+    expect(alert.body).toMatchObject({
+      event: "omp.attention_required", version: 2, status: "action_required",
+      session: { scope: "root", name: "并行测试", cwdName: "project" },
+      attention: { summary: "下一阶段 …", decisions: ["使用 哪个方案？ …"], urgency: "normal", blocksProgress: false, decisionCount: 1 },
+    });
+    expect(Object.keys(alert.body).sort()).toEqual(["attention", "cycle", "emittedAt", "event", "id", "session", "status", "version"]);
+    expect(alert.body.cycle).not.toHaveProperty("endedAt");
+    expect(new Headers(alert.init.headers).get("X-OMP-Event")).toBe("omp.attention_required");
+    expect(JSON.stringify([alert.body, root.logs])).not.toContain(SENTINEL);
+    root.emit("agent_end", end("stop", { willContinue: true, awaitingAsyncWork: true }));
+    sub.emit("agent_end", end()); await advance(100);
+    expect(requests).toHaveLength(1);
+    root.emit("agent_start"); root.emit("agent_end", end()); await advance();
+    const final = rootPayload();
+    expect(final.cycle.ref).toBe(alert.body.cycle.ref);
+    expect(final.subagentTimeline.items).toHaveLength(1);
+    expect(final.userWaitTimeline.intervals.map(item => item.kind)).toEqual(["background_wait"]);
+    expect(requests).toHaveLength(2);
+  });
+  it("strict 不外发 key 和内容，但仍按内容更新；去重跨运行，按会话滑动限流", async () => {
+    process.env.OMP_SESSION_WEBHOOK_ATTENTION = "1";
+    process.env.OMP_SESSION_WEBHOOK_ACTION_CONTENT = "strict";
+    const c = client(); c.emit("agent_start");
+    expect(await c.attention(input)).toBe("queued");
+    c.emit("agent_end", end()); c.emit("agent_start");
+    expect(await c.attention(input)).toBe("deduplicated");
+    await advance(1);
+    const changed = { ...input };
+    for (const update of [{ summary: "更新" }, { decisions: ["再确认？"] }, { urgency: "urgent" }, { blocksProgress: true }]) {
+      Object.assign(changed, update);
+      expect(await c.attention(changed)).toBe("queued");
+    }
+    expect(await c.attention(changed)).toBe("deduplicated");
+    const other = client(); other.emit("agent_start");
+    expect(await other.attention(input)).toBe("queued");
+    await advance(59998);
+    expect(await c.attention(input)).toBe("rate_limited");
+    await advance(1);
+    expect(await c.attention(input)).toBe("queued");
+    expect(await c.attention({ ...input, key: "other" })).toBe("rate_limited");
+    await advance();
+    const alerts = requests.filter(r => r.body.event === "omp.attention_required");
+    expect(alerts).toHaveLength(7);
+    expect(new Set(alerts.map(r => r.body.id)).size).toBe(7);
+    for (const { body } of alerts) {
+      expect(Object.keys(body.attention!).sort()).toEqual(["blocksProgress", "decisionCount", "urgency"]);
+      expect(JSON.stringify(body)).not.toContain(SENTINEL);
+    }
+    c.emit("session_shutdown");
+    const restored = client(c.ctx); restored.emit("agent_start");
+    expect(await restored.attention(input)).toBe("queued");
+  });
+  it("长运行跨过 24 小时边界时保留会话去重和最近一分钟限额", async () => {
+    process.env.OMP_SESSION_WEBHOOK_ATTENTION = "1";
+    const c = client(); c.emit("agent_start");
+    await advance(86390000);
+    for (let i = 0; i < 5; i++) expect(await c.attention({ ...input, key: `k${i}` })).toBe("queued");
+    await advance(10001);
+    c.emit("agent_end", end());
+    c.emit("agent_start");
+    expect(await c.attention({ ...input, key: "k0" })).toBe("deduplicated");
+    expect(await c.attention(input)).toBe("rate_limited");
+    await advance(49999);
+    expect(await c.attention(input)).toBe("queued");
+    await advance();
+    expect(requests.filter(row => row.body.attention)).toHaveLength(6);
+    expect(rootPayload().cycle.reasons).toContain("expired");
+  });
+  it("摘要与事项中带引号的绝对路径整体清洗，保留正文和相对路径", async () => {
+    process.env.OMP_SESSION_WEBHOOK_ATTENTION = "1";
+    const c = client(); c.emit("agent_start");
+    expect(await c.attention({
+      ...input, summary: "是否删除 `/Users/private user/private.env`？",
+      decisions: [
+        '是否移除 "C:\\private dir\\secret.txt"？', "是否清理 '~/private/file'？",
+        "核对“/secret dir/a”与「\\\\host\\secret」后，保留 `core/omp.py`？",
+      ],
+    })).toBe("queued");
+    await advance();
+    expect(requests[0].body.attention).toMatchObject({
+      summary: "是否删除 …？",
+      decisions: ["是否移除 …？", "是否清理 …？", "核对…与…后，保留 `core/omp.py`？"],
+    });
+  });
+  it("队列拒绝不消耗限额或污染去重，网络失败不撤销或冒充已送达", async () => {
+    process.env.OMP_SESSION_WEBHOOK_ATTENTION = "1";
+    const c = client();
+    for (let i = 0; i < 64; i++) { c.emit("agent_start"); c.emit("agent_end", end()); }
+    c.emit("agent_start");
+    expect(await c.attention(input)).toBe("unavailable");
+    await advance();
+    const sent: string[] = [];
+    spyOn(globalThis, "fetch").mockImplementation((async (_url, init) => {
+      sent.push(JSON.parse(String(init!.body)).id);
+      throw new Error(SENTINEL);
+    }) as typeof fetch);
+    expect(await c.attention(input)).toBe("queued");
+    c.emit("session_shutdown");
+    await advance(2000);
+    expect(sent).toHaveLength(6);
+    expect(new Set(sent).size).toBe(2);
+    expect(JSON.stringify(c.logs)).not.toContain(SENTINEL);
+  });
+  it("拒绝无效或超长输入；清洗掉整项时保留正确计数，不发送残缺列表", async () => {
+    process.env.OMP_SESSION_WEBHOOK_ATTENTION = "1";
+    const c = client(); c.emit("agent_start");
+    for (const invalid of [{ key: "k".repeat(65) }, { key: "" }, { summary: "s".repeat(201) }, { decisions: [] },
+      { decisions: Array(9).fill("d") }, { decisions: ["d".repeat(201)] }, { blocksProgress: 1 }, { urgency: "high" }, { style: "red" }]) {
+      expect(await c.attention({ ...input, ...invalid })).toBe("unavailable");
+    }
+    expect(await c.attention({ ...input, decisions: ["有效", "https://example.invalid"] })).toBe("queued");
+    await advance();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].body.attention).toEqual({ decisionCount: 2, urgency: "normal", blocksProgress: false });
+  });
 });
 
 describe("OMP V2 运行闭环", () => {
@@ -775,7 +932,7 @@ describe("运行健康与资源信号", () => {
     c.emit("agent_end", end()); await advance();
     expect(requests[0].body.signals).toEqual({
       context: { tokens: 8890, window: 1_000_000 }, compaction: { count: 1 },
-      usage: { input: 2618, output: 478, cacheRead: 31872, cacheWrite: 0, total: 34968 },
+      usage: { input: 2618, output: 478, cacheRead: 31872, cacheWrite: 0, total: 34968, sessionCostUsd: 9 },
     });
     expect(JSON.stringify(requests[0].body)).not.toContain(SENTINEL);
   });
@@ -873,14 +1030,66 @@ describe("本次运行估算费用与速度", () => {
     root.emit("agent_end", end()); await advance();
     const usage = requests.findLast(r => r.body.session.scope === "root")!.body.signals?.usage;
     expect(usage).toMatchObject({ input: 10, costUsd: 0.0315, ttftMs: 1200, outputTps: 50 });
+    expect(usage?.sessionCostUsd).toBeCloseTo(0.42, 8);
   });
-  it("子代理未能关联、尚未收束或费用为 0 时整体省略费用，token 用量照常发送", async () => {
+  it("恢复后以最后一次续跑的主会话快照为准，不加后台子代理费用或前一轮累计", async () => {
+    const root = client();
+    stats(root.ctx, [
+      { cost: 2, subagentCost: 0, input: 10 }, { cost: 2.5, subagentCost: 0, input: 20 },
+      { cost: 3, subagentCost: 0, input: 30 }, { cost: 3, subagentCost: 0, input: 30 },
+      { cost: 4, subagentCost: 0, input: 40 },
+    ]);
+    root.emit("agent_start");
+    root.emit("agent_end", end("stop", { willContinue: true, awaitingAsyncWork: true }));
+    const sub = child(root.ctx, "background");
+    stats(sub.ctx, [{ cost: 0, subagentCost: 0, input: 0 }, { cost: 0.25, subagentCost: 0, input: 5 }]);
+    sub.emit("session_start"); sub.emit("agent_start"); sub.emit("agent_end", end("error")); await advance();
+    expect(requests[0].body.signals?.usage).toEqual({ input: 5, output: 0, cacheRead: 0, cacheWrite: 0, total: 5 });
+    root.emit("agent_start"); root.emit("agent_end", end()); await advance();
+    expect(rootPayload().signals?.usage).toMatchObject({ costUsd: 1.25, sessionCostUsd: 3 });
+    claims.get(root.ctx)!.pop(); // 下一轮开始前，已完成的子任务不在 running 快照中。
+    root.emit("agent_start"); root.emit("agent_end", end()); await advance();
+    expect(rootPayload().signals?.usage).toMatchObject({ costUsd: 1, sessionCostUsd: 4 });
+  });
+  it.each([
+    [undefined, 0], ["0.50", 0], [true, 0], [NaN, 0], [Infinity, 0], [0, 0], [-1, 0], [100001, 0],
+    [1, undefined], [1, NaN], [1, -1], [1, 2], [1, 1], [0.1, 0],
+  ])("主会话费用不可用或回退时省略累计费用：%s / %s", async (cost, subagentCost) => {
+    const c = client();
+    stats(c.ctx, [{ cost: 0.2, subagentCost: 0, input: 1 }, { cost, subagentCost, input: 3 } as Stats]);
+    c.emit("agent_start"); c.emit("agent_end", end()); await advance();
+    expect(requests[0].body.signals?.usage).toMatchObject({ total: 2 });
+    expect(requests[0].body.signals?.usage).not.toHaveProperty("sessionCostUsd");
+  });
+  it.each(["session_shutdown", "session_switch"])("计划细化中途 %s 不沿用提交计划时的累计费用", async exit => {
+    const c = client();
+    const review = { sessionId: c.ctx.sessionManager.getSessionId(), reviewId: "plan" };
+    stats(c.ctx, [{ cost: 1, subagentCost: 0, input: 1 }, { cost: 1.25, subagentCost: 0, input: 3 }]);
+    c.emit("agent_start"); c.emit("agent_end", end("aborted"));
+    c.emit("plan_review_requested", review);
+    c.emit("plan_review_resolved", { ...review, choice: "refine" });
+    c.emit("agent_start"); c.emit("message_end", reply(100, 200, 5));
+    c.emit(exit, {}, exit === "session_switch" ? context() : c.ctx); await advance();
+    const payload = rootPayload();
+    expect(payload.status).toBe("unknown");
+    expect(payload.signals?.usage).toMatchObject({ total: 2, costUsd: 0.25 });
+    expect(payload.signals?.usage).not.toHaveProperty("sessionCostUsd");
+  });
+  it("后台续跑中退出时不把中间快照当作最终累计", async () => {
+    const c = client();
+    stats(c.ctx, [{ cost: 1, subagentCost: 0, input: 1 }, { cost: 2, subagentCost: 0, input: 3 }]);
+    c.emit("agent_start"); c.emit("agent_end", end("stop", { willContinue: true, awaitingAsyncWork: true }));
+    c.emit("agent_start"); c.emit("session_shutdown"); await advance();
+    expect(rootPayload().status).toBe("unknown");
+    expect(rootPayload().signals?.usage).not.toHaveProperty("sessionCostUsd");
+  });
+  it("子代理尚未收束只省略本次合计，主会话累计和 token 照常发送；零费用省略", async () => {
     const root = client(); stats(root.ctx, [{ cost: 0, subagentCost: 0, input: 1 }, { cost: 0.2, subagentCost: 0, input: 9 }]);
     root.emit("agent_start");
     const running = child(root.ctx, "running-child"); stats(running.ctx, [{ cost: 0, subagentCost: 0, input: 0 }]);
     running.emit("agent_start");
     root.emit("agent_end", end()); await advance();
-    expect(requests[0].body.signals?.usage).toEqual({ input: 8, output: 0, cacheRead: 0, cacheWrite: 0, total: 8 });
+    expect(requests[0].body.signals?.usage).toEqual({ input: 8, output: 0, cacheRead: 0, cacheWrite: 0, total: 8, sessionCostUsd: 0.2 });
     const free = client(); stats(free.ctx, [{ cost: 0, subagentCost: 0, input: 1 }, { cost: 0, subagentCost: 0, input: 3 }]);
     free.emit("agent_start"); free.emit("agent_end", end()); await advance();
     expect(requests[1].body.signals?.usage).not.toHaveProperty("costUsd");

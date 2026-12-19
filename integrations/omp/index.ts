@@ -1,10 +1,10 @@
 /**
- * OMP v18.12.6 公开事件观察器的 extension 入口。只发 V2；不执行工具、不读取会话正文或凭据文件。
+ * OMP 公开事件观察器和可选的主动提醒工具。只发 V2；不读取会话正文或凭据文件。
  * 本文件负责事件订阅与运行收束判定；配置／传输、状态、时间线和清洗分别在同目录模块中。
  */
 import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ExtensionEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
-import { anonymous, askDetail, ref, text } from "./sanitize.ts";
+import { anonymous, askDetail, attentionDetail, ref, text, validAttention } from "./sanitize.ts";
 import { MAX_COST_USD, assistant, context, costDelta, directCost, errorCategory, goal, lastAssistant, recordSpeed, speedFields, todo, usage, usageDelta, type Goal } from "./signals.ts";
 import { MAX_INTERACTIONS, MAX_SESSIONS, TTL, alertedProviders, bindings, linkRuns, snapshotJobs, type Binding, type Interaction, type Run, type Span } from "./state.ts";
 import { timelines } from "./timeline.ts";
@@ -14,6 +14,8 @@ import type { Cycle, Envelope, InteractionDetail, Kind, Reason, Resolution, Sign
 export type { Envelope } from "./wire.ts";
 
 const MAX_ALERTED_PROVIDERS = 64;
+// 会话可能长时间持续运行；容量用尽时保留已有键的去重语义，不驱逐旧事项。
+const MAX_ATTENTION_KEYS = 8192;
 
 /** 只读查询可能在会话收尾时抛错；失败按取不到处理。 */
 function read<T>(query: () => T): T | undefined {
@@ -90,6 +92,7 @@ export default (pi: ExtensionAPI): void => {
     settleCompaction(run);
     const delta = usageDelta(run.usageStart, run.usageEnd);
     const cost = delta ? runCost(run) : undefined;
+    if (delta && run.usageEnd?.sessionCostUsd) delta.sessionCostUsd = run.usageEnd.sessionCostUsd;
     // goal 在本次运行中更新过，或仍处于进行中／暂停／预算耗尽时附带。
     const relevant = current && (current.status === "active" || current.status === "paused" || current.status === "budget-limited" || (run.start !== undefined && current.updatedAt >= run.start));
     const value: Signals = {
@@ -123,6 +126,55 @@ export default (pi: ExtensionAPI): void => {
     };
     enqueue({ payload, config, live: interaction ? () => interaction.open && !run.closed : () => true, log });
   }
+  function attention(ctx: ExtensionContext, input: unknown): "queued" | "deduplicated" | "rate_limited" | "unavailable" | "unsupported" {
+    if (ctx.agent?.kind !== "main") return "unsupported";
+    if (!config?.attention || !validAttention(input)) return "unavailable";
+    const binding = get(ctx);
+    const run = binding?.run;
+    if (!binding || !run || run.closed || run.session.scope !== "root") return "unavailable";
+    const history: NonNullable<Binding["attention"]> = binding.attention ??= { latest: new Map(), sent: [] };
+    const key = anonymous(input.key);
+    const previous = history.latest.get(key);
+    if (previous === undefined && history.latest.size >= MAX_ATTENTION_KEYS) return "unavailable";
+    const fingerprint = anonymous(JSON.stringify([input.summary, input.decisions, input.urgency, input.blocksProgress]));
+    if (previous === fingerprint) return "deduplicated";
+    const monoNow = Math.floor(performance.now());
+    while (history.sent.length && monoNow - history.sent[0] >= 60000) history.sent.shift();
+    if (history.sent.length >= 5) return "rate_limited";
+    const now = Date.now();
+    const accepted = enqueue({
+      payload: {
+        event: "omp.attention_required", version: 2, id: ref(), emittedAt: new Date(now).toISOString(),
+        session: { ...run.session, scope: "root", name: sessionName(ctx) }, cycle: cycle(run, now, monoNow, false),
+        status: "action_required", attention: attentionDetail(input, config.actionContent),
+        ...(config.instance ? { instance: config.instance } : {}),
+      },
+      config, live: () => true, log,
+    });
+    if (!accepted) return "unavailable";
+    history.latest.set(key, fingerprint);
+    history.sent.push(monoNow);
+    return "queued";
+  }
+  if (config?.attention) pi.registerTool({
+    name: "request_attention",
+    label: "需要你决定",
+    description: "仅根会话遇到真实待决事项时调用，通知用户后继续其他工作；不等待回答，不授予权限。子代理应将问题交给根会话。queued 仅代表已入队，不保证送达。勿含敏感信息。",
+    parameters: {
+      type: "object", additionalProperties: false, required: ["key", "summary", "decisions", "urgency", "blocksProgress"],
+      properties: {
+        key: { type: "string", minLength: 1, maxLength: 64, description: "本会话内同一事项复用同一键，仅本地去重" },
+        summary: { type: "string", minLength: 1, maxLength: 200, description: "待决事项摘要" },
+        decisions: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", minLength: 1, maxLength: 200 }, description: "逐项写明需要用户决定什么" },
+        urgency: { type: "string", enum: ["normal", "urgent"] },
+        blocksProgress: { type: "boolean", description: "依赖这些决定的后续工作是否在等待；不暂停任务" },
+      },
+    },
+    async execute(_id, input, _signal, _update, ctx) {
+      const result = read(() => attention(ctx, input)) ?? "unavailable";
+      return { content: [{ type: "text", text: result }], details: { status: result } };
+    },
+  });
   function finish(binding: Binding, status: Status, reason?: Reason, silent = false): void {
     const run = binding.run;
     if (!run || run.closed) return;
@@ -149,11 +201,13 @@ export default (pi: ExtensionAPI): void => {
   function get(ctx: ExtensionContext): Binding | undefined {
     const now = Math.floor(performance.now());
     for (const [key, binding] of bindings) {
-      if (now - binding.touched > TTL || (binding.run && now - binding.run.created > TTL)) {
+      const idle = now - binding.touched > TTL;
+      if (idle || (binding.run && now - binding.run.created > TTL)) {
         // 过期仅在本 owner 终结；其他 owner 的未发提醒由 closed 标志撤销。
         if (binding.owner === owner) finish(binding, "unknown", "expired");
-        else if (binding.run) { binding.run.closed = true; for (const item of binding.run.interactions.values()) clearTimeout(item.timer); }
-        bindings.delete(key);
+        else if (binding.run && !binding.run.closed) { binding.run.closed = true; for (const item of binding.run.interactions.values()) clearTimeout(item.timer); }
+        // 运行到期不等于会话释放。保留活跃会话的去重、限流和已关闭标记，下一次 agent_start 仍会新建周期。
+        if (idle || !binding.attention) bindings.delete(key);
       }
     }
     const id = ctx.sessionManager.getSessionId();
@@ -244,6 +298,8 @@ export default (pi: ExtensionAPI): void => {
       if (binding.run?.abortTimer) finish(binding, "aborted");
       const run = begin(binding, ctx, true);
       run.planHandoff = undefined;
+      // 计划细化等续跑使上一段的累计值失效；本次运行用量仍沿用原有快照。
+      delete run.usageEnd?.sessionCostUsd;
       const now = Math.floor(performance.now());
       if (run.background?.open) { run.background.open = false; run.background.ended = now; run.background.result = "resolved"; run.background = undefined; }
       if (run.span?.ended !== undefined) {
@@ -303,6 +359,12 @@ export default (pi: ExtensionAPI): void => {
     if (event.willContinue === true || event.awaitingAsyncWork === true) {
       if (run.span) run.span.status = "continued";
       return;
+    }
+    // 只在最终 agent_end 附带主会话自身累计值，避免续跑中途退出时展示过期快照。
+    // 恢复前的费用已在其中，不另加本次运行或子代理。
+    if (run.root === run && run.usageEnd && run.costEnd && run.costEnd <= MAX_COST_USD
+        && (run.costStart === undefined || run.costEnd >= run.costStart)) {
+      run.usageEnd.sessionCostUsd = run.costEnd;
     }
     // eval agent() 子代理以 yield 提交后结束，最终 stopReason 为 toolUse；workpool worker 提交全部条目后 OMP 中止其后续回合（aborted）。
     // 两者在成功 yield 之后都属于正常完成；yield 失败或未 yield 时保持原映射。

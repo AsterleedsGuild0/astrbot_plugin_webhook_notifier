@@ -14,9 +14,17 @@
 
 所有者可以私聊原 Bot [直接永久删除](command-reference.md#永久删除)任意状态的 Endpoint，立即释放名称并取消关联申请。旧地址返回 404，旧凭据失效。若需保留原名称与撤销时间，请用 `revoke` 停用入口。
 
+## 暂停与通知策略
+
+暂停保留原有 URL、凭据与目标，不绕过鉴权和入站校验。因暂停跳过的请求返回 HTTP 200、`message=skipped`、`data.skip_reason=endpoint_paused`、`data.delivered=false`、`data.retryable=false`。未发送的排队通知不会在恢复时补发；已提交给平台的部分无法撤回。
+
+已激活的 OMP 入口可分别覆盖通知类型、降噪模式和成功时长，未设置的项继承全局。通知类型不匹配返回 `notification_type_filtered`，然后才判断成功子任务和时长。等待交互、主动提醒和凭据停用均属于 `action_required`，不受成功时长限制。接收平台原有的发送限制仍然有效。
+
 ## GitHub 仓库 Webhook
 
-`github` 只适配 `qq_official` WebSocket 私聊和普通群。一个仓库 Webhook 使用一个 Endpoint，不绑定仓库 ID，不向 GitHub 发起 API 请求。公私仓共用以下规则。请求体中的 `provider`、`target`、`target_alias` 不参与路由。
+`github` 只适配 `qq_official` WebSocket 私聊和普通群。一个仓库 Webhook 使用一个 Endpoint，不绑定仓库 ID，接收事件不需要 GitHub 访问令牌。忽略名单、群提及映射和提醒时的账号核对可查询 GitHub 公开用户 API。公私仓共用以下规则。请求体中的 `provider`、`target`、`target_alias` 不参与路由。
+
+群内原生提及只使用当前 Bot、应用和群的已核实映射，以 GitHub 数字 ID 匹配。Webhook 不接受指定 QQ 成员的参数。无法核实身份时不点名，普通通知不因此取消。未确认平台是否已受理时，不自动重发。
 
 | `X-GitHub-Event` | 投递条件与内容 | 跳转 |
 | --- | --- | --- |
@@ -51,7 +59,7 @@
 - 评论和审查意见在同一条消息里依次显示标题图、QQ Markdown 正文和一排跳转按钮。正文保留换行、加粗、列表和引用，行内代码用「」标出。HTTP(S) 文内链接保留文件行号等定位信息；评论图片只显示说明，不加载原图。不支持的格式可能按文字显示。转换后的 Markdown 正文超过 1800 字符时截断并提示，可通过按钮查看原文。纯文本模式不作此截断；讨论评论和提交评论在图片渲染或上传失败时也保留完整正文，消息能否送达仍以 QQ 受理为准。
 - 时间按 `display_timezone` 显示到分钟，取自版本发布、评论创建、审查提交、讨论或 Issue/PR 的创建、关闭及 PR 合并时间。重投历史评论仍显示原评论时间。`ping`、`push`、重开及缺少可靠时间的载荷标注「接收时间」，不用提交时间或最后更新时间推断。
 - `html_image` 使用内置卡片，只嵌入插件生成的 PNG，不加载评论图片。按获准会话的 T2I 配置渲染，同一 Bot 同次投递共用一份 QQ 素材，最后一个目标处理完再删除，部分失败也会清理。清理失败不重发；渲染地址不一致、旧版无法使用目标地址、渲染或上传失败时 `fallback_to_text=true` 降级为带按钮的 QQ Markdown，关闭则不发送。QQ 发送失败不重试。`text` 是带链接的纯文本，不渲染、不上传。私仓隐私、群接口白名单与操作步骤见[配置教程](end-to-end-setup.md#github-仓库通知)。
-- 含 GitHub 记录的 Registry 使用 v3，旧版拒绝整库加载。首次申请（包括群验证）前请阅读[备份与回装限制](security-and-operations.md#github-secret-与备份)。
+- 含 GitHub 记录的 Registry 至少使用 v3。暂停或使用独立通知策略时使用 v4。旧版无法识别时会拒绝整库加载。首次申请（包括群验证）前请阅读[备份与回装限制](security-and-operations.md#github-secret-与备份)。
 
 ## v2.6.0：默认渲染模式改为 `html_image`
 
@@ -93,11 +101,11 @@
 
 ## v2.1.0：OMP V2 运行收束与交互观察
 
-新客户端只发送 `omp.run_finished`、`omp.action_required` 和凭据告警 `omp.credential_disabled`，`version` 必须是整数 `2`；`X-OMP-Event` 如提供，必须与 body 完全相同。旧服务端不识别这两个事件，不得自动降级为 `omp.session_stop`。仍使用显式 `provider=omp` Endpoint、Bearer 和既有目标别名白名单。
+客户端发送 `omp.run_finished`、`omp.action_required`、`omp.credential_disabled` 和可选的 `omp.attention_required`。`version` 必须是整数 `2`；`X-OMP-Event` 如提供，必须与 body 完全相同。仍使用显式 `provider=omp` Endpoint、Bearer 和既有目标别名白名单，不自动降级为 `omp.session_stop`。
 
 ### 信封与隐私
 
-必填：`event`、`version`、`id`、`emittedAt`、`session`、`cycle`、`status`。可选：`instance`、`interaction`、`target_alias`、`subagentTimeline`、`userWaitTimeline`、`error`、`signals`。各层未知字段拒绝，整个 JSON 至多 64 KiB。`error`、`signals`、`session.rootName`、`session.createdAt` 与凭据告警事件自 v2.2.0 起提供，全部可选：不带这些字段的旧 V2 客户端照常被接收；v2.1.0 及更早的服务端会拒绝带有这些字段的请求，必须先升级服务端。`signals.usage` 的 `costUsd`、`ttftMs`、`outputTps` 自 v2.4.0 起提供，v2.3.0 及更早的服务端会拒绝带有它们的请求。`interaction.questions[].multi`（多选题标记）同样可选，仅在值为布尔 `true` 时发送；旧服务端会拒收带该字段的请求，升级顺序必须为**先升级服务端，再升级客户端**。
+运行收束与交互观察必填：`event`、`version`、`id`、`emittedAt`、`session`、`cycle`、`status`。按事件另有：`instance`、`interaction`、`target_alias`、`subagentTimeline`、`userWaitTimeline`、`error`、`signals`。各层未知字段拒绝，整个 JSON 至多 64 KiB。`error`、`signals`、`session.rootName`、`session.createdAt` 与凭据告警事件自 v2.2.0 起提供，全部可选：不带这些字段的旧 V2 客户端照常被接收；v2.1.0 及更早的服务端会拒绝带有这些字段的请求，必须先升级服务端。`signals.usage` 的 `costUsd`、`ttftMs`、`outputTps` 自 v2.4.0 起提供，v2.3.0 及更早的服务端会拒绝带有它们的请求。`interaction.questions[].multi`（多选题标记）同样可选，仅在值为布尔 `true` 时发送；旧服务端会拒收带该字段的请求，升级顺序必须为**先升级服务端，再升级客户端**。
 
 - `id` 是每条通知生成一次的随机 32 位小写十六进制标识；重试不得更换。
 - `session` 必须有 `ref`（32 位匿名引用）、`scope`（`root|subagent|unknown`），可选 `name`、`cwdName`、`agent`、`rootName`、`createdAt`。名称不超过 96 个 Unicode 字符；子代理会话没有标题时，客户端用 OMP 展示的任务名（`ctx.agent.id`，如 `ReleaseManagementSmoke`）作为名称；仍缺失时显示 `OMP Session <ref前12位>`。`rootName` 是子代理所属主会话的名称，只在 `scope=subagent` 且父子关联已由公开身份与快照证明时发送，无法关联时省略，卡片显示“所属主会话”。`createdAt` 是会话创建时间（OMP 会话头的 `timestamp`，恢复旧会话时保留原值），不晚于 `emittedAt` 与 `cycle.startedAt`；卡片显示“会话开始时间”，并由服务端派生“会话已持续”（创建至今的时间，不是活跃运行时长），缺失时两者都省略。
@@ -110,8 +118,9 @@
   - `context`：`tokens` 与 `window`（整数，`tokens ≤ window`），收束时 `ctx.getContextUsage()` 的当前窗口占用，不是累计用量；
   - `compaction`：`count`（0–999）与可选 `failed`（1–999）。一次压缩可能依次尝试多种方法，链条中有一种成功即计一次成功，整条链失败或被中止计一次失败；两者不能同时为 0；
   - `fallback`：`from`、`to`（按模型名规则校验）与 `succeeded`（之后是否收到 `retry_fallback_succeeded`）；`reason` 不发送；
-  - `usage`：`input`、`output`、`cacheRead`、`cacheWrite`、`total`，为本次运行开始与收束时会话累计用量之差（恢复旧会话从非零基数起算，压缩不重置累计值）；`total` 为 0 或任一项回退时省略。v2.4.0 起另有三项可选字段，取不到或不可信时省略，从不以 0 表示：
+  - `usage`：`input`、`output`、`cacheRead`、`cacheWrite`、`total`，为本次运行开始与收束时会话累计用量之差（恢复旧会话从非零基数起算，压缩不重置累计值）；`total` 为 0 或任一项回退时省略。下列字段可选，取不到或不可信时省略，从不以 0 表示：
     - `costUsd`：按 OMP 模型目录价格（即官方价格，含时段定价）估算的美元费用，有限正数，至多 100000。只在主会话通知中出现：主会话与已关联子代理各自 `cost − subagentCost` 的差值之和（子代理从 `session_start` 起算，同步 task 的 `subagentCost` 不重复计入）。子代理关联不完整（加载缺口、截断、父子图无效）、任一会话缺少快照或未收束、合计不大于 0 时整体省略；目录没有定价的模型合计为 0，因此省略。卡片显示“费用约 $…（按官方价格估算，含子代理）”，不足 0.01 美元显示 `<$0.01`；它不是代理商或订阅的实际扣费；
+    - `sessionCostUsd`：仅 `session.scope=root` 的 `omp.run_finished` 可带，美元有限正数，至多 100000。它是收束时主会话 `getUsageStatistics()` 的 `cost − subagentCost`，含 OMP 归入主会话的辅助请求，不另加子代理或本次运行费用。恢复后沿用原生累计值，不跨会话汇总。任一统计项缺失、非有限、为负、`subagentCost` 超过 `cost`、自身累计回退或结果不在范围内时客户端省略。它与 `costUsd` 可独立出现，二者统计范围不同，累计值可能低于本次运行费用。纯文本和内置卡片单列「会话累计：约 $0.38（仅主会话）」，不足一美分显示 `<$0.01`。估算依赖 OMP 模型目录定价和用量记录，不是账单。自定义模板用 `{% if event.session_cost_usd is defined %}{{ event.session_cost_usd }}{% endif %}` 读取数值。旧客户端不带此字段，输出不变；旧服务端拒收新字段，必须**先升级并重载服务端，再升级客户端并重启 OMP**；
     - `ttftMs`：本会话本次各请求首字延迟（OMP 消息上的 `ttft`，从发出请求到首个流式事件，含连接开销）的中位数，整数 1–3600000；
     - `outputTps`：首字后输出速度 `Σoutput ÷ Σ(duration − ttft)`（tokens/s，输出含推理 token），有限正数，至多 1000000；生成时长合计不足 1 秒时省略。卡片显示“首字 … s · 输出 … tok/s（客户端测得）”。
   - `goal`：`objective`（至多 200 字符）、`status`（`active|paused|budget-limited|complete|dropped`）、`tokensUsed`、`timeUsedSeconds`，可选 `tokenBudget`；仅在 Goal 处于进行中／暂停／预算耗尽或本次运行中更新过时发送；
@@ -123,6 +132,15 @@
 
 模型名称可以是 `provider/model` 或 `provider/org/model`，但绝对路径、用户目录路径及 Windows 路径不会因加上 provider 前缀而变成可公开名称；客户端舍弃，V2 接收端拒绝。
 
+### `omp.attention_required`：需要你决定
+
+这是根会话显式发出的独立事件。**先升级服务端，再升级客户端**，旧服务端会拒收，客户端不改发其他事件。客户端只有已配置 OMP Endpoint 且 `OMP_SESSION_WEBHOOK_ATTENTION=1` 时才注册 `request_attention`；不扫描回复正文、子代理输出或其他工具参数。调用示例见[主动提醒](client-integration.md#主动提醒需要你决定)。
+
+- 必填 `event=omp.attention_required`、`version=2`、`id`、`emittedAt`、`session`（仅 `scope=root`）、`cycle`（发出时的运行快照，不得含 `endedAt`）、`status=action_required`、`attention`。仅另允许 `instance` 和 `target_alias`。引用、时间和长度沿用上述 V2 规则。不接受 `interaction`、时间线、错误、资源统计、样式或未知字段。
+- `attention` 必填 `urgency`（`normal` 或 `urgent`）、`blocksProgress`（布尔）、`decisionCount`（整数 1–8）。`OMP_SESSION_WEBHOOK_ACTION_CONTENT=strict` 时仅有这三个属性。默认 `summary` 模式另有 `summary` 和 `decisions`，两者必须同时出现或同时省略。`summary` 和每个事项都是 1–200 字符的文本，`decisions` 数组长度须等于 `decisionCount`。沿用客户端 `text()` 清洗，清洗后任一项不可用时不发这两个字段。清洗不能识别所有秘密，敏感场景请用 `strict`。
+- 工具的 `key` 仅供会话内去重，任何模式都不外发。同一键和内容不重复入队，内容更新可重发；单会话滚动 60 秒内最多入队 5 条。运行过期不会重置活跃会话的限额和去重记录。单会话最多记录 8192 个不同事项键，达到上限后新键返回 `unavailable`，旧键仍可更新。入队就返回，不等 HTTP、不等回答、不暂停任务；只尽力投递，不持久化或补发，不增加交互区间，不改变运行收束时机。
+- 卡片沿用会话名与项目名，紧急时使用警示色和“紧急”标识，纯文本加 `【紧急】` 前缀。`blocksProgress` 仅区分“相关后续工作在等待”和“其他工作可继续”。主动提醒不受成功子任务降噪或最短完成时长过滤，仍受私聊主动通知开关和平台投递策略约束。
+
 ### 运行与状态
 
 `agent_start` 建立观察周期，维护／重试／后台恢复的再次开始沿用尚未收束的周期。`session_stop` 仅保存结构化结果，不投递；最终依据维护路由后的 `agent_end`，`willContinue=true` 时不收束，`awaitingAsyncWork=true` 单独表示后台等待。子代理同样依据 `agent_end`，不依赖缺失的 `session_stop`。工具失败不直接升级为任务失败。
@@ -132,7 +150,7 @@
 | `completed` | 最终 `agent_end`，无重试未决／失败证据，最后 assistant 的结构化 `stopReason=stop`。子代理成功调用 `yield` 后以 `toolUse`（eval `agent()`）或 `aborted`（workpool 提交全部条目后由 OMP 中止）结束，同样计为完成。表示本次运行正常结束，不证明业务目标通过验收。 |
 | `failed` | 最终 assistant `stopReason=error`，或重试已报告失败且运行最终收束。 |
 | `aborted` | 最终 assistant `stopReason=aborted`；优先于重试失败分类。有 UI 的根运行暂缓 150ms 发送，耗时按 `agent_end` 计；同会话随即打开计划评审时不发送（OMP 计划模式提交计划即以 aborted 收束本轮），取消该评审时才按 aborted 报告。 |
-| `action_required` | 有 UI 的可观察交互请求仍未解决，仅用于 `omp.action_required`。ask 事件不证明 UI 已呈现。 |
+| `action_required` | `omp.action_required` 表示有 UI 的可观察交互请求仍未解决，ask 事件不证明 UI 已呈现；`omp.attention_required` 表示根会话主动提醒，无需 UI。 |
 | `unknown` | 缺少可靠结果、其他 stopReason、会话切换／退出等未完成观察。不得显示为完成。 |
 
 重试失败事件没有结构化“取消／耗尽”判别字段；不能解析 `finalError` 文本猜测原因。没有最终 `agent_end` 时不凭重试结果补造完成。会话切换只在已发生的 switch／branch／tree 后隔离旧周期，不在可取消的 before 事件中提前终结；计划评审选择后紧随的切换视为把计划交给新会话执行，旧周期静默收束，不发送 unknown。

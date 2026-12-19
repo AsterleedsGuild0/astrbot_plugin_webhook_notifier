@@ -1,4 +1,4 @@
-"""Resolve GitHub usernames only on add; saved names are never delivery keys."""
+"""GitHub identities for sender filters and group mentions. Saved names are display only."""
 
 from __future__ import annotations
 
@@ -69,7 +69,16 @@ def removal_keys(values: tuple[str, ...], logins: dict[str, str]) -> set[str]:
     return removed
 
 
-async def _lookup(session: ClientSession, username: str) -> tuple[str, str]:
+def _client(timeout: float) -> ClientSession:
+    from aiohttp import ClientSession, ClientTimeout
+
+    return ClientSession(
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "AstrBot-Webhook-Notifier"},
+        timeout=ClientTimeout(total=timeout),
+    )
+
+
+async def _lookup(session: ClientSession, username: str, *, personal: bool = False) -> tuple[str, str]:
     url = "https://api.github.com/users/" + quote(username, safe="")
     async with session.get(url, allow_redirects=False) as response:
         if response.status == 404:
@@ -96,6 +105,8 @@ async def _lookup(session: ClientSession, username: str) -> tuple[str, str]:
     except (ValueError, RecursionError):
         raise IgnoreError("GitHub 返回的用户资料无效") from None
     if isinstance(profile, dict):
+        if personal and profile.get("type") != "User":
+            raise IgnoreError("只能映射 GitHub 个人账号")
         login, user_id = profile.get("login"), profile.get("id")
         if (
             is_login(login)
@@ -105,6 +116,25 @@ async def _lookup(session: ClientSession, username: str) -> tuple[str, str]:
         ):
             return f"id:{user_id}", login
     raise IgnoreError("GitHub 返回的用户名或数字 ID 无效")
+
+
+async def resolve_people(names: tuple[str, ...], *, best_effort: bool = False) -> dict[str, str]:
+    """Dashboard requests one profile. A delivery shares a bounded concurrent batch across groups."""
+    from aiohttp import ClientError
+
+    async def person(name: str) -> tuple[str, str] | None:
+        try:
+            rule, login = await _lookup(session, name, personal=True)
+            return rule[3:], login
+        except (asyncio.TimeoutError, ClientError, IgnoreError) as exc:
+            if best_effort:
+                return None
+            reason = str(exc) if isinstance(exc, IgnoreError) else "网络连接失败或超时"
+            raise IgnoreError(f"查询 GitHub 用户失败：{reason}。") from None
+
+    async with _client(2 if best_effort else 4) as session:
+        results = await asyncio.gather(*(person(name) for name in names[:_MAX_LOOKUPS]))
+    return dict(result for result in results if result)
 
 
 async def resolve_senders(
@@ -128,17 +158,11 @@ async def resolve_senders(
         )
 
     # Keep offline Registry tools independent of the HTTP client.
-    from aiohttp import ClientError, ClientSession, ClientTimeout
+    from aiohttp import ClientError
 
     ids: dict[str, str] = {}
     logins: dict[str, str] = {}
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "AstrBot-Webhook-Notifier",
-    }
-    async with ClientSession(
-        headers=headers, timeout=ClientTimeout(total=4)
-    ) as session:
+    async with _client(4) as session:
         for key, username in names.items():
             try:
                 rule, login = await _lookup(session, username)

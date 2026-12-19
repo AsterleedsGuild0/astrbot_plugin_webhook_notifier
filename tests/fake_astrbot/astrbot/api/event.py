@@ -44,6 +44,17 @@ class filter:
     """命令过滤器装饰器，仅用于类型标注。"""
 
     @staticmethod
+    def custom_filter(filter_type, raise_error=True, **kwargs):
+        def decorator(func):
+            func._custom_filter = filter_type(raise_error)
+            return func
+        return decorator
+
+    class CustomFilter:
+        def __init__(self, raise_error=True):
+            self.raise_error = raise_error
+
+    @staticmethod
     def after_message_sent():
         return lambda handler: handler
 

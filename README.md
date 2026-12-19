@@ -108,6 +108,8 @@ JSON
 
 **新建**：选择 Bot 实例、Provider 和接收会话。名称留空会自动生成。GitHub 仅支持 QQ 官方 Bot（WebSocket），可填要忽略的 GitHub 用户名或 `id:数字`；OMP 可选浅色或深色卡片。创建后分别复制完整 Webhook URL 和凭据（GitHub 用 Webhook Secret，其他用 Bearer Token）。**凭据只显示一次**，关闭或刷新后不能再查。
 
+展开「接入示例」，可直接复制 OMP、OpenCode 的安装配置、GitHub Webhook 设置或 Markdown 测试命令。入口详情里也能找到这些示例。示例使用当前入口的真实地址，但凭据始终是占位符。跨机器接入前，在 `server.public_base_url` 填好外部可访问的地址（含基础路径），重载后重新复制。
+
 - 按会话名或标识搜索，同名时核对 Bot、群聊或私聊标识。没有目标时，先在目标会话里唤醒对应 Bot（如 `whn status`），等它回复后点「刷新会话」。QQ 官方只列当前实例识别的普通群和单聊，不支持频道及频道私信。OneBot 开启会话隔离时，同一群不同成员的会话合并为一个群目标。没有历史记录的会话在重启后可能需要重新互动。
 - QQ 官方 Bot 有同名群时，可在同一 AstrBot（4.30.5 起）安装 [QQ 群身份映射](https://github.com/AsterleedsGuild0/astrbot_plugin_qq_group_bridge)。在官方 Bot 和 OneBot 的目标群会话都启用映射插件，原生 @ 官方 Bot 验证群申请，或按映射插件说明发一次随机标记。等 8 秒再刷新，新建、迁移、列表和详情会补全已识别的群号和头像，支持按群号搜索。未安装、不可用或未匹配时仍按原会话选择。群号不用于授权或投递。
 - 列表和详情优先显示会话别名或名称。浏览器按需从 QQ 头像服务加载 OneBot 头像和已映射的官方群头像，请求中包含群号或 QQ 号。QQ 官方单聊只使用当前 Bot 收到且能核对应用和用户身份的头像。没有可信头像或加载失败时显示群聊或私聊图标。请以 Bot、会话类型和完整标识为准，不要只凭头像判断。
@@ -116,7 +118,11 @@ JSON
 
 1. 按名称、Bot、所有者或目标搜索，再按 Provider、入口状态或投递结果筛选。同名入口要核对 **Bot、所有者和群聊／私聊目标**。启用中的入口可直接复制完整 URL，地址不含凭据，改名也不会改变地址。
 2. Dashboard 管理员可以跨所有者改名、切换 OMP 卡片主题，也可按用户名（不含 `@`）管理已启用的 GitHub 入口的忽略名单。新增用户名会解析为数字 ID，账号改名后规则仍有效。纯 ID 和旧用户名规则可单独移除。页面和原 Bot 的聊天命令共用设置，点击「刷新」可查看最新改动。
-3. **撤销**会停用地址和凭据，保留记录和名称，不能恢复。**永久删除**会移除记录并释放名称，无需先撤销；同名重建也不能复用原地址或凭据。确认前请核对具体入口，因为管理员也能删除他人的记录。
+3. **只想暂时静音**：点「暂停」，恢复后沿用原地址、目标和凭据。暂停期间不发通知，也不能发测试消息。已交给平台的消息无法撤回，恢复后不会补发。
+4. **只想收部分 OMP 通知**：在「OMP 通知策略」中点「调整」。例如，值守群只选「失败」和「待处理」，个人入口保留全部类型。成功子任务是否通知、成功运行的最短时长可以分别设置，其他项继续跟随全局。详见[过滤规则](docs/end-to-end-setup.md)。
+5. **撤销**会停用地址和凭据，保留记录和名称，不能恢复。**永久删除**会移除记录并释放名称，无需先撤销；同名重建也不能复用原地址或凭据。确认前请核对具体入口，因为管理员也能删除他人的记录。
+
+暂停或设置独立通知策略后，旧插件无法再读取整份入口记录。需要降级时，先按[回装说明](docs/security-and-operations.md#github-secret-与备份)处理。
 
 网页权限不改变聊天权限。聊天里的管理命令仍限原 Bot 下的所有者，接收人不会自动获得管理权；AstrBot 超级管理员可查询和撤销他人的入口，不能代改或代删。
 
@@ -207,6 +213,18 @@ Dashboard 管理员可在[插件页新建](#在插件页管理-endpoint) GitHub 
 
 更多选项见[订阅与排障](docs/end-to-end-setup.md#github-仓库通知)和[命令参考](docs/command-reference.md#qq_official-普通群双通道流程)。
 
+### 提到 GitHub 用户时在 QQ 群里提醒
+
+例如，评论中写了 `@octocat`，希望同一条群通知也能提醒他：
+
+1. 打开已启用的 GitHub 群入口，在「GitHub 用户映射」中核对 Bot 和目标群。
+2. 输入 GitHub 用户名 `octocat`（不带 `@`），点「核对账号」。按头像、用户名和数字 ID 确认身份，不要按显示名称猜测。
+3. 选择对应的群成员并保存。找不到人时，请对方在该群原生 @ 这个 QQ 官方 Bot，再点「刷新成员」。不需要私聊配对，不能用 QQ 号或私聊标识代替。
+
+同一个 Bot 在同一群里的 GitHub 入口共用这份映射。列表表示曾经互动过，不保证仍在群内；成员退群后请移除映射。映射不授予管理权限。
+
+只处理本次 Issue、PR 正文、评论和审查中的个人提及。代码、引用和团队名不触发提醒。同一条通知每人至多提醒一次，不为编辑单独发消息。每次最多核对前 10 个不同的用户名；账号无法核对或未配置映射时，普通通知照发。已被忽略的事件不会额外提醒。
+
 ## 接入 Coding Agent
 
 先升级并重载 AstrBot 服务端，再更新客户端；旧服务端可能拒绝新客户端字段。
@@ -217,6 +235,18 @@ Dashboard 管理员可在[插件页新建](#在插件页管理-endpoint) GitHub 
 2. 在 OMP 依次执行 `/marketplace add AsterleedsGuild0/astrbot_plugin_webhook_notifier`、`/marketplace install omp-webhook-notifier@astrbot-webhook-notifier`。
 3. 在启动 OMP 的环境中分别设置 `OMP_SESSION_WEBHOOK_URL`（Base URL 与 Endpoint Path 组合）和 `OMP_SESSION_WEBHOOK_TOKEN`，然后重启 OMP。
 4. 在允许通知的目标上运行超过默认 15 秒阈值的任务，确认收到结果。整包手动安装、旧 Hook 迁移、历史环境变量和排障见[客户端接入](docs/client-integration.md)；服务端设置见[端到端部署](docs/end-to-end-setup.md)。
+
+**会话费用**：「本次运行」包含本轮已关联的子任务，「会话累计」只算主会话，恢复会话后沿用 OMP 的累计值。两项不要相加。费用是估算值，不等于实际扣款；无法确定时不显示。
+
+**需要人决定，但其他工作还能继续？** 设置 `OMP_SESSION_WEBHOOK_ATTENTION=1` 后重启 OMP。根会话可调用 `request_attention` 发送「需要你决定」提醒，不用停下来等回答。默认不开启；不会扫描聊天内容，也不能在 QQ 上直接批准操作。提醒按「待处理」过滤，入队不代表送达。敏感项目建议同时设置 `OMP_SESSION_WEBHOOK_ACTION_CONTENT=strict`，省略摘要和问题正文。
+
+项目 `AGENTS.md` 可写入以下约定：
+
+> When a decision needs the user but other work can continue, call `request_attention` once with a stable key, a short summary and the concrete decisions. Continue independent work. Use `ask` if the current turn must wait for an answer. Never include secrets.
+>
+> 需要用户决定、但其他工作可以继续时，用稳定的事项标识、简短背景和具体问题调用一次 `request_attention`，然后继续独立工作。当前回合必须等答复时用 `ask`。不要写入秘密。
+
+参数、限流和隐私范围见[客户端接入](docs/client-integration.md)。
 
 ### OpenCode
 
@@ -261,6 +291,7 @@ Dashboard 管理员可在[插件页新建](#在插件页管理-endpoint) GitHub 
 | 迁回本人私聊 | `<唤醒词>whn token move <名称> private`，URL 和凭据不变 |
 | 轮换 Token 或 GitHub Secret | `<唤醒词>whn token rotate <名称>` |
 | 切换 OMP 卡片主题 | `<唤醒词>whn token theme <名称> <light或dark>` |
+| 暂停或恢复 | 私聊原 Bot 发送 `<唤醒词>whn token pause <名称>` 或 `<唤醒词>whn token resume <名称>`，保留原地址与凭据 |
 | 撤销 Endpoint | `<唤醒词>whn token revoke <名称>`，停用并保留名称和撤销时间 |
 | [永久删除](docs/command-reference.md#永久删除) | 所有者私聊原 Bot 发送 `<唤醒词>whn token delete <名称>`，直接删除并释放名称，无需先撤销，不再确认 |
 

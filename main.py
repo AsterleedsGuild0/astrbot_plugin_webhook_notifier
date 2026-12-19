@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import os
 import re
+import sqlite3
 import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -21,7 +22,7 @@ from astrbot.core.platform.message_type import MessageType
 from .core.delivery_status import DeliveryStatus
 from .core.endpoint_page import (
     PageError, change_endpoint, create_endpoint, delivery_history, endpoint_for_test, list_endpoints,
-    require_dashboard_admin, session_options,
+    mention_action, require_dashboard_admin, session_options,
 )
 from .core.endpoint_probe import describe_probe
 from .core.endpoint_sessions import SessionDirectory, SessionError, ambiguous_official_group
@@ -48,10 +49,12 @@ from .core.notification_policy import (
     MIN_COMPLETION_DURATION_MIN,
     normalize_min_completion_duration,
     normalize_notification_mode,
+    notification_defaults,
 )
 from .core.github import GitHubProviderAdapter
 from .core.github_avatar import GitHubAvatarCache
 from .core.github_ignore import IgnoreError, ignore_text, resolve_senders
+from .core.github_mentions import GitHubMentions
 from .core.omp import OmpProviderAdapter
 from .core.opencode import OpenCodeProviderAdapter
 from .core.markdown import MARKDOWN_EVENT, MarkdownProviderAdapter
@@ -153,6 +156,13 @@ def _command_positional_args_compat(handler: Any) -> Any:
     return handler
 
 
+class _QQGroupInteraction(filter.CustomFilter):
+    def filter(self, event: AstrMessageEvent, cfg: AstrBotConfig) -> bool:
+        # Never wake a sleeping group just to observe a member.
+        return (event.is_at_or_wake_command and event.get_platform_name() == "qq_official"
+                and event.session.message_type == MessageType.GROUP_MESSAGE)
+
+
 @register(
     "astrbot_plugin_webhook_notifier",
     "AsterleedsGuild0",
@@ -175,6 +185,7 @@ class WebhookNotifierPlugin(Star):
         self._registry: EndpointRegistry | None = None
         self._template_registry: TemplateRegistry | None = None
         self._github_avatars: GitHubAvatarCache | None = None
+        self._github_mentions: GitHubMentions | None = None
         self._sender: Sender | None = None
         self._server: WebhookServer | None = None
         self._server_lock = asyncio.Lock()
@@ -209,10 +220,12 @@ class WebhookNotifierPlugin(Star):
             logger.error(f"[WebhookNotifier] 模板 Registry 初始化失败: {e}")
 
         self._github_avatars = GitHubAvatarCache(data_dir)
+        self._github_mentions = GitHubMentions(self.context, data_dir)
         self._sender = Sender(
             self.context,
             bool(self.config.get("enable_private_notifications", False)),
             github_avatars=self._github_avatars,
+            github_mentions=self._github_mentions,
         )
 
         # 初始化服务器配置
@@ -220,8 +233,8 @@ class WebhookNotifierPlugin(Star):
             self.config  # type: ignore[arg-type]
         )
 
-        # 如果有任何 active endpoint，启动 HTTP 服务
-        if self._registry.count_deliverable() > 0:
+        # 暂停只关投递，重载后仍需校验请求并返回跳过回执。
+        if self._registry.count_deliverable(include_paused=True) > 0:
             await self._start_server()
         else:
             logger.info(
@@ -248,6 +261,8 @@ class WebhookNotifierPlugin(Star):
                 if self._server:
                     await self._server.stop()
         finally:
+            if self._github_mentions:
+                self._github_mentions.close()
             if self._github_avatars:
                 await self._github_avatars.close()
         logger.info("[WebhookNotifier] 插件已卸载")
@@ -310,6 +325,16 @@ class WebhookNotifierPlugin(Star):
                 return error_response("Endpoint 管理尚未就绪。", status_code=503)
             headers = {"Cache-Control": "no-store"}
             action = body.get("action")
+            if "policy" in body and action != "policy":
+                raise PageError("请在 OMP 入口详情中单独修改通知策略。")
+            if action in ("mention_list", "mention_lookup", "mention_save", "mention_delete"):
+                if not self._github_mentions:
+                    raise PageError("GitHub 群映射尚未就绪。", 503)
+                try:
+                    result = await mention_action(registry, self._github_mentions, authorize, body)
+                except (sqlite3.Error, OSError):
+                    raise PageError("群映射不可用，请检查插件数据目录。", 503) from None
+                return json_response(result, headers=headers)
             if action == "history":
                 return json_response(delivery_history(registry, body), headers=headers)
             if action == "test":
@@ -341,13 +366,18 @@ class WebhookNotifierPlugin(Star):
                 credential = await change_endpoint(
                     registry, self._sessions, authorize, self._resolve_github_senders, body,
                 )
+                if action == "pause" and self._server:
+                    self._server.discard_paused(body["path"])
                 if credential:
                     issued = {"path": body["path"], "credential": credential}
             base = self._base_url()
-            endpoints = await list_endpoints(registry, base["base_url"], self._sessions if action == "list" else None)
+            defaults = self._server.notification_defaults if self._server else notification_defaults(self.config)
+            endpoints = await list_endpoints(
+                registry, base["base_url"], self._sessions, defaults, include_profiles=action == "list",
+            )
             if action == "list":
                 authorize()
-            data = {**base, "endpoints": endpoints}
+            data = {**base, "endpoints": endpoints, "omp_defaults": defaults}
             if issued:
                 data["issued"] = issued
                 data["listening"] = bool(self._server and self._server.running)
@@ -544,6 +574,15 @@ class WebhookNotifierPlugin(Star):
         }
 
     # ─── 状态命令 ───────────────────────────────────────────
+
+    @filter.custom_filter(_QQGroupInteraction, False, priority=100)
+    async def remember_github_member(self, event: AstrMessageEvent) -> None:
+        """Observe an already-addressed official group, even if no reply will be sent."""
+        if self._registry and self._github_mentions:
+            try:
+                self._github_mentions.remember(event, self._registry)
+            except (sqlite3.Error, OSError):
+                logger.warning("[WebhookNotifier] 无法保存 GitHub 群互动成员。")
 
     @filter.after_message_sent()
     async def remember_session(self, event: AstrMessageEvent) -> None:
@@ -1042,7 +1081,7 @@ class WebhookNotifierPlugin(Star):
                 f"provider={rec.provider} | "
                 + (f"theme={rec.theme} | " if rec.provider == THEMED_PROVIDER else "")
                 + f"Endpoint Path={rec.path} | "
-                f"status={rec.status} | "
+                f"status={rec.status}{'（已暂停）' if rec.paused else ''} | "
                 f"targets={target_names} ({len(rec.targets)}) | "
                 f"created={rec.created_at[:19]}"
             )
@@ -1177,6 +1216,8 @@ class WebhookNotifierPlugin(Star):
             return DeliveryStatus("skipped", "test_revoked")
         if record.status != EndpointStatus.ACTIVE.value or not record.token_hash:
             return DeliveryStatus("skipped", "test_inactive")
+        if record.paused:
+            return DeliveryStatus("skipped", "endpoint_paused")
         server = self._server
         if not self._enabled or not server or not server.running:
             return DeliveryStatus("failed", "test_unavailable")
@@ -1227,6 +1268,8 @@ class WebhookNotifierPlugin(Star):
                 f"  {commands.short} token new group current [名称]  (qq_official)\n"
                 f"  {commands.short} token verify <request_id> <code>\n"
                 f"  {commands.short} token list\n"
+                f"  {commands.short} token pause <名称>\n"
+                f"  {commands.short} token resume <名称>\n"
                 f"  {commands.short} token ignore <名称> <add|remove|list|clear> [账号 ...]  (github)\n"
                 f"  {commands.short} token rename <原名称> <新名称>\n"
                 f"  {commands.short} token move <名称> group <数字群号|current>\n"
@@ -1245,13 +1288,16 @@ class WebhookNotifierPlugin(Star):
                 "GitHub：创建时可重复加 --ignore-sender <用户名或 id:数字>。之后在原 Bot 单聊管理。\n"
                 "用户名是主页里的 login，不是显示名。查询失败可用 id:数字（见投递记录 sender.id）。\n"
                 "按保存的用户名或 id:数字 移除；旧规则用 remove login:<登录名>。\n"
-                "revoke 停用并保留名称和撤销时间；delete 直接永久删除并释放名称，不再确认。"
+                "pause 暂停通知，保留 URL 和凭据；resume 恢复，不补发。\n"
+                "revoke 使凭据失效且不可恢复，保留名称和撤销时间；delete 直接永久删除并释放名称，不再确认。"
             )
 
         action = args[0].lower()
 
         if action == "new":
             return await self._handle_token_new(event, args[1:], commands)
+        elif action in ("pause", "resume"):
+            return self._handle_token_pause(event, action, args[1:], commands)
         elif action == "rename":
             return self._handle_token_rename(event, args[1:], commands)
         elif action == "move":
@@ -1628,6 +1674,38 @@ class WebhookNotifierPlugin(Star):
             == f"{event.get_platform_id()}:FriendMessage:{openid}"
         )
 
+    def _handle_token_pause(
+        self, event: AstrMessageEvent, action: str, args: list[str], commands: _CommandRoots,
+    ) -> str:
+        if not self._is_private(event):
+            return "暂停和恢复必须由所有者在原 Bot 私聊中执行。"
+        adapter = self._get_adapter_kind(event)
+        if adapter == "qq_official" and not self._is_qq_c2c(event):
+            return "请在 QQ 官方 Bot 单聊（C2C）中操作，不支持频道私信。"
+        if adapter not in ("aiocqhttp", "qq_official"):
+            return "当前平台不支持暂停和恢复。"
+        if len(args) != 1:
+            return f"用法: {commands.short} token {action} <名称>"
+        registry = self._ensure_registry()
+        if not registry:
+            return "Registry 未初始化，请检查日志。"
+        try:
+            path = registry.set_paused(
+                event.get_platform_id(), event.get_sender_id(), args[0], paused=action == "pause",
+            )
+        except RegistryConflictError as exc:
+            return str(exc)
+        except RegistryPersistenceError:
+            return "保存失败，入口状态不变，请稍后重试。"
+        if action == "pause":
+            if self._server:
+                self._server.discard_paused(path)
+            return (
+                "通知已暂停，URL 和凭据不变。已提交给平台的消息无法撤回。\n"
+                f"恢复请发送：{commands.short} token resume {args[0]}"
+            )
+        return "通知已恢复，只处理新事件，不补发暂停期间的通知。"
+
     def _handle_token_rename(
         self, event: AstrMessageEvent, args: list[str], commands: _CommandRoots
     ) -> str:
@@ -1699,7 +1777,7 @@ class WebhookNotifierPlugin(Star):
         return (
             f"{instruction}。请在 10 分钟内使用目标群的唤醒词执行：\n"
             f"{commands.short} token verify {request_id} {code}\n"
-            "验证前继续投递到原会话，验证通过即换绑，URL 和凭据不变。"
+            "验证前仍绑定原会话，验证通过即换绑，URL、凭据和暂停状态不变。"
         )
 
     async def _handle_token_verify(
@@ -1855,12 +1933,12 @@ class WebhookNotifierPlugin(Star):
             ):
                 ignored = f"   忽略账号: {ignore_text(rec)}\n"
             lines.append(
-                f"{status_emoji} {rec.name}\n"
+                f"{'' if rec.paused else status_emoji + ' '}{rec.name}\n"
                 f"   Provider: {rec.provider}\n"
                 f"{ignored}"
                 f"{self._theme_line(rec, indent='   ')}"
                 f"   Endpoint Path: {rec.path}\n"
-                f"   状态: {rec.status}\n"
+                f"   状态: {'已暂停' if rec.paused else rec.status}\n"
                 f"   目标: {targets_str}\n"
                 f"   创建: {rec.created_at[:19]}\n"
             )

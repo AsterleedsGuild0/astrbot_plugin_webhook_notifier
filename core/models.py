@@ -64,6 +64,9 @@ class EndpointRecord:
     ignore_senders: list[str] = field(default_factory=list)
     # Optional v3 labels for id: rules, never used to match an incoming event.
     ignore_sender_logins: dict[str, str] = field(default_factory=dict)
+    paused: bool = False
+    # 仅保存 OMP 入口的显式选择，缺失项在投递时继承。
+    policy: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,8 @@ class NormalizedEvent:
     received_at: str = ""
     # 单次图片消息的图外预览，不传给卡片模板。
     show_caption: bool = True
+    # OMP 主会话自身累计估算费用，缺失时不注入模板。
+    session_cost_usd: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         result = {
@@ -128,6 +133,8 @@ class NormalizedEvent:
             "links": self.links,
             "raw": self.raw,
         }
+        if self.session_cost_usd is not None:
+            result["session_cost_usd"] = self.session_cost_usd
         if self.model_variant is not None:
             result["model_variant"] = self.model_variant
         if self.subagent_timeline is not None:

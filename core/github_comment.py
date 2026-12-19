@@ -7,9 +7,12 @@ from urllib.parse import urlsplit
 
 # 未识别的方括号和尖括号只作文字显示，包括嵌套标记、HTML 和引用式链接。
 _LITERAL = str.maketrans("[]<>", "［］＜＞")
+# One shared link grammar. Neither a label nor a destination can scan through
+# another '[': a run of incomplete links must cost only one pass.
+_LINK = r"(?P<image>!)?\[(?P<label>[^\[\]]*)\]\((?P<url>(?:[^()\[\]]|\([^()\[\]]*\))*)\)"
 _INLINE = re.compile(
     r"`(?P<code>[^`]+)`"
-    r"|(?P<image>!)?\[(?P<label>[^\[\]]*)\]\((?P<url>(?:[^()]|\([^()]*\))*)\)"
+    rf"|{_LINK}"
     r"|<(?P<auto>https?://[^<>\s]+)>"
     r"|<img\b(?P<attrs>[^<>]*)>",
     re.IGNORECASE,
@@ -17,6 +20,102 @@ _INLINE = re.compile(
 _ALT = re.compile(r'''\balt\s*=\s*(["'])(.*?)\1''', re.IGNORECASE)
 _DESTINATION = re.compile(r'''(?:<([^<>]+)>|(\S+?))(?:\s+(?:"[^"]*"|'[^']*'))?''')
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)")
+
+
+# Match complete personal logins, never a prefix of a team, bot, email or URL.
+_MENTION_TOKEN = re.compile(
+    r"(?P<ticks>`+)|(?P<comment><!--)|<(?P<block>pre|code|blockquote)\b[^<>]*>"
+    rf"|<[^<>]*>|https?://\S+|{_LINK}"
+    r"|(?<![a-z0-9_@/\\])@(?P<login>[a-z0-9][a-z0-9_-]{0,38})"
+    r"(?![a-z0-9_/-]|\[bot\]|\.[a-z0-9])",
+    re.ASCII | re.IGNORECASE,
+)
+
+
+_MENTION_CLOSE = re.compile(r"`+|-->|</(?:pre|code|blockquote)>", re.IGNORECASE)
+_LIST_ITEM = re.compile(r" {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+")
+_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+
+
+def _list_indent(line: str) -> int:
+    offset = 0
+    while marker := _LIST_ITEM.match(line, offset):
+        offset = marker.end()
+    return offset
+
+
+def _closes_fence(line: str, fence: str, indent: int) -> bool:
+    if indent and line[:indent].isspace():
+        line = line[indent:]
+    marker = _FENCE.match(line)
+    return bool(marker and marker[1].startswith(fence) and not marker[2].strip())
+
+
+def _personal_logins(body: str) -> dict[str, None]:
+    names = {}
+    if "@" not in body:
+        return names
+    fence = closing = ""
+    indent = 0
+    quoted = False
+    for line in body.splitlines():
+        if fence:
+            if _closes_fence(line, fence, indent):
+                fence = ""
+            continue
+        if not closing:
+            if not line.strip():
+                quoted = False
+                continue
+            indent = _list_indent(line)
+            content = line[indent:]
+            if content.lstrip().startswith(">"):
+                quoted = True
+                continue
+            marker = _FENCE.match(content)
+            # A new list, heading or fence interrupts lazy paragraph continuation.
+            if indent or marker or _HEADING.match(line):
+                quoted = False
+            if quoted or line.startswith(("    ", "\t")):
+                continue
+            if marker:
+                fence = marker[1]
+                continue
+        start = 0
+        while start < len(line):
+            if closing:
+                end = next((m for m in _MENTION_CLOSE.finditer(line, start) if m[0].lower() == closing), None)
+                if not end:
+                    break
+                start = end.end()
+                closing = ""
+            match = _MENTION_TOKEN.search(line, start)
+            if not match:
+                break
+            start = match.end()
+            if match["login"]:
+                names[match["login"].lower()] = None
+            elif match["ticks"]:
+                closing = match["ticks"]
+            elif match["comment"]:
+                closing = "-->"
+            elif match["block"]:
+                closing = f"</{match['block'].lower()}>"
+    return names
+
+
+def added_mentions(body: object, action: str, changes: object) -> tuple[str, ...]:
+    if not isinstance(body, str):
+        return ()
+    current = _personal_logins(body)
+    if action == "edited":
+        changed = changes.get("body") if isinstance(changes, dict) else None
+        before = changed.get("from") if isinstance(changed, dict) else None
+        if not isinstance(before, str):
+            return ()
+        for old in _personal_logins(before):
+            current.pop(old, None)
+    return tuple(current)
 
 
 def _link(label: str, url: str, plain: bool) -> str:
@@ -46,8 +145,23 @@ def _link(label: str, url: str, plain: bool) -> str:
     return f"[{label or parsed.hostname}]({target})"
 
 
+# Preserve bare URLs too. Markdown destinations never pass through this function.
+_QQ_ESCAPE = str.maketrans("<@", "＜＠")
+_QQ_SYNTAX = re.compile(
+    r"https?://[^\s<>]+|<(?=qqbot-at-|@)|(?<![\w./@-])@(?=everyone(?![\w/-]|\.\w))",
+    re.ASCII | re.IGNORECASE,
+)
+
+
+def neutralize_tags(text: str) -> str:
+    if "@" not in text and "<" not in text:
+        return text
+    return _QQ_SYNTAX.sub(lambda m: m[0].translate(_QQ_ESCAPE) if len(m[0]) == 1 else m[0], text)
+
+
 def _literal(text: str, plain: bool) -> str:
     # 纯文本不解析 Markdown，保留可复制的下标、泛型及比较运算符。
+    text = neutralize_tags(text)
     return text if plain else text.translate(_LITERAL)
 
 
@@ -77,13 +191,16 @@ def comment_text(body: str, *, plain: bool, truncate: bool) -> str:
     """保留段落、列表、加粗及引用；代码中的链接和图片语法不生效。"""
     lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     fence = ""
+    indent = 0
     for index, line in enumerate(lines):
-        marker = _FENCE.match(line)
-        if marker and not fence:
+        if not fence:
+            indent = _list_indent(line)
+        if fence:
+            if _closes_fence(line, fence, indent):
+                fence = ""
+        elif marker := _FENCE.match(line[indent:]):
             fence = marker[1]
-        elif marker and marker[1].startswith(fence) and not marker[2].strip():
-            fence = ""
-        elif not fence:
+        else:
             prefix = re.match(r"[ \t]*(?:>[ \t]*)*", line)[0]
             text = line[len(prefix):]
             if text.startswith(("* ", "+ ")):

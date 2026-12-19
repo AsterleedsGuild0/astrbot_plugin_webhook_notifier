@@ -21,7 +21,8 @@ from yarl import URL
 
 from .github import GitHubEvent
 from .github_avatar import GitHubAvatarCache
-from .github_comment import comment_text
+from .github_comment import comment_text, neutralize_tags
+from .github_mentions import GitHubMentions
 from .models import NormalizedEvent, TargetAlias
 
 _API = "https://api.bot.qq.com"
@@ -112,16 +113,15 @@ def _message(event: NormalizedEvent, *, text: bool, image: str | None) -> dict:
     if image is None:
         lines = [event.title, event.summary]
         lines.extend(f"{field['label']}：{field['value']}" for field in event.fields)
+        content = neutralize_tags("\n".join(filter(None, lines)))
         if text:
+            parts = [content]
             if comment:
-                lines.append(f"评论：{comment}")
-            lines.extend(f"{link['label']}：{link['url']}" for link in event.links)
-            return {"msg_type": 0, "content": "\n".join(filter(None, lines))}
+                parts.append(f"评论：{comment}")
+            parts.extend(f"{link['label']}：{link['url']}" for link in event.links)
+            return {"msg_type": 0, "content": "\n".join(parts)}
         # 标题、作者和路径不作为 Markdown 解析；正文单独重建安全链接。
-        content = "\n".join(filter(None, lines)).translate(
-            str.maketrans("[]<>", "［］＜＞")
-        )
-        markdown = {"content": content}
+        markdown = {"content": content.translate(str.maketrans("[]<>", "［］＜＞"))}
     else:
         markdown = {"content": image, "force_verify_image_resource": True}
     if comment:
@@ -337,6 +337,7 @@ class QQDelivery:
         fallback_to_text: bool,
         avatars: GitHubAvatarCache | None,
         *, on_attempt: Callable[[], None] | None = None,
+        mentions: GitHubMentions | None = None,
     ) -> list[dict]:
         results: list[dict] = []
         ready: list[tuple[TargetAlias, str, float]] = []
@@ -406,16 +407,23 @@ class QQDelivery:
                         )
                         return results
             body = _message(event, text=render is None, image=image)
+            resolved = {}
+            if mentions and isinstance(event, GitHubEvent) and event.mention_logins:
+                resolved = await mentions.resolve(event, (target for target, _, _ in ready), native="markdown" in body)
             for target, resource, expires in ready:
                 scene = "group" if resource.startswith("/v2/groups/") else "private"
                 details = f"{context} scene={scene} msg_type={body['msg_type']}"
                 try:
                     await self._relationship(target, resource, expires)
                     self._check(target)
+                    message = body
+                    if resolved and mentions and (tags := mentions.claim(target.umo, resolved)):
+                        markdown = body["markdown"]
+                        message = {**body, "markdown": {**markdown, "content": tags + "\n\n" + markdown["content"]}}
                     if on_attempt:
                         on_attempt()
                     response = await self._request_ready(
-                        "POST", resource + "/messages", body
+                        "POST", resource + "/messages", message
                     )
                     if not isinstance(response.get("id"), str) or not response["id"].strip():
                         raise QQError()

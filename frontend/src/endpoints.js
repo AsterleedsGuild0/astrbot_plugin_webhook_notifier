@@ -1,9 +1,14 @@
 import './endpoints.css'
 import { connectBridge } from './api'
 import { endpointEditor } from './endpoint-form'
+import { element, button } from './endpoint-controls'
+import { accessGuide } from './endpoint-access'
+import { policySection } from './endpoint-policy'
+import { mentionsSection } from './endpoint-mentions'
 import { recipient, recipientLabel, refreshAvatars } from './recipient'
 
-const states = { '': '全部', active: '已启用', pending_verification: '待验证', revoked: '已撤销', expired: '已过期' }
+const states = { '': '全部', active: '已启用', paused: '已暂停', pending_verification: '待验证', revoked: '已撤销', expired: '已过期' }
+const statusOf = row => row.status === 'active' && row.paused ? 'paused' : row.status
 const providers = { github: 'GitHub', omp: 'OMP', opencode: 'OpenCode', markdown: 'Markdown' }
 const results = {
   none: '暂无记录', queued: '已入队', processing: '处理中', submitted: '已交给 AstrBot',
@@ -17,20 +22,6 @@ const result = row => row.delivery?.state ?? 'none'
 const timestamp = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 })
-
-function element(tag, cls, ...children) {
-  const node = document.createElement(tag)
-  node.className = cls
-  node.append(...children)
-  return node
-}
-
-function button(text, click, cls = '') {
-  const node = element('button', cls, text)
-  node.type = 'button'
-  node.addEventListener('click', click)
-  return node
-}
 
 function options(select, entries) {
   const current = select.value
@@ -191,6 +182,7 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       if (action === 'delete') panes.classList.remove('reading')
       if (issued) selected = issued.path
       if (action === 'move') selected = params.path
+      if (state && (action === 'pause' || action === 'resume')) state = action === 'pause' ? 'paused' : 'active'
       if (['create', 'move', 'rename'].includes(action)) clearFilters()
       else render()
       if (issued || action === 'move') {
@@ -241,7 +233,8 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
 
   function renderRow(row) {
     const sub = element('small', '', providers[row.provider] ?? row.provider)
-    if (row.status !== 'active') sub.append(` · ${states[row.status]}`)
+    const status = statusOf(row)
+    if (status !== 'active') sub.append(element('span', `ep-${status}`, ` · ${states[status]}`))
     const open = button(element('span', '', element('strong', '', row.name), sub), () => select(row), 'ep-open')
     const route = element('span', 'ep-route', ...row.targets.map(recipient))
     if (!row.targets.length) route.append(element('strong', '', target(row)))
@@ -265,7 +258,7 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
     const matches = data.endpoints.filter(e => (!provider.value || e.provider === provider.value)
       && (!outcomeFilter.value || result(e) === outcomeFilter.value) && label(e).toLowerCase().includes(text))
     const scoped = matches.filter(e => !bot.value || e.bot === bot.value)
-    const rows = scoped.filter(e => !state || e.status === state)
+    const rows = scoped.filter(e => !state || statusOf(e) === state)
     $('count').textContent = `${rows.length} 条`
     $('bots').replaceChildren(element('small', '', 'Bot 实例'), ...Array.from(bot.options, option => {
       const node = button(option.text, () => { bot.value = option.value; render() })
@@ -274,7 +267,7 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       return node
     }))
     $('tabs').replaceChildren(...Object.entries(states).map(([key, title]) => {
-      const count = scoped.filter(e => !key || key === e.status).length
+      const count = scoped.filter(e => !key || key === statusOf(e)).length
       const node = button(`${title} ${count}`, () => { state = key; render() })
       node.setAttribute('aria-pressed', String(state === key))
       return node
@@ -309,7 +302,8 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       status.replaceChildren(message)
       send.focus({ preventScroll: true })
     }, 'button button-secondary')
-    const hint = element('p', '', `向上方${row.targets.length > 1 ? '全部' : ''}会话发送示例，不验证外部 Webhook。`)
+    const example = row.provider === 'omp' ? '60 秒成功主任务，受本入口策略限制' : '示例'
+    const hint = element('p', '', `向上方${row.targets.length > 1 ? '全部' : ''}会话发送${example}，不验证外部 Webhook。`)
     return element('section', '', element('div', 'ep-between', hint, send), status)
   }
 
@@ -322,7 +316,8 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
     })
     const mobileNav = element('div', 'ep-mobile ep-between', back,
       button('刷新', () => request('list', {}, '已刷新')))
-    const title = element('div', 'ep-between', element('h2', '', row.name, element('small', `ep-badge ep-${row.status}`, states[row.status])))
+    const status = statusOf(row)
+    const title = element('div', 'ep-between', element('h2', '', row.name, element('small', `ep-badge ep-${status}`, states[status])))
     const header = element('section', '', title,
       element('p', '', `${row.bot} · ${providers[row.provider] ?? row.provider} · 所有者：${row.owner}`),
       ...row.targets.map(recipient))
@@ -345,8 +340,22 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       if (row.credential_unclaimed) header.append(element('p', 'ep-warning',
         `尚未领取凭据，请所有者私聊原 Bot 执行 whn token rotate ${row.name}`))
     } else header.append(element('p', '', row.status === 'pending_verification' ? '群验证通过后才能使用此入口。' : '原地址已失效，名称仍被占用。'))
+    if (row.url && Object.hasOwn(providers, row.provider)) header.append(accessGuide(row, data.configured, copyText))
+    if (can('pause') || can('resume')) {
+      const paused = status === 'paused'
+      const tip = paused ? '暂停期间的通知已跳过，恢复后不补发。' : '暂停只停止投递，地址和凭据保留。'
+      const toggle = button(paused ? '恢复投递' : '暂停投递', () => request(paused ? 'resume' : 'pause',
+        { path: row.path, revision: row.revision }, paused ? '已恢复投递，仅发送新通知' : '已暂停投递，恢复后不补发'),
+      'button button-secondary')
+      const controls = element('div', 'ep-between', element('p', paused ? 'ep-warning' : '', tip), toggle)
+      detail.append(element('section', 'ep-delivery-toggle', controls))
+    }
     if (can('test')) detail.append(testNotification(row))
     detail.append(deliverySection(row, bridge, hideEndpoints))
+    if (can('policy')) detail.append(policySection(row, data.omp_defaults, policy => request('policy',
+      { path: row.path, revision: row.revision, policy }, Object.keys(policy).length ? '此入口的通知策略已保存' : '已恢复全局通知策略')))
+    if (row.targets.some(item => item.mentions)) detail.append(mentionsSection(row,
+      body => bridge.apiPost('endpoints', body), hideEndpoints))
     if (row.ignored) {
       const list = element('section', '', element('h3', '', `GitHub 忽略名单 · ${row.ignored.length}`),
         element('p', '', '只影响当前 Endpoint。新增用户名将解析为数字 ID，账号改名后仍有效。'))

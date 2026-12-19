@@ -1,13 +1,13 @@
 """Pure notification filtering policy.
 
-The policy intentionally knows nothing about providers, renderers, targets, or
-transport.  It only decides whether a normalized event should continue to the
-delivery pipeline.
+Only normalized event fields and configured preferences participate here.
+Rendering, targets and platform permissions are separate delivery checks.
 """
 
 from __future__ import annotations
 
 import enum
+from collections.abc import Mapping
 from typing import Any, Final
 
 from astrbot.api import logger
@@ -95,7 +95,7 @@ def should_filter_by_duration(
 
 
 class NotificationMode(str, enum.Enum):
-    """Supported global notification modes."""
+    """Supported notification modes."""
 
     FOCUSED = "focused"
     ALL = "all"
@@ -128,6 +128,44 @@ def normalize_notification_mode(value: Any = _MISSING) -> str:
     if value == NotificationMode.ALL.value:
         return NotificationMode.ALL.value
     return NotificationMode.ALL.value
+
+
+OMP_NOTIFICATION_TYPES: Final = ("completed", "failed", "action_required", "aborted", "unknown")
+
+
+def notification_defaults(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Resolve the same defaults for delivery and the Dashboard, even before startup."""
+    return {
+        "notification_mode": normalize_notification_mode(config.get("notification_mode", _MISSING)),
+        "min_completion_duration_seconds": normalize_min_completion_duration(
+            config.get("min_completion_duration_seconds")
+        ),
+        "types": list(OMP_NOTIFICATION_TYPES),
+    }
+
+
+def validate_omp_policy(policy: Any) -> None:
+    """Reject invalid overrides rather than silently changing which messages get sent."""
+    if not isinstance(policy, dict) or policy.keys() - {
+        "notification_mode", "min_completion_duration_seconds", "types",
+    }:
+        raise ValueError("通知策略只能设置通知类型、降噪模式和最短完成时长。")
+    if "notification_mode" in policy and policy["notification_mode"] not in (
+        NotificationMode.FOCUSED.value, NotificationMode.ALL.value,
+    ):
+        raise ValueError("降噪模式只能是 focused 或 all。")
+    if "min_completion_duration_seconds" in policy:
+        seconds = policy["min_completion_duration_seconds"]
+        if type(seconds) is not int or not MIN_COMPLETION_DURATION_MIN <= seconds <= MIN_COMPLETION_DURATION_MAX:
+            raise ValueError("最短完成时长必须是 0 到 3600 之间的整数秒。")
+    if "types" in policy:
+        types = policy["types"]
+        if not isinstance(types, list) or not all(item in OMP_NOTIFICATION_TYPES for item in types):
+            raise ValueError("请选择有效的 OMP 通知类型。")
+        if not types:
+            raise ValueError("请至少选择一种通知类型。要停收所有通知，请暂停入口。")
+        if len(set(types)) != len(types):
+            raise ValueError("通知类型不能重复。")
 
 
 def should_notify(
@@ -166,6 +204,9 @@ __all__ = [
     "MIN_COMPLETION_DURATION_MAX",
     "NotificationMode",
     "SessionScope",
+    "OMP_NOTIFICATION_TYPES",
+    "notification_defaults",
+    "validate_omp_policy",
     "normalize_notification_mode",
     "normalize_min_completion_duration",
     "should_filter_by_duration",

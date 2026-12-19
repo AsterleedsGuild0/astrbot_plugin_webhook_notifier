@@ -1,6 +1,6 @@
 /** 出站内容的公共清洗与匿名化：只产出白名单字段需要的有界文本。 */
 import { createHmac, randomBytes } from "node:crypto";
-import type { AskOption, AskQuestion, InteractionDetail } from "./wire.ts";
+import type { AskOption, AskQuestion, Attention, InteractionDetail } from "./wire.ts";
 
 // 两代宿主表单解析器共同提供的字段；不依赖已迁移的宿主类型路径。
 type FormSpan = { text: string };
@@ -45,7 +45,7 @@ const salt = randomBytes(32);
 
 export function ref(): string { return randomBytes(16).toString("hex"); }
 export function anonymous(value: string): string { return createHmac("sha256", salt).update(value).digest("hex").slice(0, 32); }
-export const ABSOLUTE_OR_URL = /(?:^|\s|\/)(?:[A-Za-z]:[\\/]|[~\\/])|https?:\/\//;
+export const ABSOLUTE_OR_URL = /(?:^|\s|\/)(?:[A-Za-z]:[\\/]|[~\\/])|[`"'“‘「『](?:[A-Za-z]:[\\/]|~[\\/]|[\\/])|https?:\/\//;
 /**
  * 名称与交互内容的公共清洗：去控制字符、压缩空白；URL 和绝对／用户目录路径整段替换为 …，
  * 相对路径（如 `core/omp.py`）保留。模型名不做替换，含路径即舍弃。
@@ -53,10 +53,38 @@ export const ABSOLUTE_OR_URL = /(?:^|\s|\/)(?:[A-Za-z]:[\\/]|[~\\/])|https?:\/\/
 export function text(value: unknown, limit = 96, model = false): string | undefined {
   if (typeof value !== "string") return;
   let clean = value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
-  if (!model) clean = clean.replace(/https?:\/\/\S+/g, "…").replace(/(^|\s)(?:[A-Za-z]:[\\/]|~[\\/]|[\\/])\S*/g, "$1…").trim();
+  if (!model) clean = clean
+    // 引号或行内代码中的路径可能含空格，先按整段替换，保留后面的正文与相对路径。
+    .replace(/([`"'])(?:[A-Za-z]:[\\/]|~[\\/]|[\\/]).*?\1|[“‘「『](?:[A-Za-z]:[\\/]|~[\\/]|[\\/])[^“‘「『”’」』]*[”’」』]/gu, "…")
+    .replace(/https?:\/\/\S+/g, "…").replace(/(^|\s)(?:[A-Za-z]:[\\/]|~[\\/]|[\\/])\S*/g, "$1…").trim();
   if (!clean || /^[…\s]+$/.test(clean) || ABSOLUTE_OR_URL.test(clean)) return;
   return Array.from(clean).slice(0, limit).join("").trim() || undefined;
 }
+export type AttentionInput = Pick<Attention, "urgency" | "blocksProgress"> & { key: string; summary: string; decisions: string[] };
+
+function bounded(value: unknown, max: number): value is string {
+  return typeof value === "string" && value.length <= 2 * max && !!value.trim() && Array.from(value).length <= max;
+}
+
+export function validAttention(input: unknown): input is AttentionInput {
+  if (!input || typeof input !== "object") return false;
+  const { key, summary, decisions, urgency, blocksProgress } = input as AttentionInput;
+  return bounded(key, 64) && bounded(summary, 200)
+    && Array.isArray(decisions) && decisions.length >= 1 && decisions.length <= 8 && decisions.every(item => bounded(item, 200))
+    && (urgency === "normal" || urgency === "urgent") && typeof blocksProgress === "boolean" && Object.keys(input).length === 5;
+}
+
+/** 清洗后缺任何一项则整条只发计数，避免摘要与实际事项不匹配。 */
+export function attentionDetail(input: AttentionInput, mode: "strict" | "summary"): Attention {
+  const { urgency, blocksProgress } = input;
+  const minimal = { urgency, blocksProgress, decisionCount: input.decisions.length };
+  if (mode === "strict") return minimal;
+  const summary = text(input.summary, 200);
+  if (!summary) return minimal;
+  const decisions = input.decisions.map(item => text(item, 200));
+  return decisions.every(item => item !== undefined) ? { ...minimal, summary, decisions } : minimal;
+}
+
 /** ask 与 OpenCode 问题卡一致：兼容 OMP < 18.18.3 的 questions[] 与 >= 18.18.3 的 HTML 表单；最多 4 题、每题 8 个选项，不读取答案。 */
 export function askDetail(input: unknown): InteractionDetail | undefined {
   if (typeof input !== "object" || input === null) return;

@@ -6,6 +6,8 @@
 
 版本号与文档表示源码契约，远端发布完成状态以 [GitHub Releases](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/releases) 及对应 Actions run 为准。已发布 tag/asset 不覆盖、不重写；线上部署另行验收。
 
+**含新版 OMP 提醒、累计费用和入口控制的测试包**：先升级并重载服务端，再更新 OMP 扩展。暂停或设置独立通知策略会写入 Registry v4，旧版不能直接回装。请先按[备份与回装步骤](security-and-operations.md#github-secret-与备份)解除这些设置。群提及映射另存于 `github_mentions.sqlite3`，不在 Registry 内。
+
 ## OMP V2 测试包与切换门禁
 
 OMP V2 随 `v2.1.0` 发布，原生 OMP 与线上测试私聊的验收结果见 [OMP V2 验收记录](omp-v2-acceptance.md#原生-omp-验收)；下方 v2.0.0 的历史部署证明不作为本次验收。开发维护源与真实自动加载入口保持隔离，切换真实客户端与恢复同步器需另行决定。

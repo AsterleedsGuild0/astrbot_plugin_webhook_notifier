@@ -2,8 +2,8 @@
 import type { Outbound } from "./wire.ts";
 import { text } from "./sanitize.ts";
 
-/** actionContent：待处理提醒是否附带交互内容摘要（ask 题干与选项、计划标题、审批工具名）；strict 只发类别。 */
-export type Config = { url: string; token: string; timeout: number; instance?: string; actionContent: "summary" | "strict" };
+/** actionContent 同时控制交互和主动提醒是否携带内容摘要。 */
+export type Config = { url: string; token: string; timeout: number; instance?: string; actionContent: "summary" | "strict"; attention: boolean };
 export type Job = { payload: Outbound; config: Config; live: () => boolean; log: Log };
 export type Log = (category: string, id?: string, status?: number, attempt?: number) => void;
 export type Result = "delivered" | "policy_skipped" | "partial_delivery" | "partial_failure" | "replayed" | "permanent_error" | "transient_error" | "transport_unknown" | "unknown";
@@ -33,7 +33,11 @@ export function configuration(log: Log): Config | undefined {
     // 默认 summary 与 v2.1.0 行为一致；无法识别的取值按更保守的 strict 处理。
     const mode = process.env.OMP_SESSION_WEBHOOK_ACTION_CONTENT?.trim().toLowerCase() || "summary";
     if (mode !== "summary" && mode !== "strict") log("action_content_invalid");
-    return { url: url.href, token, timeout, instance: text(process.env.OMP_SESSION_WEBHOOK_INSTANCE), actionContent: mode === "summary" ? "summary" : "strict" };
+    return {
+      url: url.href, token, timeout, instance: text(process.env.OMP_SESSION_WEBHOOK_INSTANCE),
+      actionContent: mode === "summary" ? "summary" : "strict",
+      attention: process.env.OMP_SESSION_WEBHOOK_ATTENTION?.trim() === "1",
+    };
   } catch { log("configuration_invalid"); }
 }
 
@@ -75,11 +79,12 @@ export function schedulePump(): void {
   pumpScheduled = true;
   setTimeout(() => { pumpScheduled = false; pump(); }, 0);
 }
-export function enqueue(job: Job): void {
-  if (!job.live()) return;
-  if (queue.length + sending >= MAX_QUEUE) { job.log("queue_capacity", job.payload.id); return; }
+export function enqueue(job: Job): boolean {
+  if (!job.live()) return false;
+  if (queue.length + sending >= MAX_QUEUE) { job.log("queue_capacity", job.payload.id); return false; }
   queue.push(job);
   schedulePump();
+  return true;
 }
 export function pump(): void {
   while (sending < 2 && queue.length) {

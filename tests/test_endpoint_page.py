@@ -78,7 +78,7 @@ async def test_requires_current_signed_dashboard_login_not_scope_or_claimed_role
         request.username = principal
         await page(status=403, username="operator", admin=True)
         await page("delete", row, status=403, owner="person", admin=True)
-        for action in ("sessions", "create", "move", "rotate"):
+        for action in ("sessions", "create", "move", "rotate", "pause", "resume"):
             await page(action, row, status=403, admin=True)
     request.username = "operator"
     for invalid in (
@@ -110,7 +110,11 @@ async def test_api_key_direct_calls_cannot_read_lookup_or_write_even_with_login_
         ({"X-API-Key": "synthetic"}, {}), ({}, {"api_key": "synthetic"}), ({}, {"key": "synthetic"}),
     ):
         request.headers, request.query = headers, query
-        for action in ("list", "history", "sessions", "create", "move", "rotate", "rename", "add", "remove", "theme", "revoke", "delete"):
+        for action in (
+            "list", "history", "sessions", "create", "move", "rotate", "rename", "add", "remove",
+            "theme", "policy", "pause", "resume", "revoke", "delete",
+            "mention_list", "mention_lookup", "mention_save", "mention_delete",
+        ):
             await page(action, row, value="author", status=403, username="operator", admin=True)
     request.headers, request.query = {}, {}
     request.username = "api_key:operator"
@@ -476,7 +480,9 @@ async def test_old_waiter_reacquiring_claim_cannot_publish_to_new_group(whn, gro
     finally:
         group.http.resume.set()
         results = await asyncio.gather(owner, waiter)
-    assert all(r["data"]["send_results"][0]["error"] == "qq_preparation_failed" for r in results)
+    assert results[0]["data"]["send_results"][0]["error"] == "qq_preparation_failed"
+    assert results[1]["data"]["skip_reason"] == "endpoint_changed"
+    assert results[1]["data"]["rendered"] is False
     assert (await page())["endpoints"][0]["delivery"] == current
 
 

@@ -31,6 +31,7 @@ from .models import (
     EndpointStatus,
     TargetAlias,
 )
+from .notification_policy import validate_omp_policy
 from .providers import DEFAULT_PROVIDER
 from .security import (
     TOKEN_HASH_ALGORITHM,
@@ -46,6 +47,7 @@ from .security import (
 REGISTRY_FILENAME = "webhook_tokens.json"
 REGISTRY_VERSION = 2
 GITHUB_REGISTRY_VERSION = 3
+OPTIONAL_SETTINGS_VERSION = 4
 PENDING_EXPIRY_SECONDS = 600
 MANAGED = "managed"
 # Reserved outside the numeric OneBot and QQ OpenID namespaces.
@@ -169,6 +171,19 @@ def _platform_from_targets(targets: list[TargetAlias]) -> str | None:
     return next(iter(platforms)) if len(platforms) == 1 else None
 
 
+def supports_omp_policy(record: EndpointRecord) -> bool:
+    return (
+        record.management_state == MANAGED
+        and record.provider == "omp"
+        and record.status == EndpointStatus.ACTIVE.value
+    )
+
+
+def active_github(record: EndpointRecord) -> bool:
+    return (record.provider == "github" and record.status == EndpointStatus.ACTIVE.value
+            and bool(record.token_hash) and not record.revoked_at)
+
+
 def _can_move(record: EndpointRecord) -> bool:
     return bool(
         record.status == EndpointStatus.ACTIVE.value
@@ -198,6 +213,8 @@ T = TypeVar("T")
 
 def _snapshot_version(records: dict[str, EndpointRecord]) -> int:
     # 旧版初始化时即会重写快照、丢弃不认识的字段。待验证和终态记录也须保护。
+    if any(record.paused or record.policy for record in records.values()):
+        return OPTIONAL_SETTINGS_VERSION
     if any(record.provider == "github" for record in records.values()):
         return GITHUB_REGISTRY_VERSION
     return REGISTRY_VERSION
@@ -308,7 +325,7 @@ class EndpointRegistry:
     def _parse_snapshot(
         self, raw: dict[str, Any]
     ) -> tuple[dict[str, EndpointRecord], dict[str, EndpointRecord], dict[str, Any]]:
-        if raw.get("version") not in (REGISTRY_VERSION, GITHUB_REGISTRY_VERSION):
+        if raw.get("version") not in (REGISTRY_VERSION, GITHUB_REGISTRY_VERSION, OPTIONAL_SETTINGS_VERSION):
             raise RegistryLoadError(f"不支持的 Registry version: {raw.get('version')!r}")
         if set(raw) != {"version", "records", "quarantine", "pending"}:
             raise RegistryLoadError("Registry 顶层字段非法")
@@ -334,7 +351,7 @@ class EndpointRegistry:
                 raise RegistryLoadError("managed key 与 record 字段不一致")
             records[key] = record
         if raw["version"] != _snapshot_version(records):
-            raise RegistryLoadError("Registry version 与 GitHub 记录不匹配")
+            raise RegistryLoadError("Registry version 与 Endpoint 设置不匹配")
         for key, data in quarantine_raw.items():
             if not isinstance(key, str) or not key:
                 raise RegistryLoadError("非法 quarantine key")
@@ -396,6 +413,8 @@ class EndpointRegistry:
             github_instance=data.get("github_instance", ""),
             ignore_senders=data.get("ignore_senders", []),
             ignore_sender_logins=data.get("ignore_sender_logins", {}),
+            paused=data.get("paused", False),
+            policy=data.get("policy", {}),
         )
 
     def _validate_snapshot(
@@ -544,6 +563,13 @@ class EndpointRegistry:
             status.value for status in EndpointStatus
         }:
             raise RegistryLoadError(f"非法 endpoint status: {record.status}")
+        if not isinstance(record.paused, bool) or (
+            record.paused and (
+                expected_management_state != MANAGED or record.status != EndpointStatus.ACTIVE.value
+                or record.revoked_at is not None or not record.token_hash
+            )
+        ):
+            raise RegistryLoadError("record paused 非法")
         if record.path.startswith("/"):
             raise RegistryLoadError("endpoint path 含不受支持的前导斜杠")
         if not isinstance(record.targets, list):
@@ -575,6 +601,12 @@ class EndpointRegistry:
                 raise RegistryLoadError("GitHub endpoint 实例、过滤名单或目标 scope 非法")
         elif record.github_instance or record.ignore_senders or labels:
             raise RegistryLoadError("只有 GitHub endpoint 可以设置 GitHub 专属字段")
+        try:
+            validate_omp_policy(record.policy)
+        except ValueError as exc:
+            raise RegistryLoadError(str(exc)) from exc
+        if record.policy and not supports_omp_policy(record):
+            raise RegistryLoadError("只有已激活的受管 OMP 入口可以设置通知策略。")
         if record.theme not in CARD_THEMES:
             raise RegistryLoadError("record theme 非法")
         if record.provider != THEMED_PROVIDER and record.theme != DEFAULT_CARD_THEME:
@@ -602,6 +634,10 @@ class EndpointRegistry:
     ) -> bytes:
         def record_dict(record: EndpointRecord) -> dict[str, Any]:
             data = asdict(record)
+            if not record.paused:
+                del data["paused"]
+            if not record.policy:
+                del data["policy"]
             if not record.ignore_sender_logins:
                 del data["ignore_sender_logins"]
             if record.provider != "github":
@@ -1109,6 +1145,8 @@ class EndpointRegistry:
             if phase == AWAITING_MOVE_ADMIN:
                 retarget(record, f"{owner_platform_id}:GroupMessage:{group_id}")
                 self._clear_pending(record, pending)
+                if record.paused:
+                    return ("moved", "迁移成功，入口仍暂停。恢复后新通知将发到本群。", None)
                 return ("moved", "迁移成功，后续通知将发到本群。", None)
             record.status = EndpointStatus.ACTIVE.value
             record.targets = [
@@ -1204,6 +1242,13 @@ class EndpointRegistry:
                 ),
             )
 
+    def has_github_target(self, umo: str) -> bool:
+        with self._lock:
+            return any(
+                active_github(record) and any(target.umo == umo for target in record.targets)
+                for record in self._records.values()
+            )
+
     def count_active(self) -> int:
         with self._lock:
             return sum(
@@ -1211,13 +1256,14 @@ class EndpointRegistry:
                 for record in self._records.values()
             )
 
-    def count_deliverable(self) -> int:
+    def count_deliverable(self, *, include_paused: bool = False) -> int:
         with self._lock:
             return sum(
                 record.status == EndpointStatus.ACTIVE.value
                 and record.revoked_at is None
                 and bool(record.token_hash)
-                for record in (*self._records.values(), *self._quarantine.values())
+                and (include_paused or not record.paused)
+                for record in chain(self._records.values(), self._quarantine.values())
             )
 
     def count_active_omp_by_theme(self) -> dict[str, int]:
@@ -1231,6 +1277,29 @@ class EndpointRegistry:
                 ):
                     counts[record.theme] += 1
         return counts
+
+    def set_paused(
+        self, owner_platform_id: str, owner_user_id: str, name: str, *, paused: bool,
+    ) -> str:
+        """Change delivery only. Invalidate unfinished sends after the durable write."""
+        key = _record_key(owner_platform_id, owner_user_id, name)
+
+        def mutate(records, quarantine, pending):
+            record = records.get(key)
+            if not record:
+                raise RegistryConflictError("Endpoint 不存在。")
+            if record.status != EndpointStatus.ACTIVE.value or record.revoked_at is not None or not record.token_hash:
+                raise RegistryConflictError("只有已激活且已领取凭据的入口才能暂停或恢复。")
+            if record.paused == paused:
+                raise RegistryConflictError("入口已暂停。" if paused else "入口未暂停。")
+            record.paused = paused
+            return record.path
+
+        with self._lock:
+            path = self._transaction(mutate)
+            if paused and (slot := self.deliveries.get(path)) is not None:
+                slot.pause()
+            return path
 
     def rotate_token(
         self, owner_platform_id: str, owner_user_id: str, name: str, *, cancel_move: bool = False,
@@ -1301,6 +1370,24 @@ class EndpointRegistry:
 
             return self._transaction(mutate)
 
+    def set_endpoint_policy(
+        self, owner_platform_id: str, owner_user_id: str, name: str, policy: dict[str, Any],
+    ) -> None:
+        """Replace explicit OMP preferences without freezing any inherited settings."""
+        validate_omp_policy(policy)
+        key = _record_key(owner_platform_id, owner_user_id, name)
+        with self._lock:
+            record = self._records.get(key)
+            if not record or not supports_omp_policy(record):
+                raise RegistryConflictError("该入口不支持修改 OMP 通知策略。")
+            if record.policy == policy:
+                return
+
+            def mutate(records, quarantine, pending):
+                records[key].policy = deepcopy(policy)
+
+            self._transaction(mutate)
+
     def set_endpoint_theme(
         self, owner_platform_id: str, owner_user_id: str, name: str, theme: str
     ) -> tuple[bool, str]:
@@ -1370,7 +1457,9 @@ class EndpointRegistry:
             if record.status not in VISIBLE_STATUSES:
                 return (False, "该 endpoint 已是终态，无法撤销")
             record.status = EndpointStatus.REVOKED.value
+            record.paused = False
             record.revoked_at = datetime.now(timezone.utc).isoformat()
+            record.policy.clear()
             self._clear_pending(record, pending)
             return (True, "endpoint 已撤销")
 
@@ -1404,7 +1493,9 @@ class EndpointRegistry:
 
             selected = records[key] if section == "records" else quarantine[key]
             selected.status = EndpointStatus.REVOKED.value
+            selected.paused = False
             selected.revoked_at = datetime.now(timezone.utc).isoformat()
+            selected.policy.clear()
             self._clear_pending(selected, pending)
             return (True, "endpoint 已撤销")
 
@@ -1452,10 +1543,12 @@ class EndpointRegistry:
             record = self._records.get(key)
             return bool(
                 record and record.path == snapshot.path and record.created_at == snapshot.created_at
+                and not record.paused
                 and record.status == EndpointStatus.ACTIVE.value and record.revoked_at is None
                 and record.token_hash and record.token_hash == snapshot.token_hash
                 and record.provider == snapshot.provider and record.targets == snapshot.targets
                 and record.theme == snapshot.theme and record.github_instance == snapshot.github_instance
+                and record.policy == snapshot.policy
                 and record.ignore_senders == snapshot.ignore_senders
             )
 
@@ -1464,7 +1557,7 @@ class EndpointRegistry:
         with self._lock:
             record = _find_by_path(snapshot.path, self._records, self._quarantine)
             return bool(
-                record and record.provider == "github"
+                record and record.provider == "github" and not record.paused
                 and record.owner_platform_id == snapshot.owner_platform_id
                 and record.owner_user_id == snapshot.owner_user_id
                 and record.github_instance == snapshot.github_instance
@@ -1473,11 +1566,16 @@ class EndpointRegistry:
                 and record.revoked_at is None and record.token_hash
             )
 
+    def delivery_slot(self, record: EndpointRecord) -> DeliverySlot:
+        with self._lock:
+            slot = self.deliveries.get(record.path)
+            if slot is None:
+                path = history_path(self._history_dir, record) if record.management_state == MANAGED else None
+                slot = self.deliveries[record.path] = DeliverySlot(path)
+            return slot
+
     def _authorized(self, record: EndpointRecord) -> DeliveryAuthentication:
-        slot = self.deliveries.get(record.path)
-        if slot is None:
-            path = history_path(self._history_dir, record) if record.management_state == MANAGED else None
-            slot = self.deliveries[record.path] = DeliverySlot(path)
+        slot = self.delivery_slot(record)
         return DeliveryAuthentication(True, None, "ok", deepcopy(record), record.provider, slot)
 
     def authenticate_delivery(

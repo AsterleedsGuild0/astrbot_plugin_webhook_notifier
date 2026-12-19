@@ -12,14 +12,15 @@ from typing import Any
 
 from .display import format_duration_ms
 from .models import NormalizedEvent
-from .notification_policy import SessionScope
+from .notification_policy import OMP_NOTIFICATION_TYPES, SessionScope
 from .providers import ProviderAdapter, ProviderError
 
 OMP_SOURCE_NAME = "oh-my-pi"
 _OMP_ADAPTER_ERROR_MSG = "OMP payload 处理失败"
 _ANON_KEY = secrets.token_bytes(32)
 _CREDENTIAL_EVENT = "omp.credential_disabled"
-_V2_EVENTS = {"omp.run_finished", "omp.action_required", _CREDENTIAL_EVENT}
+_ATTENTION_EVENT = "omp.attention_required"
+_V2_EVENTS = {"omp.run_finished", "omp.action_required", _ATTENTION_EVENT, _CREDENTIAL_EVENT}
 # 错误类型只来自客户端的结构化依据（HTTP 状态码分类、stopReason、自动重试结果），不含错误原文。
 _ERROR_CATEGORIES = {
     "auth": "鉴权失败（HTTP 401/403）", "rate_limit": "请求限流（HTTP 429）",
@@ -34,7 +35,6 @@ _MAX_COUNT = 10**12
 _MAX_COST_USD = 100_000
 _MAX_TTFT_MS = 3_600_000
 _MAX_TPS = 1_000_000
-_RESULTS = {"completed", "failed", "aborted", "action_required", "unknown"}
 _REASONS = {
     "missing_start", "session_changed", "shutdown", "expired", "capacity",
     "unpaired_interaction", "incomplete_metadata", "clock_changed",
@@ -81,12 +81,13 @@ def _error_fields(error: Any, status: str, action: bool) -> list[dict]:
     return [{"label": "error.category", "value": value, "short": True}]
 
 
-def _signal_fields(signals: Any) -> list[dict]:
+def _signal_fields(signals: Any, scope: str) -> tuple[list[dict], float | None]:
     """运行健康与资源信号：全部可选，严格校验后转为展示字段；标签避免含 token 等会被卡片隐藏的词。"""
     signals = _object(signals, set(), {"context", "compaction", "fallback", "usage", "goal", "todo"})
     if not signals:
         raise ValueError("signals")
     fields: list[dict] = []
+    session_cost = None
     if "context" in signals:
         context = _object(signals["context"], {"tokens", "window"}, set())
         window = _int(context["window"], 1, _MAX_COUNT)
@@ -110,7 +111,8 @@ def _signal_fields(signals: Any) -> list[dict]:
         outcome = "备用模型完成请求" if fallback["succeeded"] else "未确认备用模型成功"
         fields.append({"label": "模型降级", "value": f"{fallback['from']} → {fallback['to']}，{outcome}", "short": False})
     if "usage" in signals:
-        usage = _object(signals["usage"], {"input", "output", "cacheRead", "cacheWrite", "total"}, {"costUsd", "ttftMs", "outputTps"})
+        usage = _object(signals["usage"], {"input", "output", "cacheRead", "cacheWrite", "total"},
+                        {"costUsd", "sessionCostUsd", "ttftMs", "outputTps"})
         values = {key: _int(usage[key], 0, _MAX_COUNT) for key in ("input", "output", "cacheRead", "cacheWrite", "total")}
         if not values["total"]:
             raise ValueError("usage")
@@ -129,6 +131,12 @@ def _signal_fields(signals: Any) -> list[dict]:
         if speed:
             lines.append(" · ".join(speed) + "（客户端测得）")
         fields.append({"label": "本次运行用量", "value": "\n".join(lines), "short": False})
+        if "sessionCostUsd" in usage:
+            if scope != "root":
+                raise ValueError("session_cost_scope")
+            session_cost = _positive(usage["sessionCostUsd"], _MAX_COST_USD)
+            amount = "<$0.01" if session_cost < 0.01 else f"${session_cost:.2f}"
+            fields.append({"label": "会话累计", "value": f"约 {amount}（仅主会话）", "short": False})
     if "goal" in signals:
         goal = _object(signals["goal"], {"objective", "status", "tokensUsed", "timeUsedSeconds"}, {"tokenBudget"})
         _bounded_text(goal["objective"], 200)
@@ -153,7 +161,7 @@ def _signal_fields(signals: Any) -> list[dict]:
         if pending:
             more = f"；等共 {count} 项" if count > len(pending) else ""
             fields.append({"label": "未完成待办", "value": "；".join(_visible(item) or item for item in pending) + more, "short": False})
-    return fields
+    return fields, session_cost
 
 
 def _normalize_credential_alert(body: dict[str, Any]) -> NormalizedEvent:
@@ -369,9 +377,44 @@ def _ask_fields(interaction: dict, kind: str) -> list[dict]:
     return fields
 
 
+def _attention_text(value: Any) -> None:
+    # 新提醒不接受引号或行内代码中的完整路径，旧事件仍按原有字段协议接收。
+    _bounded_text(value, 200)
+    if re.search(r"""[`"'“‘「『](?:[A-Za-z]:[\\/]|~[\\/]|[\\/])""", value):
+        raise ValueError("attention_path")
+
+
+def _attention_fields(value: Any) -> tuple[str, list[dict]]:
+    attention = _object(value, {"urgency", "blocksProgress", "decisionCount"}, {"summary", "decisions"})
+    if attention["urgency"] not in ("normal", "urgent") or type(attention["blocksProgress"]) is not bool:
+        raise ValueError("attention")
+    count = _int(attention["decisionCount"], 1, 8)
+    progress = "相关后续工作在等待" if attention["blocksProgress"] else "其他工作可继续"
+    fields = [
+        {"label": "紧急程度", "value": "紧急" if attention["urgency"] == "urgent" else "普通", "short": True},
+        {"label": "待决定事项", "value": f"{count} 项", "short": True},
+    ]
+    if "summary" in attention or "decisions" in attention:
+        summary, decisions = attention["summary"], attention["decisions"]
+        _attention_text(summary)
+        if not isinstance(decisions, list) or len(decisions) != count:
+            raise ValueError("decisions")
+        fields.append({"label": "摘要", "value": summary, "short": False})
+        for index, item in enumerate(decisions, 1):
+            _attention_text(item)
+            fields.append({"label": f"决定 {index}", "value": item, "short": False})
+    return progress, fields
+
+
 def _normalize_v2(body: dict[str, Any]) -> NormalizedEvent:
-    _object(body, {"event", "version", "id", "emittedAt", "session", "cycle", "status"},
-            {"instance", "interaction", "target_alias", "subagentTimeline", "userWaitTimeline", "error", "signals"})
+    attention = body["event"] == _ATTENTION_EVENT
+    required = {"event", "version", "id", "emittedAt", "session", "cycle", "status"}
+    optional = {"instance", "target_alias"}
+    if attention:
+        required.add("attention")
+    else:
+        optional.update({"interaction", "subagentTimeline", "userWaitTimeline", "error", "signals"})
+    _object(body, required, optional)
     if type(body["version"]) is not int or body["version"] != 2:
         raise ValueError("version")
     if len(json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")) > 65536:
@@ -379,14 +422,15 @@ def _normalize_v2(body: dict[str, Any]) -> NormalizedEvent:
     _ref(body["id"])
     emitted = _timestamp(body["emittedAt"])
     status = body["status"]
-    if not isinstance(status, str) or status not in _RESULTS:
+    if not isinstance(status, str) or status not in OMP_NOTIFICATION_TYPES:
         raise ValueError("status")
-    action = body["event"] == "omp.action_required"
-    if action != (status == "action_required") or action != ("interaction" in body):
+    interaction_event = body["event"] == "omp.action_required"
+    action = interaction_event or attention
+    if action != (status == "action_required") or interaction_event != ("interaction" in body):
         raise ValueError("event_status")
     session = _object(body["session"], {"ref", "scope"}, {"name", "cwdName", "agent", "rootName", "createdAt"})
     _ref(session["ref"])
-    if session["scope"] not in ("root", "subagent", "unknown"):
+    if session["scope"] not in ("root", "subagent", "unknown") or (attention and session["scope"] != "root"):
         raise ValueError("scope")
     for key in ("name", "cwdName", "agent", "rootName"):
         if key in session:
@@ -454,14 +498,21 @@ def _normalize_v2(body: dict[str, Any]) -> NormalizedEvent:
         fields.append({"label": "模型与档位", "value": "运行中发生变化，省略单一值", "short": False})
     if "error" in body:
         fields.extend(_error_fields(body["error"], status, action))
+    session_cost = None
     if "signals" in body:
         if action:
             raise ValueError("signals_scope")
-        fields.extend(_signal_fields(body["signals"]))
+        signal_fields, session_cost = _signal_fields(body["signals"], session["scope"])
+        fields.extend(signal_fields)
     if cycle["partial"]:
         fields.append({"label": "观察范围", "value": "不完整", "short": True})
+    title = _TITLES[status]
     summary = ""
-    if action:
+    if attention:
+        title = "需要你决定"
+        summary, attention_fields = _attention_fields(body["attention"])
+        fields.extend(attention_fields)
+    elif interaction_event:
         interaction = _object(body["interaction"], {"ref", "kind"}, {"title", "questionCount", "questions"})
         _ref(interaction["ref"])
         # 摘要与 OpenCode 待处理卡一致，使用固定文案；具体内容放进字段。
@@ -498,11 +549,12 @@ def _normalize_v2(body: dict[str, Any]) -> NormalizedEvent:
                         del item[key]
     return NormalizedEvent(
         provider="omp", event=body["event"], version=2, id=body["id"],
-        emitted_at=body["emittedAt"], title=_TITLES[status], status=status,
+        emitted_at=body["emittedAt"], title=title, status=status,
         session_scope=SessionScope(session["scope"]), summary=summary,
         source={"name": OMP_SOURCE_NAME, "url": None}, fields=fields,
         task_duration_ms=cycle.get("durationMs") if not action else None,
         subagent_timeline=subagents, user_wait_timeline=waits,
+        session_cost_usd=session_cost,
     )
 
 

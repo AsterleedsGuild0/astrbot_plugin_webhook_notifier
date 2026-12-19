@@ -175,6 +175,9 @@ def build_image_caption(data: dict[str, Any], *, built_in: bool = True) -> str:
         "",
     )
     name = " ".join((name or str(data.get("title") or "")).split())
+    if data.get("event") == "omp.attention_required" and isinstance(action, dict):
+        prefix = "【紧急待决定】" if action["urgent"] else "【待决定】"
+        return prefix + short_name(name, 16 - len(prefix))
     if built_in and data.get("provider") == "omp":
         # 预览只留一条状态，不在会话名后再重复待处理提示。
         status = {"等待问题回答": "待回答", "等待工具审批": "待审批", "等待计划审阅": "待审阅"}.get(headline, status)
@@ -770,6 +773,24 @@ def _build_action_view(
                 format_timestamp(result.get("emitted_at"), context),
             )
         )
+
+    if result.get("event") == "omp.attention_required":
+        # 保持待处理卡的会话与项目位置，但待决事项既不是 ask，也没有可选答案。
+        return {
+            "headline": result["title"],
+            "urgent": by_label["紧急程度"] == "紧急",
+            "progress": result["summary"],
+            "session": by_label["会话名称"],
+            "meta": [*meta, f"待决定 {by_label['待决定事项']}"],
+            "blocks": [
+                {"title": label, "text": value, "multi": False, "options": [], "details": []}
+                for label, value in by_label.items() if label == "摘要" or label.startswith("决定 ")
+            ],
+            "extras": [
+                field for field in display_fields
+                if field["label"] in {"实例", "观察范围", "模型与档位"}
+            ],
+        }
 
     fields = raw_fields if isinstance(raw_fields, list) else []
     question_blocks, extras = _action_questions(fields)

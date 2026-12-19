@@ -1124,18 +1124,7 @@ MVP 可以不实现该规则路由，但配置设计需兼容未来扩展。
 - 模板上下文根变量名统一为 `event`，其值为标准化事件对象。
 - 文本模板不提供顶层 `title`、`summary`、`fields` 等裸变量；必须通过 `event.title`、`event.summary`、`event.fields` 访问。
 
-默认模板：
-
-```text
-[{{ event.source.name }}] {{ event.title }}
-
-{% if event.summary %}
-{{ event.summary }}
-{% endif %}
-{% for field in event.fields %}
-{{ field.label }}：{{ field.value }}
-{% endfor %}
-```
+默认文本显示来源、标题、状态、可选摘要和各项字段。OMP 紧急主动提醒在标题前加「【紧急】」，普通提醒不加前缀。
 
 OMP 示例：
 

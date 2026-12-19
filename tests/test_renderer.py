@@ -25,7 +25,6 @@ from core.renderer import (
     _scaled_right_crop_padding,
     _timeline_coverage_rate,
     _timeline_coverage_union_ms,
-    DEFAULT_TEXT_TEMPLATE,
     SUBAGENT_TIMELINE_HTML_TEMPLATE,
     SUBAGENT_TIMELINE_MAIN_ITEM_LIMIT,
     SUBAGENT_TIMELINE_MAX_ITEMS,
@@ -604,19 +603,6 @@ class TestRenderTextJinja2:
         )
         result = render_text(event, template)
         assert result == "版本: 1.0"
-
-    def test_default_template_matches_fsd(self):
-        """默认模板应与 FSD 定义一致。"""
-        expected_template = """\
-[{{ event.source.name }}] {{ event.title }}
-
-状态：{{ event.status_display }}
-
-{% if event.summary %}{{ event.summary }}
-{% endif %}{% for field in event.fields %}
-{{ field.label }}：{{ field.value }}{% endfor %}
-"""
-        assert DEFAULT_TEXT_TEMPLATE == expected_template
 
 
 # ─── HTML 渲染测试 ─────────────────────────────────────────

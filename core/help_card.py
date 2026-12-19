@@ -98,6 +98,14 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
                 "description": "立即迁回本人私聊，保留 URL 和凭据",
             },
             {
+                "syntax": "token pause <名称>",
+                "description": "暂停通知和测试，保留 URL、凭据和设置。已提交的消息无法撤回",
+            },
+            {
+                "syntax": "token resume <名称>",
+                "description": "恢复已暂停的入口，只接收新通知，不补发",
+            },
+            {
                 "syntax": "token rotate <名称>",
                 "description": "轮换凭据并立即停用旧凭据",
             },
@@ -107,7 +115,7 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
             },
             {
                 "syntax": "token revoke <名称>",
-                "description": "停用且不可恢复，保留名称和撤销时间",
+                "description": "凭据失效且不可恢复，保留名称和撤销时间",
             },
             {
                 "syntax": "token delete <名称>",
@@ -140,7 +148,7 @@ ADMIN_HELP_SECTION: dict[str, Any] = {
         },
         {
             "syntax": "admin config min-duration <0..3600>",
-            "description": "设置秒数；低于阈值时跳过，0 关闭过滤",
+            "description": "仅过滤短时成功完成通知，0 关闭；不影响 OMP「需要你决定」提醒",
         },
         {
             "syntax": "admin config min-duration reset",

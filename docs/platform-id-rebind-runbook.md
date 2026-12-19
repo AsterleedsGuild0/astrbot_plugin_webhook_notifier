@@ -2,9 +2,9 @@
 
 ## 适用场景与边界
 
-本 runbook 用于同一 AstrBot adapter 实例发生 `platform_id` 变更时，把 Registry v2/v3 中受管理记录迁移到新 scope。例如两个 adapter 都允许创建同名 endpoint，但其中一个实例重建后 `platform_id` 改变；此时不能按 adapter 名称猜测归属，必须明确提供旧、新 `platform_id`。
+本 runbook 用于同一 AstrBot adapter 实例发生 `platform_id` 变更时，把 Registry v2/v3/v4 中受管理记录迁移到新 scope。例如两个 adapter 都允许创建同名 endpoint，但其中一个实例重建后 `platform_id` 改变；此时不能按 adapter 名称猜测归属，必须明确提供旧、新 `platform_id`。
 
-- helper 仅处理 Registry v2/v3 的 `managed records`，不会认领、移动或枚举 quarantine。含 GitHub 记录的 v3 快照须用支持 v3 的 helper；保留实例标识和忽略名单。
+- 使用与插件配套的 helper。它保留 GitHub 实例标识、忽略名单、暂停状态和 OMP 通知设置，只处理 Registry 的 `managed records`，不认领、移动或枚举 quarantine。它不迁移投递历史和独立的群成员映射；切换 Bot 标识后在管理页重新核对成员。
 - `dry-run` 是零写入只读操作，技术上可在线执行，但仍建议先停服以得到稳定快照。
 - `execute` 与 `rollback` 只能在 AstrBot 和插件完全停止后运行，必须显式提供 `--confirm-offline`。helper 不会自动停止服务。
 - Registry 内的 `threading.RLock` 只协调插件单进程内线程，不能协调 helper 独立进程。
@@ -66,7 +66,7 @@ python scripts/rebind_platform_id.py \
 
 ### 1. 备份与停服确认
 
-1. 确认 Registry 当前是规范的 v2 或含 GitHub 记录的 v3 快照。
+1. 确认 Registry 是规范的 v2、v3 或 v4 快照。v4 要求 helper 支持暂停和单入口策略。
 2. 记录 AstrBot 与插件的停止窗口并停止服务，确认没有 adapter 事件处理和 Webhook 写入。
 3. 在受限目录保留额外运维备份；不要修改 helper 自动生成的 `0600` backup。
 4. 确认 source 与 destination 非空且不同；如使用 owner selector，必须是精确非空值。
