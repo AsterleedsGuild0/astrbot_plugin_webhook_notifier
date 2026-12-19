@@ -5,7 +5,7 @@ const states = { '': '全部', active: '已启用', pending_verification: '待�
 const providers = { github: 'GitHub', omp: 'OMP', opencode: 'OpenCode', markdown: 'Markdown' }
 const results = {
   none: '暂无记录', queued: '已入队', processing: '处理中', submitted: '已交给 AstrBot',
-  accepted: '平台已受理', skipped: '已跳过', failed: '发送失败',
+  accepted: '平台已受理', skipped: '已跳过', uncertain: '未完全确认', failed: '发送失败',
 }
 const compact = matchMedia('(max-width: 1060px)')
 const $ = id => document.getElementById(`ep-${id}`)
@@ -206,9 +206,11 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       control.prepend(copyIcon())
       header.append(element('h3', '', '完整 Webhook URL'), element('div', 'ep-url', element('code', '', row.url), control))
       if (!data.configured) header.append(element('p', 'ep-warning', '当前为本地监听地址，外部系统通常无法直接访问。'))
+      if (row.credential_unclaimed) header.append(element('p', 'ep-warning',
+        `尚未领取凭据，请所有者私聊原 Bot 执行 whn token rotate ${row.name}`))
     } else header.append(element('p', '', row.status === 'pending_verification' ? '群验证通过后才能使用此入口。' : '原地址已失效，名称仍被占用。'))
     const delivery = element('section', '', element('h3', '', '最近一次投递'), outcome(row, true))
-    const hint = { accepted: '平台受理不代表收件人已收到通知。', submitted: 'AstrBot 已接手发送，尚无平台回执。', queued: '等待后台处理，尚无发送结果。', none: '本次插件运行期间暂无投递记录。' }
+    const hint = { accepted: '平台受理不代表收件人已收到通知。', submitted: 'AstrBot 已接手发送，尚无平台回执。', queued: '等待后台处理，尚无发送结果。', none: '本次插件运行期间，当前目标暂无投递记录。' }
     const reason = row.delivery?.reason || hint[result(row)]
     if (reason) delivery.append(element('p', '', reason))
     detail.append(delivery)

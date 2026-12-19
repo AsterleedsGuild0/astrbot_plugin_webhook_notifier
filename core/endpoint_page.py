@@ -97,7 +97,8 @@ def _revision(record: EndpointRecord) -> str:
 def list_endpoints(registry: EndpointRegistry, base_url: str) -> list[dict[str, Any]]:
     rows = []
     for record in registry.list_all_for_admin():
-        latest = registry.deliveries.get(record.path)
+        slot = registry.deliveries.get(record.path)
+        latest = slot.latest if slot else None
         row = {
             "path": record.path, "revision": _revision(record), "name": record.name,
             "bot": record.owner_platform_id, "owner": record.owner_user_id,
@@ -106,6 +107,8 @@ def list_endpoints(registry: EndpointRegistry, base_url: str) -> list[dict[str, 
             "url": f"{base_url}/{record.path}" if record.status == "active" else None,
             "actions": _actions(record), "delivery": latest.public() if latest else None,
         }
+        if record.status == EndpointStatus.ACTIVE.value and not record.token_hash:
+            row["credential_unclaimed"] = True
         if record.provider == THEMED_PROVIDER:
             row["theme"] = record.theme
         if record.provider == "github":

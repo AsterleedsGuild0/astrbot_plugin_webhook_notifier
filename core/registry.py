@@ -20,7 +20,7 @@ from uuid import uuid4
 
 from astrbot.api import logger
 
-from .delivery_status import DeliveryStatus
+from .delivery_status import DeliverySlot
 from .github_ignore import is_id_rule, is_login, removal_keys
 from .models import (
     CARD_THEMES,
@@ -210,7 +210,7 @@ class EndpointRegistry:
         self._backup_path = self._data_dir / f"{REGISTRY_FILENAME}.v1.bak"
         self._server_secret = load_server_secret(self._data_dir)
         self._lock = threading.RLock()
-        self.deliveries: dict[str, DeliveryStatus] = {}
+        self.deliveries: dict[str, DeliverySlot] = {}
         self._records: dict[str, EndpointRecord] = {}
         self._quarantine: dict[str, EndpointRecord] = {}
         self._pending: dict[str, dict[str, Any]] = {}
@@ -942,6 +942,22 @@ class EndpointRegistry:
 
         self._transaction(mutate)
 
+    @contextmanager
+    def _moving_target(self):
+        """Detach the old route's receipts only after the durable transaction succeeds."""
+        changed_path = None
+
+        def retarget(record: EndpointRecord, umo: str) -> None:
+            nonlocal changed_path
+            if record.targets[0].umo != umo:
+                record.targets[0].umo = umo
+                changed_path = record.path
+
+        with self._lock:
+            yield retarget
+            if changed_path is not None:
+                self.deliveries.pop(changed_path, None)
+
     def move_endpoint(
         self,
         owner_platform_id: str,
@@ -978,9 +994,7 @@ class EndpointRegistry:
             # 同一 Endpoint 只保留最后一次申请，包括直接迁回私聊的决定。
             self._clear_pending(record, pending)
             if group is None:
-                record.targets[
-                    0
-                ].umo = f"{owner_platform_id}:FriendMessage:{owner_user_id}"
+                retarget(record, f"{owner_platform_id}:FriendMessage:{owner_user_id}")
                 return None
             return self._start_verification(
                 record,
@@ -990,7 +1004,8 @@ class EndpointRegistry:
                 AWAITING_MOVE_ADMIN,
             )
 
-        return self._transaction(mutate)
+        with self._moving_target() as retarget:
+            return self._transaction(mutate)
 
     def get_pending_descriptor(
         self, owner_platform_id: str, request_id: str
@@ -1065,7 +1080,7 @@ class EndpointRegistry:
             if binding_mode == BIND_CURRENT_GROUP and stable_owner_user_id is not None:
                 return ("error", "验证平台与申请不一致", None)
             if phase == AWAITING_MOVE_ADMIN:
-                record.targets[0].umo = f"{owner_platform_id}:GroupMessage:{group_id}"
+                retarget(record, f"{owner_platform_id}:GroupMessage:{group_id}")
                 self._clear_pending(record, pending)
                 return ("moved", "迁移成功，后续通知将发到本群。", None)
             record.status = EndpointStatus.ACTIVE.value
@@ -1078,7 +1093,8 @@ class EndpointRegistry:
             self._clear_pending(record, pending)
             return ("ok", "验证成功", record.name)
 
-        return self._transaction(mutate)
+        with self._moving_target() as retarget:
+            return self._transaction(mutate)
 
     @staticmethod
     def _clear_pending(record: EndpointRecord, pending: dict[str, dict[str, Any]]) -> None:
@@ -1412,6 +1428,12 @@ class EndpointRegistry:
                 and record.revoked_at is None and record.token_hash
             )
 
+    def _authorized(self, record: EndpointRecord) -> DeliveryAuthentication:
+        slot = self.deliveries.get(record.path)
+        if slot is None:
+            slot = self.deliveries[record.path] = DeliverySlot()
+        return DeliveryAuthentication(True, None, "ok", deepcopy(record), record.provider, slot)
+
     def authenticate_delivery(
         self, path: str, authorization_header: str | None, *,
         body: bytes | None = None, signature: str | None = None,
@@ -1444,7 +1466,7 @@ class EndpointRegistry:
                     secret = github_secret(self._server_secret, record.github_instance, record.token_hash)
                     expected = "sha256=" + hmac.new(secret.encode(), body, sha256).hexdigest()
                     if hmac.compare_digest(expected, signature):
-                        return DeliveryAuthentication(True, None, "ok", deepcopy(record), record.provider)
+                        return self._authorized(record)
                 return DeliveryAuthentication(False, "invalid_signature", "GitHub 签名无效", provider=record.provider)
             if not authorization_header:
                 return DeliveryAuthentication(
@@ -1464,4 +1486,4 @@ class EndpointRegistry:
                 return DeliveryAuthentication(
                     False, "invalid_token", "Bearer Token 不匹配", provider=record.provider
                 )
-            return DeliveryAuthentication(True, None, "ok", deepcopy(record), record.provider)
+            return self._authorized(record)

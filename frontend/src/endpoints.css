@@ -79,7 +79,7 @@
 .ep-result strong { font-size: 13px; color: var(--text-secondary); }
 .ep .ep-accepted, .ep .ep-active { color: var(--accent); }
 .ep .ep-danger, .ep .ep-failed { color: var(--danger); }
-.ep .ep-warning, .ep .ep-skipped, .ep .ep-queued, .ep .ep-processing, .ep .ep-pending_verification { color: var(--warning); }
+.ep .ep-warning, .ep .ep-uncertain, .ep .ep-skipped, .ep .ep-queued, .ep .ep-processing, .ep .ep-pending_verification { color: var(--warning); }
 .ep-copy-row { color: var(--text-secondary); }
 .ep-copy { display: inline-block; width: 11px; height: 12px; position: relative; margin: 4px 0 0 4px; border: 1.4px solid currentColor; border-radius: 2px; }
 .ep-copy::before { content: ''; position: absolute; top: -5px; left: -5px; width: 8px; height: 9px; border-left: 1.4px solid currentColor; border-top: 1.4px solid currentColor; border-radius: 2px; }

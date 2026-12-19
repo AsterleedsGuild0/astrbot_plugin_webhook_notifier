@@ -248,13 +248,14 @@ async def test_qq_business_error_does_not_expose_untrusted_values(delivery, capl
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "response",
-    [{}, {"id": "bad", "err_code": 40034005}, (403, {"id": "bad"}), TimeoutError()],
+    "response,error",
+    [({}, "send_failed"), ({"id": "bad", "err_code": 40034005}, "qq_rejected"),
+     ((403, {"id": "bad"}), "qq_rejected"), (TimeoutError(), "send_failed")],
 )
-async def test_send_errors_do_not_fall_back_or_repeat(delivery, response):
+async def test_send_errors_do_not_fall_back_or_repeat(delivery, response, error):
     delivery.bot.responses[GROUP + "/messages"] = response
     results = await delivery.send()
-    assert results[0]["ok"] and results[1]["error"] == "send_failed"
+    assert results[0]["ok"] and results[1]["error"] == error
     assert len(delivery.bot.messages) == 2 and delivery.bot.paths[-1] == DELETE
 
 

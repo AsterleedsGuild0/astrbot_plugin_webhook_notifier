@@ -89,11 +89,15 @@ class DeliveryAttemptTracker:
     def __init__(self) -> None:
         self.attempted = False
         self.accepted_groups = 0
+        self.page_submitted = False
         # 仅本次请求复用群关系；渲染后仍校验实例和时效。
         self.groups: dict[str, tuple[QQDelivery, float] | str] = {}
 
     def mark(self) -> None:
         self.attempted = True
+
+    def mark_page(self) -> None:
+        self.page_submitted = True
 
 
 def _mark_attempt(
@@ -547,21 +551,18 @@ class Sender:
 
         _start = time.monotonic()
         try:
-            plan = (
-                delivery_attempt_callback.groups.get(target.umo)
-                if isinstance(delivery_attempt_callback, DeliveryAttemptTracker)
-                else None
-            )
+            tracker = delivery_attempt_callback if isinstance(delivery_attempt_callback, DeliveryAttemptTracker) else None
+            plan = tracker.groups.get(target.umo) if tracker else None
             if isinstance(plan, str):
                 raise Skipped(plan)
             group, expires = plan or (self._omp_group(endpoint, target), None)
             if group is not None:
                 await group.send_omp(
                     target, message_chain, lambda: _mark_attempt(delivery_attempt_callback), expires,
-                    preceding=preceding,
+                    preceding=preceding, on_page_accepted=tracker.mark_page if tracker else None,
                 )
-                if isinstance(delivery_attempt_callback, DeliveryAttemptTracker):
-                    delivery_attempt_callback.accepted_groups += 1
+                if tracker:
+                    tracker.accepted_groups += 1
                 sent = True
             else:
                 _mark_attempt(delivery_attempt_callback)
@@ -569,6 +570,8 @@ class Sender:
                     sent = await self._context.send_message(target.umo, page)
                     if not sent:
                         break
+                    if tracker:
+                        tracker.mark_page()
                 else:
                     sent = await self._context.send_message(target.umo, message_chain)
             elapsed_ms = int((time.monotonic() - _start) * 1000)

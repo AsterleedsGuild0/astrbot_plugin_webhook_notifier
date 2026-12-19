@@ -228,6 +228,7 @@ class QQDelivery:
     async def send_omp(
         self, target: TargetAlias, chain: MessageChain, mark: Callable[[], None],
         expires: float | None, *, preceding: Sequence[MessageChain] = (),
+        on_page_accepted: Callable[[], None] | None = None,
     ) -> None:
         """普通群富媒体每条只支持一张图。预览只跟主卡末页，时间线单独发一次。"""
         resource = _group_resource(target)
@@ -274,6 +275,8 @@ class QQDelivery:
             response = await self._request_ready("POST", resource + "/messages", body)
             if not isinstance(response.get("id"), str) or not response["id"].strip():
                 raise QQError()
+            if on_page_accepted and index + 1 < len(images):
+                on_page_accepted()
 
     async def _upload(self, image: str | bytes) -> str:
         data, width, height = await asyncio.to_thread(_png, image)
@@ -413,7 +416,8 @@ class QQDelivery:
                     skip(target, str(exc))
                 except Exception as exc:
                     results.append(
-                        {"name": target.name, "ok": False, "error": "send_failed"}
+                        {"name": target.name, "ok": False,
+                         "error": "qq_rejected" if isinstance(exc, QQRejected) else "send_failed"}
                     )
                     error = "QQError" if isinstance(exc, QQError) else type(exc).__name__
                     if isinstance(exc, QQError) and re.fullmatch(

@@ -5,6 +5,7 @@ from datetime import tzinfo
 from dataclasses import dataclass, field
 from typing import Any
 
+from .delivery_status import DeliverySlot
 from .notification_policy import SessionScope
 
 
@@ -74,6 +75,7 @@ class DeliveryAuthentication:
     message: str
     record: EndpointRecord | None = None
     provider: str | None = None
+    delivery_slot: DeliverySlot | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass

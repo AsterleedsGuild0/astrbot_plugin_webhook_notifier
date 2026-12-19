@@ -7,7 +7,7 @@ from typing import Any
 
 
 _REASONS = {
-    "proactive_messages_disabled": "目标群未开启主动消息。请检查群内设置和 Bot 的主动发送开关。",
+    "proactive_messages_disabled": "目标会话未开启主动消息。请检查会话设置和 Bot 的主动发送开关。",
     "private_notifications_disabled": "插件未开启私聊通知。",
     "friend_relationship_missing": "请先添加 Bot 为好友。",
     "bot_state_forbidden": "平台拒绝查询群关系，请检查 Bot 权限。",
@@ -30,6 +30,7 @@ _REASONS = {
     "qq_preparation_failed": "QQ 素材准备失败，请检查图片和平台连接。",
     "qq_rejected": "QQ 拒绝发送，请检查平台权限和发送额度。",
     "no_targets": "没有可用的投递目标。",
+    "session_not_found": "AstrBot 未找到目标会话，请检查 Bot 连接。",
 }
 
 
@@ -43,24 +44,40 @@ class DeliveryStatus:
         self.state = state
         self.at = datetime.now(timezone.utc).isoformat()
         self.reason = _REASONS.get(reason, "")
+        if state == "uncertain":
+            self.reason = "未能确认全部发送结果，可能已有消息被受理。" + self.reason
         if state == "failed" and not self.reason:
             self.reason = "发送失败，请检查 Bot 连接、发送权限和插件日志。"
 
-    def finish(self, results: list[dict[str, Any]], *, accepted: bool) -> None:
+    def finish(
+        self, results: list[dict[str, Any]], *, accepted: bool, page_submitted: bool = False,
+    ) -> None:
         if not results:
             self.update("failed", "no_targets")
             return
         failed = next((r for r in results if not r.get("ok")), None)
         skipped = next((r for r in results if r.get("skipped")), None)
-        if failed:
-            self.update("failed", failed.get("error"))
-        elif skipped:
-            self.update("skipped", skipped.get("reason"))
-        else:
+        if not failed and not skipped:
             self.update("accepted" if accepted else "submitted")
             return
-        if any(r.get("ok") and not r.get("skipped") for r in results):
-            self.reason = "部分目标未发送。" + self.reason
+        reason = failed.get("error") if failed else skipped.get("reason")
+        if page_submitted or any(
+            r.get("error") == "send_failed" or (r.get("ok") and not r.get("skipped"))
+            for r in results
+        ):
+            self.update("uncertain", reason)
+        else:
+            self.update("failed" if failed else "skipped", reason)
 
     def public(self) -> dict[str, str]:
         return {"state": self.state, "at": self.at, "reason": self.reason}
+
+
+class DeliverySlot:
+    """Bound to the authenticated route, even while waiting for an idempotency claim."""
+
+    latest: DeliveryStatus | None = None
+
+    def start(self, state: str, reason: str = "") -> DeliveryStatus:
+        self.latest = DeliveryStatus(state, reason)
+        return self.latest

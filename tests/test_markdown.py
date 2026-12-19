@@ -7,6 +7,7 @@ from typing import Any, cast
 
 import pytest
 
+from core.delivery_status import DeliverySlot
 from core.markdown import (
     MARKDOWN_EVENT,
     MAX_MARKDOWN_CHARS,
@@ -66,11 +67,8 @@ def _endpoint() -> EndpointRecord:
 
 
 class _Registry:
-    def __init__(self):
-        self.deliveries = {}
-
     def authenticate_delivery(self, _path: str, _authorization: str | None, *, body, signature):
-        return DeliveryAuthentication(True, None, "ok", _endpoint())
+        return DeliveryAuthentication(True, None, "ok", _endpoint(), delivery_slot=DeliverySlot())
 
 
 class _Sender:

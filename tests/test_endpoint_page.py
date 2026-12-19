@@ -13,10 +13,12 @@ from astrbot import core as astrbot_core
 from astrbot.api.web import request
 from .test_command_security import collect, sent_credential
 from .test_endpoint_delete import post, url
-from .test_endpoint_move import apply, reply
+from astrbot_plugin_webhook_notifier.core.models import TargetAlias
+from astrbot_plugin_webhook_notifier.core.registry import RegistryPersistenceError
+from .test_endpoint_move import apply, official, onebot, reply
 from .test_github_http import BOT, event, whn as whn
-from .test_github_qq import USER
-from .test_omp_qq import group as group
+from .test_github_qq import GROUP, STATE, USER
+from .test_omp_qq import SEND, UPLOAD, group as group, paged_ask
 
 pytestmark = pytest.mark.asyncio
 KEY = "synthetic-dashboard-test-key-of-sufficient-length"
@@ -213,11 +215,11 @@ async def test_last_delivery_queue_and_final_outcomes_are_not_payloads(whn, page
     whn.http.responses[USER + "/messages"] = RuntimeError(f"{secret} private-message")
     await whn.post(secret, delivery="retry")
     await whn.drain()
-    failed = (await page())["endpoints"][0]["delivery"]
-    assert failed["state"] == "failed" and "权限" in failed["reason"]
-    assert secret not in str(failed) and "private-message" not in str(failed)
+    uncertain = (await page())["endpoints"][0]["delivery"]
+    assert uncertain["state"] == "uncertain" and "可能已有消息被受理" in uncertain["reason"]
+    assert secret not in str(uncertain) and "private-message" not in str(uncertain)
     assert (await whn.post(secret))[0] == 200
-    assert (await page())["endpoints"][0]["delivery"] == failed
+    assert (await page())["endpoints"][0]["delivery"] == uncertain
 
 
 async def test_late_completion_does_not_hide_a_newer_delivery_result(whn, page):
@@ -231,6 +233,143 @@ async def test_late_completion_does_not_hide_a_newer_delivery_result(whn, page):
     await whn.drain()
     latest = (await page())["endpoints"][0]["delivery"]
     assert latest["state"] == "skipped" and "忽略名单" in latest["reason"]
+
+
+async def test_move_detaches_queued_receipt_only_on_commit_and_keeps_new_result(whn, page, monkeypatch):
+    secret = await whn.create(options="--ignore-sender Author")
+    whn.http.block = USER + "/messages"
+    assert (await whn.post(secret, kind="ping"))[0] == 202
+    await asyncio.wait_for(whn.http.entered.wait(), 2)
+    try:
+        initial, = (await page())["endpoints"]
+        verify = await apply(whn, event("move repo group current"))
+        assert initial["delivery"]["state"] == "queued"
+        with monkeypatch.context() as patch:
+            def fail(*args, **kwargs):
+                raise RegistryPersistenceError("write failed")
+
+            patch.setattr(whn.plugin._registry, "_atomic_write_bytes", fail)
+            assert "保存失败" in await reply(whn, official(verify, group="group-id"))
+            assert (await page())["endpoints"][0]["delivery"] == initial["delivery"]
+        assert "迁移成功" in await reply(whn, official(verify, group="group-id"))
+        moved, = (await page())["endpoints"]
+        assert moved["url"] == initial["url"] and moved["delivery"] is None
+        assert (await whn.post(secret, delivery="new-group"))[0] == 200
+        latest = (await page())["endpoints"][0]["delivery"]
+        assert latest["state"] == "skipped" and "忽略名单" in latest["reason"]
+    finally:
+        whn.http.resume.set()
+        await whn.drain()
+    assert (await page())["endpoints"][0]["delivery"] == latest
+    await reply(whn, event("move repo private"))
+    assert (await page())["endpoints"][0]["delivery"] is None
+
+
+async def test_old_waiter_reacquiring_claim_cannot_publish_to_new_group(whn, group, page, monkeypatch):
+    store = group.server._idempotency_store
+    waiting = asyncio.Event()
+    wait = store.wait
+
+    async def joined(claim):
+        waiting.set()
+        return await wait(claim)
+
+    monkeypatch.setattr(store, "wait", joined)
+    group.http.block = UPLOAD
+    group.http.responses[UPLOAD] = {}
+    owner = asyncio.create_task(group.send())
+    await asyncio.wait_for(group.http.entered.wait(), 2)
+    waiter = asyncio.create_task(group.send())
+    try:
+        await asyncio.wait_for(waiting.wait(), 2)
+        verify = await apply(whn, event("move work group current"))
+        assert "迁移成功" in await reply(whn, official(verify, group="next"))
+        group.http.responses["/v2/groups/next/bot_state"] = STATE
+        group.http.responses["/v2/groups/next/files"] = {"file_info": "valid"}
+        assert (await group.send(2))["data"]["delivered"]
+        current = (await page())["endpoints"][0]["delivery"]
+        assert current["state"] == "accepted"
+    finally:
+        group.http.resume.set()
+        results = await asyncio.gather(owner, waiter)
+    assert all(r["data"]["send_results"][0]["error"] == "qq_preparation_failed" for r in results)
+    assert (await page())["endpoints"][0]["delivery"] == current
+
+
+@pytest.mark.parametrize("other", ["accepted", "skipped", "rejected"])
+async def test_github_multiple_targets_do_not_mask_partial_acceptance(whn, page, other):
+    secret = await whn.create()
+    whn.http.responses[USER + "/messages"] = (403, {"code": 304061})
+    if other == "skipped":
+        whn.http.responses[USER + "/info"] = {"allow_proactive_msg": False}
+    if other != "rejected":
+        record = next(iter(whn.plugin._registry._records.values()))
+        record.targets.append(TargetAlias("group", f"{BOT}:GroupMessage:group-id"))
+    assert (await whn.post(secret))[0] == 202
+    await whn.drain()
+    result = (await page())["endpoints"][0]["delivery"]
+    if other == "rejected":
+        assert result["state"] == "failed" and "QQ 拒绝" in result["reason"]
+    else:
+        assert GROUP + "/messages" in whn.http.paths
+        assert result["state"] == "uncertain" and "可能已有消息被受理" in result["reason"]
+        if other == "skipped":
+            assert "目标会话" in result["reason"] and "群" not in result["reason"]
+
+
+async def test_private_opt_out_does_not_refer_to_a_group(whn, page):
+    secret = await whn.create()
+    whn.http.responses[USER + "/info"] = {"allow_proactive_msg": False}
+    await whn.post(secret)
+    await whn.drain()
+    result = (await page())["endpoints"][0]["delivery"]
+    assert result["state"] == "skipped" and "目标会话" in result["reason"]
+    assert "群" not in result["reason"] and not whn.http.messages
+
+
+@pytest.mark.parametrize("response,expected,error", [
+    (TimeoutError(), "uncertain", "send_failed"),
+    ((403, {"code": 304061}), "failed", "qq_rejected"),
+])
+async def test_first_send_timeout_and_rejection_have_distinct_receipts(group, page, response, expected, error):
+    group.http.responses[SEND] = response
+    result = await group.send()
+    assert result["data"]["send_results"][0]["error"] == error
+    assert (await page())["endpoints"][0]["delivery"]["state"] == expected
+    assert (await group.send())["data"]["skip_reason"] == "idempotency_replay"
+    assert len(group.http.messages) == 1
+
+
+async def test_rejection_after_accepted_page_is_not_total_failure(group, page):
+    group.http.block = SEND
+    task = asyncio.create_task(group.send(body=paged_ask()))
+    await asyncio.wait_for(group.http.entered.wait(), 2)
+    group.http.responses[UPLOAD] = (403, {"code": 304061})
+    group.http.resume.set()
+    result = await task
+    assert result["data"]["send_results"][0]["error"] == "qq_rejected"
+    receipt = (await page())["endpoints"][0]["delivery"]
+    assert receipt["state"] == "uncertain" and "可能已有消息被受理" in receipt["reason"]
+    assert (await group.send(body=paged_ask()))["data"]["skip_reason"] == "idempotency_replay"
+    assert len(group.http.messages) == 1
+
+
+async def test_legacy_active_onebot_needs_owner_rotation_not_page_activation(whn, page):
+    del whn.context.get_platform_inst
+    create = onebot("new group 20002 legacy --provider markdown")
+    verify = await apply(whn, create)
+    await reply(whn, onebot(verify, group="20002"))
+    record = next(iter(whn.plugin._registry._records.values()))
+    record.token_hash = ""
+    row, = (await page())["endpoints"]
+    assert row["status"] == "active" and row["credential_unclaimed"]
+    await page("rotate", row, status=400)
+    await post(whn, url(whn, row["path"]), "unclaimed", 403)
+    rotate = onebot("rotate legacy")
+    await collect(whn.plugin, rotate)
+    current, = (await page())["endpoints"]
+    assert not current.get("credential_unclaimed") and current["actions"] == row["actions"]
+    await post(whn, url(whn, row["path"]), sent_credential(rotate).removeprefix("Bearer Token: "), 200)
 
 
 async def test_omp_group_theme_and_actual_acceptance_or_skip(whn, group, page):

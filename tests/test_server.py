@@ -17,6 +17,7 @@ from core.providers import ProviderRegistry
 from core.registry import EndpointRegistry
 from core.renderer import render_subagent_timeline
 from core.sender import Sender
+from core.delivery_status import DeliverySlot
 from core.server import DEFAULT_RENDER_OPTIONS, WebhookServer
 from core.template_registry import TemplateRegistry
 from core.notification_policy import SessionScope
@@ -280,12 +281,11 @@ class FakeRegistry:
 
     def __init__(self) -> None:
         self.server_secret = "a" * 128
-        self.deliveries = {}
 
     def authenticate_delivery(self, path: str, authorization_header: str | None, *, body, signature):
         from core.models import DeliveryAuthentication
 
-        return DeliveryAuthentication(True, None, "ok", _make_endpoint())
+        return DeliveryAuthentication(True, None, "ok", _make_endpoint(), delivery_slot=DeliverySlot())
 
 
 class RequestStub:
@@ -310,13 +310,12 @@ async def test_server_uses_single_registry_authentication_api():
     class AtomicAuthRegistry:
         def __init__(self):
             self.calls = []
-            self.deliveries = {}
 
         def authenticate_delivery(self, path, token, *, body, signature):
             from core.models import DeliveryAuthentication
 
             self.calls.append((path, token))
-            return DeliveryAuthentication(True, None, "ok", _make_endpoint())
+            return DeliveryAuthentication(True, None, "ok", _make_endpoint(), delivery_slot=DeliverySlot())
 
         def __getattr__(self, name):
             raise AssertionError(f"Server 不得调用二次 Registry 查询: {name}")
