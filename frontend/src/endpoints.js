@@ -1,5 +1,6 @@
 import './endpoints.css'
 import { connectBridge } from './api'
+import { endpointEditor } from './endpoint-form'
 
 const states = { '': '全部', active: '已启用', pending_verification: '待验证', revoked: '已撤销', expired: '已过期' }
 const providers = { github: 'GitHub', omp: 'OMP', opencode: 'OpenCode', markdown: 'Markdown' }
@@ -56,6 +57,10 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
   const detail = $('detail'), search = $('search'), bot = $('bot'), provider = $('provider'), outcomeFilter = $('outcome')
   const panes = document.querySelector('.ep-panes'), loading = document.querySelector('.ep-loading')
   let data, bridge, selected, busy = false, state = ''
+  const editor = endpointEditor({
+    providers, label, copyText, request,
+    sessions: bot => bridge.apiPost('endpoints', { action: 'sessions', bot }),
+  })
 
   function clearFilters() {
     state = search.value = bot.value = provider.value = outcomeFilter.value = ''
@@ -72,7 +77,9 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
         bridge = connection.bridge
         bridge.onContext(setTheme)
       }
-      data = await bridge.apiPost('endpoints', { action, ...params })
+      const response = await bridge.apiPost('endpoints', { action, ...params })
+      const { issued, ...snapshot } = response
+      data = snapshot
       loading.hidden = true
       $('base').textContent = data.base_url
       $('base').parentElement.hidden = false
@@ -83,18 +90,28 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       const available = [...new Set(data.endpoints.map(e => e.provider))]
       options(provider, [['', 'Provider'], ...available.map(key => [key, providers[key] ?? key])])
       if (action === 'delete') panes.classList.remove('reading')
-      if (action === 'rename') clearFilters()
+      if (issued) selected = issued.path
+      if (action === 'move') selected = params.path
+      if (['create', 'move', 'rename'].includes(action)) clearFilters()
       else render()
+      if (issued || action === 'move') {
+        editor.close()
+        panes.classList.add('reading')
+        if (issued) editor.reveal(data.endpoints.find(row => row.path === issued.path), issued.credential, action, data)
+        else detail.focus()
+      }
       if (feedback) showNotice(feedback)
     } catch (error) {
       if (action === 'list' || error.status === 403 || error.message.includes('Dashboard 管理员')) {
+        editor.close()
         panes.hidden = true
         $('rows').replaceChildren()
         $('bots').replaceChildren()
         detail.replaceChildren()
         loading.hidden = false
         loading.replaceChildren(error.message, button('重新载入', () => request('list'), 'button button-secondary'))
-      } else showNotice(error.message, 'error')
+      } else if (editor.open) editor.error(error.message)
+      else showNotice(error.message, 'error')
     } finally {
       busy = false
       document.getElementById('endpoint-page').inert = false
@@ -171,7 +188,7 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       $('rows').replaceChildren(...rows.map(renderRow))
       renderDetail(active)
     } else {
-      const empty = element('div', 'ep-empty', data.endpoints.length ? '没有符合条件的 Endpoint。' : '暂无可管理的 Endpoint。')
+      const empty = element('div', 'ep-empty', data.endpoints.length ? '没有符合条件的 Endpoint。' : '暂无 Endpoint。点击「新建」，选择 Bot 和接收会话。')
       if (data.endpoints.length) empty.append(button('清空筛选', clearFilters, 'button button-secondary'))
       $('rows').replaceChildren(empty)
       detail.replaceChildren()
@@ -245,6 +262,17 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       }
       detail.append(element('section', '', element('h3', '', 'OMP 卡片主题'), themes))
     }
+    const manage = element('div', 'ep-buttons')
+    if (can('move')) manage.append(button('迁移目标', () => editor.show(row), 'button button-secondary'))
+    if (can('rotate')) manage.append(button('轮换凭据', async () => {
+      const kind = row.provider === 'github' ? 'Webhook Secret' : 'Bearer Token'
+      const pending = row.move_pending ? '待验证的迁移申请也会取消。' : ''
+      if (await confirmAction({ title: `轮换 ${kind}？`, confirmLabel: '确认轮换', danger: true,
+        message: `${label(row)}。旧凭据立即失效，URL 和接收目标不变。${pending}新凭据只显示一次，请及时更新发送端。` })) {
+        await update('rotate')
+      }
+    }, 'button button-secondary'))
+    if (manage.childElementCount) header.append(manage)
     const actions = element('div', 'ep-buttons')
     for (const action of ['revoke', 'delete']) {
       if (!can(action)) continue
@@ -264,6 +292,7 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
   $('copy-base').append(copyIcon())
   $('copy-base').onclick = () => copy()
   $('refresh').onclick = () => request('list', {}, '已刷新')
+  $('create').onclick = () => editor.show()
   options(outcomeFilter, [['', '投递结果'], ...Object.entries(results)])
   for (const control of [search, bot, provider, outcomeFilter]) control.oninput = render
   request('list')

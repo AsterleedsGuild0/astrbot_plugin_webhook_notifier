@@ -30,7 +30,7 @@
 
 - `POST` 支持 `application/json` 和 `application/x-www-form-urlencoded` 的单个 `payload`，使用 UTF-8、无压缩。按 Endpoint Secret 对**解码前的完整字节**计算 HMAC-SHA256，以恒定时间比较 `X-Hub-Signature-256: sha256=<hex>`。不接受 Bearer、PAT 或仅 SHA-1。验签先于解析和事件过滤。缺签名或错误签名 `401`；不支持的媒体类型 `415`；超过 `server.body_limit_bytes`（默认 256 KiB）`413`；签名通过但正文、事件名或投递 ID 无效 `400`。
 - 每个 Endpoint 的[忽略名单](command-reference.md#github-忽略名单)默认空。`--ignore-sender` 和 `token ignore add` 将用户名解析为数字 ID，也可直接填写 `id:数字`。除 `ping` 外，新规则只匹配顶层 `sender.id` 的整数值；旧登录名规则仍按 `sender.login` 忽略大小写匹配。接收事件时不查询 GitHub。只看触发者，不看显示名、邮箱、提交作者、推送人字段或议题作者。任一规则命中即跳过整条事件。
-- 忽略账号、未订阅的动作或事件、非默认分支、仅私聊且开关关闭均返回 `200 skipped`。Secret 仅通过创建者私聊交付，不单独保存明文；`rotate` 立即作废旧 Secret，删除后同名重建须同时更新 URL 和 Secret。
+- 忽略账号、未订阅的动作或事件、非默认分支、仅私聊且开关关闭均返回 `200 skipped`。Secret 通过创建者私聊或 Dashboard 管理员的创建、轮换结果一次性交付，不单独保存明文；轮换立即作废旧 Secret，删除后同名重建须同时更新 URL 和 Secret。
 - `202 accepted` 仅表示进入进程内队列（最多等待 64 条），不等待渲染、关系查询和 QQ 投递。满队列 `503`，不占用本次去重记录，可手工重投。按 Endpoint 实例和 `X-GitHub-Delivery` 去重；并发重复与缓存命中返回 `200 skipped`，不等待首条。完成后缓存 10 分钟，最多 2048 项，满时淘汰最久未使用的已完成项。轮换不改变实例。撤销或删除后不再向 QQ 提交旧任务，即使同名重建也不会转投。
 - 进程重启会丢失队列和去重记录；不持久化、不自动补发。[GitHub 不自动重投失败请求](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)。投递失败或策略跳过不改变已返回的 `202`。
 - GitHub 白底横卡顶部显示仓库与动作，底部显示操作者和时间。新建 Issue 显示正文摘录，关闭时按实际原因说明；新建 PR 显示提交、文件和增删行统计，合并时显示分支和合并人。缺少的字段省略，过长的标题、分支和提交首行会折叠。审查通过、要求修改、提出意见分别用绿、红、蓝色。

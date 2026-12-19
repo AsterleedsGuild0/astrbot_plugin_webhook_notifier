@@ -64,6 +64,8 @@ async def test_requires_current_signed_dashboard_login_not_scope_or_claimed_role
         request.username = principal
         await page(status=403, username="operator", admin=True)
         await page("delete", row, status=403, owner="person", admin=True)
+        for action in ("sessions", "create", "move", "rotate"):
+            await page(action, row, status=403, admin=True)
     request.username = "operator"
     for invalid in (
         "not-a-login", credential(key="other-test-signing-key-of-sufficient-length"),
@@ -94,7 +96,7 @@ async def test_api_key_direct_calls_cannot_read_lookup_or_write_even_with_login_
         ({"X-API-Key": "synthetic"}, {}), ({}, {"api_key": "synthetic"}), ({}, {"key": "synthetic"}),
     ):
         request.headers, request.query = headers, query
-        for action in ("list", "rename", "add", "remove", "theme", "revoke", "delete"):
+        for action in ("list", "sessions", "create", "move", "rotate", "rename", "add", "remove", "theme", "revoke", "delete"):
             await page(action, row, value="author", status=403, username="operator", admin=True)
     request.headers, request.query = {}, {}
     request.username = "api_key:operator"
@@ -368,7 +370,8 @@ async def test_legacy_active_onebot_needs_owner_rotation_not_page_activation(whn
     rotate = onebot("rotate legacy")
     await collect(whn.plugin, rotate)
     current, = (await page())["endpoints"]
-    assert not current.get("credential_unclaimed") and current["actions"] == row["actions"]
+    assert not current.get("credential_unclaimed")
+    assert {"move", "rotate"}.issubset(current["actions"])
     await post(whn, url(whn, row["path"]), sent_credential(rotate).removeprefix("Bearer Token: "), 200)
 
 

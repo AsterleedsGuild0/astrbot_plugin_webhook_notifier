@@ -28,15 +28,15 @@ Token 不从 URL query 读取。公网暴露时应由反向代理或隧道层提
 
 - **Base URL**：仅通过已认证的 AstrBot Plugin Page 获取。
 - **Endpoint Path**：在创建、申请或列表的安全聊天摘要中展示。
-- **Bearer Token 或 GitHub Secret**：仅在私聊创建、申请群通知或轮换时独立发送一次。
+- **Bearer Token 或 GitHub Secret**：通过聊天创建、申请或轮换时，在私聊中独立发送一次；通过 Dashboard 创建或轮换时，只在本次成功结果中显示一次。
 
 Plugin Page 的 Base URL 接口只返回 Base URL 与是否已配置，不返回 Token、Registry、owner、Endpoint、目标 UMO 或服务端密钥。配置了 `public_base_url` 时，该值被视为已经包含所需基础路径语义；页面不会再次自动拼接 `base_path`。
 
 ### Endpoint 管理页的权限
 
-只有使用当前 AstrBot Dashboard 管理员账号登录后才能管理 Endpoint。页面每次读取和修改都由服务端核验登录身份。具有 `plugin` 作用域的 API Key、页面资源凭据、普通聊天身份和群管理员身份都不授予这一权限。页面不展示 Bearer Token、GitHub Secret、群验证码或 Webhook 请求正文。
+只有使用当前 AstrBot Dashboard 管理员账号登录后才能管理 Endpoint。页面每次读取和修改都由服务端核验登录身份。具有 `plugin` 作用域的 API Key、页面资源凭据、普通聊天身份和群管理员身份都不授予这一权限。页面不提供凭据回查，不展示群验证码或 Webhook 请求正文。请勿记录响应正文；复制后注意设备的剪贴板历史。若响应丢失，先刷新确认入口状态，需要时轮换凭据。
 
-**Dashboard 管理员能跨所有者操作**：查看目标和最近投递结果，复制完整 URL，改名，修改 GitHub 忽略名单或 OMP 主题，撤销或永久删除入口。请勿共享 Dashboard 管理员账号。仅通过受信任的设备和 HTTPS 登录，离开前退出登录。永久删除后即使重新创建同名入口，也需要重新配置地址和凭据。
+**Dashboard 管理员能跨所有者操作**：查看目标和最近投递结果，复制完整 URL，迁移到同一 Bot 的其他已知会话，轮换凭据，改名，修改 GitHub 忽略名单或 OMP 主题，撤销或永久删除入口。网页创建或迁移无需 QQ 账号配对或群验证。网页新建入口由 Dashboard 管理；迁移或轮换保留原所有者，并取消旧的待验证迁移。请核对接收会话，尤其是私有仓库通知。仅通过受信任的设备和 HTTPS 登录，不共享账号，离开前退出登录。永久删除后即使重新创建同名入口，也需要重新配置地址和凭据。
 
 聊天命令的权限独立判断。原 Bot 下的所有者可以管理自己的入口；AstrBot 超级管理员在私聊中可以查询和撤销他人的记录，但不能代改或代删。
 

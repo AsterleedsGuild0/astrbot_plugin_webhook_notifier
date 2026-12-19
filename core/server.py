@@ -178,7 +178,12 @@ class WebhookServer:
             self._config.host,
             self._config.port,
         )
-        await self._site.start()
+        try:
+            await self._site.start()
+        except BaseException:
+            self._site = None
+            await self._runner.cleanup()
+            raise
         logger.info(
             f"[WebhookNotifier] HTTP 服务已启动: "
             f"http://{self._config.host}:{self._config.port}{base}"
@@ -201,6 +206,12 @@ class WebhookServer:
         if self._runner:
             await self._runner.cleanup()
         logger.info("[WebhookNotifier] HTTP 服务已停止")
+
+    @property
+    def bound_port(self) -> int:
+        if self._runner and self._runner.addresses:
+            return self._runner.addresses[0][1]
+        return self._config.port
 
     @property
     def running(self) -> bool:

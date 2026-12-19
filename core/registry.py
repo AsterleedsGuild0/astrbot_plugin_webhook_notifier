@@ -48,6 +48,8 @@ REGISTRY_VERSION = 2
 GITHUB_REGISTRY_VERSION = 3
 PENDING_EXPIRY_SECONDS = 600
 MANAGED = "managed"
+# Reserved outside the numeric OneBot and QQ OpenID namespaces.
+DASHBOARD_OWNER = "dashboard:admin"
 QUARANTINED_LEGACY = "quarantined_legacy"
 PREBOUND_GROUP = "prebound_group"
 BIND_CURRENT_GROUP = "bind_current_group"
@@ -1007,6 +1009,25 @@ class EndpointRegistry:
         with self._moving_target() as retarget:
             return self._transaction(mutate)
 
+    def move_known_target(
+        self, owner_platform_id: str, owner_user_id: str, name: str, target_umo: str,
+    ) -> None:
+        """An administrator has selected a known session; supersede any chat challenge."""
+        def mutate(records, quarantine, pending):
+            record = records.get(_record_key(owner_platform_id, owner_user_id, name))
+            if not record or not _can_move(record):
+                raise RegistryConflictError("只能迁移已激活且已领取凭据的单目标 Endpoint。")
+            bot, kind, identifier = target_umo.split(":", 2)
+            if bot != owner_platform_id or kind not in ("FriendMessage", "GroupMessage") or not identifier:
+                raise RegistryConflictError("只能迁移到同一 Bot 下的私聊或群聊。")
+            if record.targets[0].umo == target_umo:
+                raise RegistryConflictError("请选择与当前目标不同的会话。")
+            self._clear_pending(record, pending)
+            retarget(record, target_umo)
+
+        with self._moving_target() as retarget:
+            self._transaction(mutate)
+
     def get_pending_descriptor(
         self, owner_platform_id: str, request_id: str
     ) -> dict[str, Any] | None:
@@ -1204,7 +1225,7 @@ class EndpointRegistry:
         return counts
 
     def rotate_token(
-        self, owner_platform_id: str, owner_user_id: str, name: str
+        self, owner_platform_id: str, owner_user_id: str, name: str, *, cancel_move: bool = False,
     ) -> tuple[bool, str]:
         def mutate(records, quarantine, pending):
             record = records.get(_record_key(owner_platform_id, owner_user_id, name))
@@ -1212,6 +1233,8 @@ class EndpointRegistry:
                 return (False, "endpoint 不存在")
             if record.status != EndpointStatus.ACTIVE.value:
                 return (False, "只有 active 状态的 endpoint 可以轮换 token")
+            if cancel_move:
+                self._clear_pending(record, pending)
             return (True, self._issue_credential(record))
 
         return self._transaction(mutate)

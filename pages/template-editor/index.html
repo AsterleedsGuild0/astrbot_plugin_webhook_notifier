@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
     <title>Webhook Notifier</title>
-    <script type="module" crossorigin src="./assets/index-B1-0kjkV.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DeLcFuvQ.css">
+    <script type="module" crossorigin src="./assets/index-2u1_8cEy.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DiAkMMH4.css">
   </head>
   <body>
     <div id="notice-region" class="notice-region" role="status" aria-live="polite"></div>
@@ -36,7 +36,10 @@
           <section class="ep-index">
             <div class="ep-between">
               <h1>Endpoint 管理 <small id="ep-count"></small></h1>
-              <button id="ep-refresh" aria-label="刷新列表"><svg viewBox="0 0 24 24"><path d="M20 9a8.5 8.5 0 1 0 .4 5M20 4v5h-5"/></svg>刷新</button>
+              <div class="ep-buttons ep-toolbar">
+                <button id="ep-refresh" aria-label="刷新列表" title="刷新列表"><svg viewBox="0 0 24 24"><path d="M20 9a8.5 8.5 0 1 0 .4 5M20 4v5h-5"/></svg><span>刷新</span></button>
+                <button id="ep-create" class="button button-primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m8-8H4"/></svg>新建</button>
+              </div>
             </div>
             <div id="ep-tabs" aria-label="入口状态"></div>
             <div class="ep-filters">
@@ -52,6 +55,34 @@
           <aside id="ep-detail" aria-label="Endpoint 详情" tabindex="-1"></aside>
         </div>
       </div>
+      <dialog id="ep-editor" class="ep-dialog" aria-labelledby="ep-editor-title">
+        <form id="ep-form" autocomplete="off">
+          <h2 id="ep-editor-title"></h2>
+          <div class="ep-form-content">
+            <div id="ep-source"></div>
+            <div id="ep-fields">
+              <div class="ep-pair">
+                <label>Bot 实例<select id="ep-instance" required></select></label>
+                <label>Provider<select id="ep-protocol" required></select></label>
+              </div>
+              <label>名称<input id="ep-name" placeholder="留空自动生成" spellcheck="false" /></label>
+              <label id="ep-ignore-field" hidden>GitHub 忽略名单<input id="ep-logins" placeholder="用户名或 id:数字，用空格或逗号分隔" spellcheck="false" /></label>
+              <label id="ep-theme-field" hidden>OMP 卡片主题<select id="ep-theme"><option value="light">浅色</option><option value="dark">深色</option></select></label>
+            </div>
+            <div class="ep-between">
+              <strong id="ep-target-label">接收会话</strong>
+              <button type="button" id="ep-load-sessions" class="button button-quiet">刷新会话</button>
+            </div>
+            <input id="ep-find" type="search" placeholder="搜索会话名称或 ID" aria-label="搜索会话名称或 ID" />
+            <div id="ep-targets" role="radiogroup" aria-labelledby="ep-target-label"></div>
+            <p id="ep-guidance"></p>
+            <p id="ep-selection" aria-live="polite"></p>
+            <p id="ep-problem" class="ep-danger" role="alert"></p>
+          </div>
+          <footer><button type="button" id="ep-cancel" class="button button-secondary">取消</button><button id="ep-submit" class="button button-primary" type="submit"></button></footer>
+        </form>
+      </dialog>
+      <dialog id="ep-issued" class="ep-dialog" aria-labelledby="ep-issued-title"></dialog>
     </main>
     <div class="app-shell" id="templates-page" hidden>
       <header class="page-header">

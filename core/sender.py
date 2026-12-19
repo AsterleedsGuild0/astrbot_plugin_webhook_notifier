@@ -259,6 +259,10 @@ class Sender:
                     raise Skipped("target_scope_mismatch")
                 if _should_skip_target(self, target):
                     raise Skipped("private_notifications_disabled")
+                if target.umo.startswith(f"{platform_id}:GroupMessage:"):
+                    platform = self._context.get_platform_inst(platform_id)
+                    if not getattr(platform, "_allow_group_proactive_send", False):
+                        raise Skipped("proactive_messages_disabled")
 
         return await QQDelivery(http, check).deliver(
             endpoint.targets, event, render, fallback_to_text, self._github_avatars,

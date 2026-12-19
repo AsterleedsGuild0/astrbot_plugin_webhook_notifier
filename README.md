@@ -105,11 +105,17 @@ JSON
 
 用 **AstrBot Dashboard 管理员账号**登录 WebUI，在侧栏打开 **Webhook Notifier → Endpoint 管理**。页面直接列出各 Bot 下所有用户的可管理入口，无需在聊天中授权。通知模板管理和 Webhook Base URL 仍可直接使用。
 
+**新建**：选择 Bot 实例、Provider 和接收会话。名称留空会自动生成。GitHub 仅支持 QQ 官方 Bot（WebSocket），可填要忽略的 GitHub 用户名或 `id:数字`；OMP 可选浅色或深色卡片。创建后分别复制完整 Webhook URL 和凭据（GitHub 用 Webhook Secret，其他用 Bearer Token）。**凭据只显示一次**，关闭或刷新后不能再查。
+
+- 按会话名或标识搜索，同名时核对 Bot、群聊或私聊标识。没有目标时，先在目标会话里唤醒对应 Bot（如 `whn status`），等它回复后点「刷新会话」。QQ 官方只列当前实例识别的普通群和单聊，不支持频道及频道私信；重启后可能需要重新互动。OneBot 读取 AstrBot 已记录的会话。
+- 网页创建无需绑定 QQ 账号或群验证，入口归 Dashboard 管理。私聊主动通知开关、群主动消息权限和各平台发送限制仍然生效。
+- **迁移目标**：在已启用的单目标入口里，对照原目标和同一 Bot 下的新会话后保存。URL、凭据和通知设置不变。**轮换凭据**：确认后旧值立即失效，URL 和目标不变，请立即更新发送端。两项操作都保留原所有者，并取消尚未验证的迁移申请。
+
 1. 按名称、Bot、所有者或目标搜索，再按 Provider、入口状态或投递结果筛选。同名入口要核对 **Bot、所有者和群聊／私聊目标**。启用中的入口可直接复制完整 URL，地址不含凭据，改名也不会改变地址。
 2. Dashboard 管理员可以跨所有者改名、切换 OMP 卡片主题，也可按用户名（不含 `@`）管理已启用的 GitHub 入口的忽略名单。新增用户名会解析为数字 ID，账号改名后规则仍有效。纯 ID 和旧用户名规则可单独移除。页面和原 Bot 的聊天命令共用设置，点击「刷新」可查看最新改动。
 3. **撤销**会停用地址和凭据，保留记录和名称，不能恢复。**永久删除**会移除记录并释放名称，无需先撤销；同名重建也不能复用原地址或凭据。确认前请核对具体入口，因为管理员也能删除他人的记录。
 
-网页权限不改变聊天权限。聊天里的管理命令仍限原 Bot 下的所有者；AstrBot 超级管理员可查询和撤销他人的入口，不能代改或代删。创建、迁移和轮换凭据仍在聊天中操作。
+网页权限不改变聊天权限。聊天里的管理命令仍限原 Bot 下的所有者，接收人不会自动获得管理权；AstrBot 超级管理员可查询和撤销他人的入口，不能代改或代删。
 
 「最近一次投递」只显示本次插件运行期间当前目标的最新结果和本地时间，不保留历史。迁移到其他目标后，旧目标的结果不再显示。已入队不代表已发送，交给 AstrBot 不等于平台确认，平台受理也不能证明用户收到通知。
 
@@ -126,6 +132,8 @@ JSON
 - 你需要有权在目标仓库添加 Webhook。请 AstrBot 管理员确认 GitHub 能访问插件的公网 HTTPS 地址，首次接入前[备份 Registry 和密钥](docs/security-and-operations.md#github-secret-与备份)。私仓的标题、议题摘录、评论、审查意见和提交摘要会发到群里。图片模式会把卡片内容（含头像）交给 T2I 服务渲染，评论和审查正文不进图片。
 
 ### 2. 绑定 QQ 群
+
+Dashboard 管理员可在[插件页新建](#在插件页管理-endpoint) GitHub 入口，选好群聊并保存 URL 和 Webhook Secret 后直接前往第 3 步。以下是通过聊天申请的方式。
 
 示例中私聊免唤醒，群唤醒词为 `!`。如果你的 Bot 用 `/`，就写成 `/whn …`。**从申请到群验证共 10 分钟**，过期需重新申请。
 
@@ -155,7 +163,7 @@ JSON
 | --- | --- |
 | Payload URL | 粘贴刚复制的完整 URL，例如 `https://hooks.example.invalid/webhook/u/<路径标识>`。不要重复加 `/webhook`，也不要用 `repo` 猜路径 |
 | Content type | 选择 `application/json` |
-| Secret | 只粘贴私聊中 `GitHub Secret:` 后面的值，不含标签，不放进 URL |
+| Secret | 粘贴创建时页面显示的 Webhook Secret 或私聊中 `GitHub Secret:` 后面的值，不含标签，不放进 URL |
 | SSL verification | 保持 **Enable SSL verification** |
 | Which events would you like to trigger this webhook? | 选择 **Let me select individual events**，按下表勾选 |
 | Active | 保持勾选，点击 **Add webhook** 保存 |

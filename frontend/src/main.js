@@ -222,7 +222,8 @@ function copyWithFallback(value) {
   textarea.style.position = 'fixed'
   textarea.style.opacity = '0'
   textarea.style.pointerEvents = 'none'
-  document.body.append(textarea)
+  const container = document.querySelector('dialog:modal') ?? document.body
+  container.append(textarea)
   textarea.select()
   let copied = false
   try {

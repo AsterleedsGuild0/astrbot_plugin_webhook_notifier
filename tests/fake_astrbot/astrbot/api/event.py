@@ -44,6 +44,10 @@ class filter:
     """命令过滤器装饰器，仅用于类型标注。"""
 
     @staticmethod
+    def after_message_sent():
+        return lambda handler: handler
+
+    @staticmethod
     def command(name: str):
         def decorator(func):
             func._command = name

@@ -18,7 +18,10 @@ from astrbot.api.star import Context, Star, StarTools, register
 from astrbot.api.web import error_response, json_response, request
 from astrbot.core.platform.message_type import MessageType
 
-from .core.endpoint_page import PageError, change_endpoint, list_endpoints, require_dashboard_admin
+from .core.endpoint_page import (
+    PageError, change_endpoint, create_endpoint, list_endpoints, require_dashboard_admin, session_options,
+)
+from .core.endpoint_sessions import SessionDirectory, SessionError
 from .core.help_card import (
     HELP_CARD_BODY_PADDING,
     HELP_CARD_CANVAS_WIDTH,
@@ -52,6 +55,7 @@ from .core.markdown import MARKDOWN_EVENT, MarkdownProviderAdapter
 from .core.providers import DEFAULT_PROVIDER, ProviderRegistry
 from .core.registry import (
     BIND_CURRENT_GROUP,
+    DASHBOARD_OWNER,
     PREBOUND_GROUP,
     EndpointRegistry,
     PendingCreationExpired,
@@ -168,6 +172,8 @@ class WebhookNotifierPlugin(Star):
         self._github_avatars: GitHubAvatarCache | None = None
         self._sender: Sender | None = None
         self._server: WebhookServer | None = None
+        self._server_lock = asyncio.Lock()
+        self._sessions = SessionDirectory(context)
         self._server_config: ServerConfig | None = None
         # 构造期注册并冻结全部内置 Provider，供命令校验和 HTTP 路由共用。
         self._provider_registry: ProviderRegistry | None = None
@@ -232,8 +238,9 @@ class WebhookNotifierPlugin(Star):
         # In-flight user and group lookups must not write a stale snapshot after reload.
         self._registry = None
         try:
-            if self._server:
-                await self._server.stop()
+            async with self._server_lock:
+                if self._server:
+                    await self._server.stop()
         finally:
             if self._github_avatars:
                 await self._github_avatars.close()
@@ -280,8 +287,12 @@ class WebhookNotifierPlugin(Star):
             )
 
     async def _api_endpoints(self):
+        registry = self._registry
+
         def authorize() -> None:
             require_dashboard_admin(self.context.get_config())
+            if self._registry is not registry:
+                raise PageError("插件已重载，请重新打开页面。", 409)
 
         try:
             try:
@@ -289,13 +300,41 @@ class WebhookNotifierPlugin(Star):
             except ValueError:
                 return error_response("请求体必须是 JSON 对象。", status_code=400)
             authorize()
-            registry = self._registry
-            if not registry:
+            if not registry or not self._provider_registry:
                 return error_response("Endpoint 管理尚未就绪。", status_code=503)
-            if body.get("action") != "list":
-                await change_endpoint(registry, authorize, self._resolve_github_senders, body)
+            headers = {"Cache-Control": "no-store"}
+            action = body.get("action")
+            if action == "sessions":
+                options = await session_options(self._sessions, body)
+                authorize()
+                options["private_enabled"] = bool(self.config.get("enable_private_notifications", False))
+                return json_response(options, headers=headers)
+            issued = None
+            if action == "create":
+                record, credential = await create_endpoint(
+                    registry, self._sessions, self._provider_registry.providers, authorize,
+                    self._resolve_github_senders, body,
+                )
+                await self._ensure_server_running()
+                authorize()
+                with registry.locked_managed(record.path) as current:
+                    if not current or current.token_hash != record.token_hash or current.status != "active":
+                        raise PageError("创建后入口已变更，请刷新列表。", 409)
+                issued = {"path": record.path, "credential": credential}
+            elif action != "list":
+                credential = await change_endpoint(
+                    registry, self._sessions, authorize, self._resolve_github_senders, body,
+                )
+                if credential:
+                    issued = {"path": body["path"], "credential": credential}
             base = self._base_url()
-            return json_response({**base, "endpoints": list_endpoints(registry, base["base_url"])})
+            data = {**base, "endpoints": list_endpoints(registry, base["base_url"])}
+            if issued:
+                data["issued"] = issued
+                data["listening"] = bool(self._server and self._server.running)
+            return json_response(data, headers=headers)
+        except SessionError as exc:
+            return error_response(str(exc), status_code=400)
         except PageError as exc:
             return error_response(str(exc), status_code=exc.status)
         except IgnoreError as exc:
@@ -316,7 +355,8 @@ class WebhookNotifierPlugin(Star):
         if configured_base:
             return {"base_url": configured_base.rstrip("/"), "configured": True}
         base_path = config.base_path.rstrip("/")
-        return {"base_url": f"http://{config.host}:{config.port}{base_path}", "configured": False}
+        port = config.port or (self._server.bound_port if self._server else 0)
+        return {"base_url": f"http://{config.host}:{port}{base_path}", "configured": False}
 
     def _template_registry_or_response(self):
         if self._template_registry is None:
@@ -485,6 +525,13 @@ class WebhookNotifierPlugin(Star):
         }
 
     # ─── 状态命令 ───────────────────────────────────────────
+
+    @filter.after_message_sent()
+    async def remember_private_session(self, event: AstrMessageEvent):
+        """Differentiate QQ C2C from guild DMs without waking or reading messages."""
+        if (self._registry and self._get_adapter_kind(event) == "qq_official"
+                and self._is_private(event) and self._is_qq_c2c(event)):
+            self._sessions.remember_c2c(event)
 
     @filter.command("webhook_notifier")
     async def status_long(self, event: AstrMessageEvent):
@@ -1083,6 +1130,8 @@ class WebhookNotifierPlugin(Star):
         commands: _CommandRoots = PLACEHOLDER_COMMAND_ROOTS,
     ) -> Any:
         """处理 /whn token 子命令。"""
+        if event.get_sender_id() == DASHBOARD_OWNER:
+            return "该身份不能通过聊天管理 Endpoint。"
         if not args:
             return (
                 "用法:\n"
@@ -1892,9 +1941,9 @@ class WebhookNotifierPlugin(Star):
 
     async def _ensure_server_running(self) -> None:
         """如果 HTTP 服务未运行，则启动。"""
-        if self._server and self._server.running:
-            return
-        await self._start_server()
+        async with self._server_lock:
+            if not self._server or not self._server.running:
+                await self._start_server()
 
     async def _start_server(self) -> None:
         """启动 HTTP 服务。"""

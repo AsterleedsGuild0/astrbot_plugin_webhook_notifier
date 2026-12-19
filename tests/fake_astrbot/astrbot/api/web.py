@@ -15,8 +15,8 @@ class _Request:
 request = _Request()
 
 
-def json_response(data: Any, status: int = 200):
-    return data, status
+def json_response(data: Any, *, status_code: int = 200, headers=None):
+    return data, status_code
 
 
 def error_response(message: str, *, status_code: int = 400):
