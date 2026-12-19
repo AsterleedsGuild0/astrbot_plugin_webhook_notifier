@@ -205,9 +205,10 @@ class SessionDirectory:
                 plugin_id="asterleedsguild0/astrbot_plugin_qq_group_bridge",
                 service_id="group-profiles", timeout=0,
             )
-            replies = await asyncio.wait_for(asyncio.gather(*(
-                bridge.lookup(bot, appid, ids) for (bot, appid), ids in requests.items()
-            ), return_exceptions=True), timeout=1)
+            replies = await asyncio.gather(*(
+                asyncio.wait_for(bridge.lookup(bot, appid, ids), timeout=1)
+                for (bot, appid), ids in requests.items()
+            ), return_exceptions=True)
         except Exception:
             # An optional plugin can disappear or fail independently of the Dashboard.
             return {}

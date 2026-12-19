@@ -1,5 +1,6 @@
 """Dashboard lifecycle against the registered page API, disk registry and loopback server."""
 
+import asyncio
 from copy import copy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -213,6 +214,33 @@ async def test_official_group_bridge_keeps_same_name_selection_and_delivery_scop
     assert "group_number" not in (await page())["endpoints"][0]["targets"][0]
     del whn.context.service
     await github(whn, row["url"], secret, "moved", 202, ["/v2/groups/team/bot_state", "/v2/groups/team/messages"])
+
+
+async def test_slow_official_instance_does_not_hide_another_bots_group(whn, page, directory):
+    directory.appid = "app-a"
+    whn.context.get_platform_inst("other").appid = "app-b"
+    for bot in (BOT, "other"):
+        await page("create", bot=bot, provider="github", name="sample", target=(await keys(page, bot))["team"])
+    before = {row["bot"]: row for row in (await page())["endpoints"]}
+    cancelled = asyncio.Event()
+
+    async def lookup(bot, appid, ids):
+        if bot == "other":
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+        return {"team": {"number": "10002", "name": "测试群"}}
+
+    whn.context.service = SimpleNamespace(require=AsyncMock(return_value=SimpleNamespace(lookup=lookup)))
+    async with asyncio.timeout(3):
+        after = {row["bot"]: row for row in (await page())["endpoints"]}
+    assert cancelled.is_set()
+    assert after["other"] == before["other"]
+    target = after[BOT]["targets"][0]
+    assert target["group_number"] == "10002" and target["key"] == before[BOT]["targets"][0]["key"]
+    for key in ("owner", "revision", "url"):
+        assert after[BOT][key] == before[BOT][key]
 
 
 @pytest.mark.parametrize("failure", ["missing", "unloaded", "empty", "invalid", "replaced"])
