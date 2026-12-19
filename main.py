@@ -43,6 +43,7 @@ from .core.notification_policy import (
     normalize_notification_mode,
 )
 from .core.github import GitHubProviderAdapter
+from .core.github_avatar import GitHubAvatarCache
 from .core.github_ignore import IgnoreError, ignore_text, resolve_senders
 from .core.omp import OmpProviderAdapter
 from .core.opencode import OpenCodeProviderAdapter
@@ -163,6 +164,7 @@ class WebhookNotifierPlugin(Star):
         # 运行时组件（在 initialize 中初始化）
         self._registry: EndpointRegistry | None = None
         self._template_registry: TemplateRegistry | None = None
+        self._github_avatars: GitHubAvatarCache | None = None
         self._sender: Sender | None = None
         self._server: WebhookServer | None = None
         self._server_config: ServerConfig | None = None
@@ -193,10 +195,11 @@ class WebhookNotifierPlugin(Star):
         except Exception as e:
             logger.error(f"[WebhookNotifier] 模板 Registry 初始化失败: {e}")
 
-        # 初始化 Sender
+        self._github_avatars = GitHubAvatarCache(data_dir)
         self._sender = Sender(
             self.context,
             bool(self.config.get("enable_private_notifications", False)),
+            github_avatars=self._github_avatars,
         )
 
         # 初始化服务器配置
@@ -227,8 +230,12 @@ class WebhookNotifierPlugin(Star):
     async def terminate(self) -> None:
         # In-flight user and group lookups must not write a stale snapshot after reload.
         self._registry = None
-        if self._server:
-            await self._server.stop()
+        try:
+            if self._server:
+                await self._server.stop()
+        finally:
+            if self._github_avatars:
+                await self._github_avatars.close()
         logger.info("[WebhookNotifier] 插件已卸载")
 
     # ─── Template Web API ───────────────────────────────────

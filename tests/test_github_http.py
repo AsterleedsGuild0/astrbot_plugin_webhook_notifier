@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
+import io
 import json
 import re
 from contextlib import asynccontextmanager
@@ -16,6 +18,7 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer as LocalServer
+from PIL import Image
 
 from astrbot.api import AstrBotConfig
 from astrbot.api.star import Context, StarTools
@@ -35,6 +38,7 @@ from astrbot_plugin_webhook_notifier.main import WebhookNotifierPlugin
 BOT = "qq-bot-a"
 JSON = "application/json"
 FORM = "application/x-www-form-urlencoded"
+AVATAR = "https://avatars.githubusercontent.com/u/23?v=4"
 
 
 def event(command, *, bot=BOT, user="person", group=False, role="admin"):
@@ -87,6 +91,12 @@ class Harness:
         self.http = BotHTTP()
         self.other = BotHTTP()
         self.lookups = []
+        self.avatar_urls = []
+        self.avatar_entered = asyncio.Event()
+        self.avatar_release = asyncio.Event()
+        self.avatar_release.set()
+        self.avatar_timeout = False
+        self.avatar_image = None
         self.users = {
             "author": {"login": "Author", "id": 101},
             "me": {"login": "Me", "id": 102},
@@ -169,7 +179,7 @@ async def whn(tmp_path, monkeypatch):
             assert "Authorization" not in request.headers
             response = web.StreamResponse(headers={"Content-Type": "image/png"})
             await response.prepare(request)
-            data = png_bytes()
+            data = app.avatar_image or png_bytes()
             await response.write(data[:24])
             await response.write(data[24:])
             return response
@@ -179,10 +189,20 @@ async def whn(tmp_path, monkeypatch):
         users.router.add_get("/avatar", avatar)
         original_get = aiohttp.ClientSession.get
 
+        @asynccontextmanager
+        async def local_avatar(client, url, **options):
+            app.avatar_urls.append(url)
+            app.avatar_entered.set()
+            await app.avatar_release.wait()
+            if app.avatar_timeout:
+                raise asyncio.TimeoutError()
+            async with original_get(client, api.make_url("/avatar"), **options) as response:
+                yield response
+
         def local_get(client, url, **options):
-            if url == "https://avatars.githubusercontent.com/u/23?v=4":
+            if url in (AVATAR, AVATAR[:-1] + "5"):
                 assert not options["allow_redirects"] and 0 < client.timeout.total <= 2
-                return original_get(client, api.make_url("/avatar"), **options)
+                return local_avatar(client, url, **options)
             assert url.startswith("https://api.github.com/users/")
             assert not options["allow_redirects"] and 0 < client.timeout.total <= 5
             login = url.rsplit("/", 1)[-1]
@@ -491,19 +511,14 @@ async def test_delivery_cache_expires_after_processing(whn, monkeypatch):
 @pytest.mark.parametrize("change", ["revoke", "migrate", "renderer"])
 async def test_target_is_checked_after_avatar_before_t2i(whn, monkeypatch, local_upload, change):
     whn.config["render_mode"] = "html_image"
-    started, resume = asyncio.Event(), asyncio.Event()
+    started, resume = whn.avatar_entered, whn.avatar_release
+    resume.clear()
     calls = []
-
-    async def avatar(url):
-        started.set()
-        await resume.wait()
-        return ""
 
     async def render(template, data, *, umo=None, **kwargs):
         calls.append(umo)
         return png_bytes()
 
-    monkeypatch.setattr(qq_delivery, "github_avatar", avatar)
     whn.plugin.html_render = render
     secret = await whn.create()
     sender = whn.plugin._server._sender
@@ -516,7 +531,7 @@ async def test_target_is_checked_after_avatar_before_t2i(whn, monkeypatch, local
 
     monkeypatch.setattr(sender, "github_render_umo", select_renderer)
     payload = payload_for("issue_comment")
-    payload["comment"]["user"]["avatar_url"] = "https://avatars.githubusercontent.com/u/23?v=4"
+    payload["comment"]["user"]["avatar_url"] = AVATAR
     assert (await whn.post(secret, data=json.dumps(payload).encode()))[0] == 202
     await asyncio.wait_for(started.wait(), 3)
     if change == "revoke":
@@ -578,12 +593,136 @@ def local_upload(monkeypatch):
     monkeypatch.setattr(qq_delivery, "aiohttp", SimpleNamespace(ClientSession=session))
 
 
+@pytest_asyncio.fixture
+async def avatar_card(whn, local_upload, monkeypatch):
+    whn.config["render_mode"] = "html_image"
+    whn.now = 1_800_000_000
+    whn.plugin._github_avatars._clock = lambda: whn.now
+    rendered = []
+    card = png_bytes()
+
+    async def render(self, template, data, *, umo=None, **kwargs):
+        rendered.append(data["rendered_html"])
+        return card
+
+    monkeypatch.setattr(WebhookNotifierPlugin, "html_render", render)
+    secrets = {"repo": await whn.create()}
+
+    async def send(name="repo", url=AVATAR):
+        if name not in secrets:
+            secrets[name] = await whn.create(name)
+        payload = payload_for("issue_comment")
+        payload["comment"]["user"]["avatar_url"] = url
+        body = json.dumps(payload).replace("example/project", f"example/{name}").encode()
+        count = len(whn.http.messages)
+        assert (await whn.post(
+            secrets[name], data=body, delivery=f"card-{count}", name=name,
+        ))[0] == 202
+        await whn.drain()
+        assert len(whn.http.messages) == count + 1
+        assert MEDIA in whn.http.messages[-1]["markdown"]["content"]
+        [html] = rendered
+        rendered.clear()
+        assert name in html and "githubusercontent" not in html
+        match = re.search(r"data:image/png;base64,([A-Za-z0-9+/=]+)", html)
+        if not match:
+            assert 'class="avatar">W</div>' in html and "<img" not in html
+            return None
+        with Image.open(io.BytesIO(base64.b64decode(match[1]))) as avatar:
+            return avatar.getpixel((0, 0))[:3]
+
+    return send
+
+
+def blue_avatar():
+    buffer = io.BytesIO()
+    Image.new("RGB", (48, 48), "blue").save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_avatar_cross_repo_reload_and_new_version(whn, avatar_card):
+    white = (255, 255, 255)
+    assert await avatar_card() == white
+    whn.avatar_image = blue_avatar()
+    assert await avatar_card() == white
+    assert await avatar_card("another") == white
+    await whn.plugin.terminate()
+    await whn.start()
+    whn.plugin._github_avatars._clock = lambda: whn.now
+    assert await avatar_card() == white
+    version = AVATAR[:-1] + "5"
+    assert await avatar_card(url=version) == (0, 0, 255)
+    assert await avatar_card() == white
+    assert whn.avatar_urls == [AVATAR, version]
+
+
+@pytest.mark.asyncio
+async def test_avatar_stale_cards_do_not_wait_for_timeout_or_refresh(whn, avatar_card):
+    white = (255, 255, 255)
+    assert await avatar_card() == white
+    whn.now += 7 * 86400 - 1
+    assert await avatar_card() == white
+    assert whn.avatar_urls == [AVATAR]
+    whn.now += 1
+    whn.avatar_image = blue_avatar()
+    for timeout in (True, False):
+        whn.avatar_timeout = timeout
+        whn.avatar_release.clear()
+        whn.avatar_entered.clear()
+        assert await avatar_card() == white
+        await asyncio.wait_for(whn.avatar_entered.wait(), 1)
+        [refresh] = whn.plugin._github_avatars._pending.values()
+        assert await avatar_card() == white
+        assert not refresh.done()
+        whn.avatar_release.set()
+        await asyncio.wait_for(refresh, 2)
+    assert await avatar_card() == (0, 0, 255)
+    assert whn.avatar_urls == [AVATAR] * 3
+
+
+@pytest.mark.asyncio
+async def test_avatar_cold_timeout_uses_initial_until_retry(whn, avatar_card):
+    whn.avatar_timeout = True
+    assert await avatar_card() is None
+    whn.avatar_timeout = False
+    whn.now += 59
+    assert await avatar_card() is None
+    assert whn.avatar_urls == [AVATAR]
+    whn.now += 1
+    assert await avatar_card() == (255, 255, 255)
+    assert whn.avatar_urls == [AVATAR, AVATAR]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale", [False, True])
+async def test_unload_cancels_avatar_download_and_preserves_prior_png(whn, avatar_card, stale):
+    if stale:
+        assert await avatar_card() == (255, 255, 255)
+        whn.now += 7 * 86400
+    whn.avatar_entered.clear()
+    whn.avatar_release.clear()
+    if stale:
+        assert await avatar_card() == (255, 255, 255)
+    else:
+        payload = payload_for("issue_comment")
+        payload["comment"]["user"]["avatar_url"] = AVATAR
+        secret = await whn.create("blocked")
+        assert (await whn.post(secret, name="blocked", data=json.dumps(payload).encode()))[0] == 202
+    await asyncio.wait_for(whn.avatar_entered.wait(), 1)
+    [download] = whn.plugin._github_avatars._pending.values()
+    await asyncio.wait_for(whn.plugin.terminate(), 2)
+    assert download.cancelled()
+    assert len(list((whn.path / "github_avatars").glob("*.png"))) == int(stale)
+    assert len(whn.http.messages) == (2 if stale else 0)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fallback", [False, True])
 async def test_review_avatar_and_native_body_through_queue(whn, local_upload, fallback):
     whn.config["render_mode"] = "html_image"
     payload = payload_for("pull_request_review", action="submitted")
-    payload["review"]["user"]["avatar_url"] = "https://avatars.githubusercontent.com/u/23?v=4"
+    payload["review"]["user"]["avatar_url"] = AVATAR
     payload["review"]["body"] = f"建议 [定位]({PR}#discussion_r12)"
     payload["sender"]["avatar_url"] = "https://avatars.githubusercontent.com/u/99?v=4"
     seen = []

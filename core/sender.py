@@ -13,6 +13,7 @@ from astrbot.api.event import MessageChain
 from astrbot.api.message_components import Image, Plain
 from astrbot.api.star import Context
 
+from .github_avatar import GitHubAvatarCache
 from .models import EndpointRecord, NormalizedEvent, TargetAlias
 from .qq_delivery import QQDelivery, QQPreparationFailed, QQRejected, RenderCard, Skipped
 
@@ -110,10 +111,12 @@ class Sender:
     """QQ 官方群 OMP 以平台受理为准，其他普通消息走 AstrBot 会话。"""
 
     def __init__(
-        self, context: Context, enable_private_notifications: bool = False
+        self, context: Context, enable_private_notifications: bool = False,
+        *, github_avatars: GitHubAvatarCache | None = None,
     ) -> None:
         self._context = context
         self._enable_private_notifications = enable_private_notifications
+        self._github_avatars = github_avatars
 
     def preflight_private_notification_policy(
         self,
@@ -253,7 +256,7 @@ class Sender:
                     raise Skipped("private_notifications_disabled")
 
         return await QQDelivery(http, check).deliver(
-            endpoint.targets, event, render, fallback_to_text,
+            endpoint.targets, event, render, fallback_to_text, self._github_avatars,
         )
 
     async def send_text(

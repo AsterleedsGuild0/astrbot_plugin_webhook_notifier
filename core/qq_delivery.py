@@ -20,7 +20,7 @@ from astrbot.api.message_components import Image, Plain
 from yarl import URL
 
 from .github import GitHubEvent
-from .github_avatar import github_avatar
+from .github_avatar import GitHubAvatarCache
 from .github_comment import comment_text
 from .models import NormalizedEvent, TargetAlias
 
@@ -328,6 +328,7 @@ class QQDelivery:
         event: NormalizedEvent,
         render: RenderCard | None,
         fallback_to_text: bool,
+        avatars: GitHubAvatarCache | None,
     ) -> list[dict]:
         results: list[dict] = []
         ready: list[tuple[TargetAlias, str, float]] = []
@@ -372,9 +373,9 @@ class QQDelivery:
             if render is not None:
                 try:
                     self._check(None)
-                    if isinstance(event, GitHubEvent) and event.avatar_url:
-                        event.avatar_data = await github_avatar(event.avatar_url)
-                        # 下载期间 Endpoint、平台或私聊策略可能已变；复核后再选 T2I。
+                    if isinstance(event, GitHubEvent) and event.avatar_url and avatars:
+                        event.avatar_data = await avatars.get(event.avatar_url)
+                        # 读取或下载期间目标可能已变；复核后再选 T2I。
                         for target, _, _ in ready:
                             self._check(target)
                     png = await render(
