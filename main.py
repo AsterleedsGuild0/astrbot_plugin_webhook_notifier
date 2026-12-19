@@ -5,7 +5,7 @@ import inspect
 import os
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any, Awaitable, cast
@@ -18,10 +18,13 @@ from astrbot.api.star import Context, Star, StarTools, register
 from astrbot.api.web import error_response, json_response, request
 from astrbot.core.platform.message_type import MessageType
 
+from .core.delivery_status import DeliveryStatus
 from .core.endpoint_page import (
-    PageError, change_endpoint, create_endpoint, list_endpoints, require_dashboard_admin, session_options,
+    PageError, change_endpoint, create_endpoint, delivery_history, endpoint_for_test, list_endpoints,
+    require_dashboard_admin, session_options,
 )
-from .core.endpoint_sessions import SessionDirectory, SessionError
+from .core.endpoint_probe import describe_probe
+from .core.endpoint_sessions import SessionDirectory, SessionError, ambiguous_official_group
 from .core.help_card import (
     HELP_CARD_BODY_PADDING,
     HELP_CARD_CANVAS_WIDTH,
@@ -85,6 +88,8 @@ COMMAND = "whn"
 WAKE_PREFIX_PLACEHOLDER = "<AstrBot唤醒词>"
 WAKE_PREFIX_DIAGNOSTIC = "无法读取当前会话唤醒词，请检查 AstrBot 配置和插件日志"
 THEME_LABELS = {"light": "浅色", "dark": "深色"}
+# Bound the interactive wait even for adapters that provide no send deadline.
+_TEST_TIMEOUT_SECONDS = 45
 
 
 def _theme_text(theme: str) -> str:
@@ -174,6 +179,7 @@ class WebhookNotifierPlugin(Star):
         self._server: WebhookServer | None = None
         self._server_lock = asyncio.Lock()
         self._sessions = SessionDirectory(context)
+        self._testing: set[str] = set()
         self._server_config: ServerConfig | None = None
         # 构造期注册并冻结全部内置 Provider，供命令校验和 HTTP 路由共用。
         self._provider_registry: ProviderRegistry | None = None
@@ -304,6 +310,16 @@ class WebhookNotifierPlugin(Star):
                 return error_response("Endpoint 管理尚未就绪。", status_code=503)
             headers = {"Cache-Control": "no-store"}
             action = body.get("action")
+            if action == "history":
+                return json_response(delivery_history(registry, body), headers=headers)
+            if action == "test":
+                record = endpoint_for_test(registry, body)
+                result = await self._test_endpoint(record, authorize)
+                authorize()
+                return json_response(
+                    {"test": {"state": result.state, "at": result.at, "message": describe_probe(result)}},
+                    headers=headers,
+                )
             if action == "sessions":
                 options = await session_options(self._sessions, body)
                 authorize()
@@ -743,6 +759,8 @@ class WebhookNotifierPlugin(Star):
             return await self._build_help_result(event, commands)
         if sub in ("status", "状态"):
             return self._build_status_text(commands)
+        if sub == "test":
+            return await self._handle_test_command(event, parts[1:], commands)
         if sub == "token":
             return await self._handle_token_command(event, parts[1:], commands)
         if sub == "admin":
@@ -1134,6 +1152,63 @@ class WebhookNotifierPlugin(Star):
         return (
             f"❌ {message}（platform/owner/name: {platform_id}/{owner_user_id}/{name}）"
         )
+
+    async def _handle_test_command(
+        self, event: AstrMessageEvent, args: list[str], commands: _CommandRoots,
+    ) -> str:
+        if not self._is_private(event) or event.get_sender_id() == DASHBOARD_OWNER:
+            return "测试通知必须由所有者在原 Bot 私聊中发送。"
+        if self._get_adapter_kind(event) == "qq_official" and not self._is_qq_c2c(event):
+            return "请在 QQ 官方 Bot 单聊（C2C）中测试，不支持频道私信。"
+        if len(args) != 1:
+            return f"用法: {commands.short} test <名称>"
+        registry = self._registry
+        if not registry:
+            return "Endpoint 管理尚未就绪。"
+        record = registry.get_scoped(event.get_platform_id(), event.get_sender_id(), args[0])
+        if not record:
+            return "此 Bot 下没有您名下的同名 Endpoint，请核对名称。"
+        return describe_probe(await self._test_endpoint(record))
+
+    async def _test_endpoint(
+        self, record: EndpointRecord, reauthorize: Callable[[], None] | None = None,
+    ) -> DeliveryStatus:
+        if record.status == EndpointStatus.REVOKED.value or record.revoked_at:
+            return DeliveryStatus("skipped", "test_revoked")
+        if record.status != EndpointStatus.ACTIVE.value or not record.token_hash:
+            return DeliveryStatus("skipped", "test_inactive")
+        server = self._server
+        if not self._enabled or not server or not server.running:
+            return DeliveryStatus("failed", "test_unavailable")
+        if record.path in self._testing:
+            return DeliveryStatus("skipped", "test_in_progress")
+        bot = record.owner_platform_id
+        platform = self.context.get_platform_inst(bot)
+        meta = platform.meta() if platform is not None else None
+        if not meta or meta.id != bot or meta.name not in ("aiocqhttp", "qq_official"):
+            return DeliveryStatus("skipped", "adapter_capability_unknown")
+        if meta.name == "qq_official" and any(
+            ambiguous_official_group(record.provider, target.umo) for target in record.targets
+        ):
+            return DeliveryStatus("skipped", "ambiguous_group")
+
+        def authorized() -> bool:
+            if reauthorize:
+                try:
+                    reauthorize()
+                except PageError:
+                    # Stop before the next send. The page handler rechecks before returning data.
+                    return False
+            return (
+                self._enabled and self._registry is not None and self._server is server
+                and self.context.get_platform_inst(bot) is platform
+            )
+
+        self._testing.add(record.path)
+        try:
+            return await server.send_test(record, authorized, timeout=_TEST_TIMEOUT_SECONDS)
+        finally:
+            self._testing.remove(record.path)
 
     async def _handle_token_command(
         self,

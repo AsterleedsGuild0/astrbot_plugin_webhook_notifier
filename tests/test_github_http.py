@@ -29,7 +29,7 @@ from .test_command_security import (
     collect,
     sent_credential,
 )
-from .test_github import ISSUE, PR, payload_for
+from .test_github import COMMIT, DISCUSSION, ISSUE, PR, RUN, SHA, payload_for
 from .test_github_qq import BotHTTP, USER, GROUP, COMPLETE, DELETE, MEDIA, platform, png_bytes
 
 from astrbot_plugin_webhook_notifier.core import qq_delivery, server
@@ -755,6 +755,8 @@ async def test_review_avatar_and_native_body_through_queue(whn, local_upload, fa
         ("issue_comment", ISSUE, 0, 0, "#issuecomment-9"),
         ("issue_comment", PR, 516, 1, "#issuecomment-9"),
         ("pull_request_review_comment", PR, 1099, 5, "#discussion_r9"),
+        ("discussion_comment", DISCUSSION, 516, 2, "#discussioncomment-9"),
+        ("commit_comment", COMMIT, 516, 2, "#commitcomment-9"),
     ],
 )
 @pytest.mark.parametrize("fallback", [False, True])
@@ -784,7 +786,8 @@ async def test_comment_delivery(whn, local_upload, kind, parent, size, count, an
     assert (await whn.post(secret, data=data, kind=kind))[0] == 202
     await whn.drain()
     [(html, options)] = seen
-    assert "已复测" not in html and "Writer" in html and "解决渲染问题" in html
+    title = SHA[:7] if kind == "commit_comment" else "解决渲染问题"
+    assert "已复测" not in html and "Writer" in html and title in html
     assert options["viewport_width"] == 780 and options["full_page"]
     if kind == "pull_request_review_comment":
         assert "src/hello.py" in html
@@ -799,6 +802,171 @@ async def test_comment_delivery(whn, local_upload, kind, parent, size, count, an
         assert whn.http.paths[-1] == DELETE and whn.http.paths.count(DELETE) == 1
     [row] = message["keyboard"]["content"]["rows"]
     assert [b["action"]["data"] for b in row["buttons"]] == [parent + anchor, parent]
+
+
+@pytest.mark.asyncio
+async def test_signed_repository_events_share_delivery_and_sender_checks(whn):
+    secret = await whn.create(options="--ignore-sender id:102")
+    for kind, action in [
+        ("release", "published"), ("workflow_run", "completed"),
+        ("discussion", "created"), ("discussion_comment", "created"),
+        ("pull_request_review_thread", "resolved"), ("create", ""),
+        ("delete", ""), ("commit_comment", "created"),
+    ]:
+        payload = payload_for(kind, action=action)
+        payload["sender"]["id"] = 102
+        status, response = await whn.post(
+            secret, kind=kind, delivery=kind, data=json.dumps(payload).encode()
+        )
+        assert status == 200 and response["data"]["skip_reason"] == "ignored_sender"
+        payload["sender"]["id"] = 101
+        args = dict(kind=kind, delivery=kind, data=json.dumps(payload).encode())
+        assert (await whn.post(None, **args))[0] == 401
+        assert (await whn.post(secret, **args))[0] == 202
+        assert (await whn.post(secret, **args))[0] == 200
+    await whn.drain()
+    assert len(whn.http.messages) == 8
+    assert "第一版 · v1" in whn.http.messages[0]["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["commit_comment", "discussion_comment"])
+async def test_new_comment_plain_text(whn, kind):
+    secret = await whn.create()
+    payload = payload_for(kind)
+    link = "https://github.com/example/lib/blob/v1/file.py#L2-L9"
+    payload["comment"]["body"] = "测" * 300 + f"\n- [源码]({link})\n- 完整结尾"
+    data = json.dumps(payload, ensure_ascii=False).encode()
+    assert (await whn.post(secret, kind=kind, data=data))[0] == 202
+    await whn.drain()
+    [message] = whn.http.messages
+    assert message["msg_type"] == 0
+    assert "测" * 300 + f"\n- 源码（{link}）\n- 完整结尾" in message["content"]
+    assert payload["comment"]["html_url"] in message["content"]
+
+
+@pytest.mark.asyncio
+async def test_release_and_comment_reuse_displayed_accounts_avatar(whn, local_upload):
+    whn.config["render_mode"] = "html_image"
+    cards = []
+
+    async def render(template, data, *, umo=None, **kwargs):
+        assert umo == f"{BOT}:FriendMessage:person"
+        cards.append(data["rendered_html"])
+        return png_bytes()
+
+    whn.plugin.html_render = render
+    secret = await whn.create()
+    release = payload_for("release", action="published")
+    comment = payload_for("discussion_comment")
+    release["release"]["author"]["avatar_url"] = AVATAR
+    comment["comment"]["user"].update(login="Publisher", avatar_url=AVATAR)
+    for kind, payload in (("release", release), ("discussion_comment", comment)):
+        payload["sender"]["avatar_url"] = AVATAR[:-1] + "5"
+        assert (await whn.post(
+            secret, kind=kind, delivery=kind, data=json.dumps(payload).encode(),
+        ))[0] == 202
+    await whn.drain()
+    assert whn.avatar_urls == [AVATAR]
+    assert len(cards) == len(whn.http.messages) == 2
+    for card in cards:
+        assert "Publisher" in card and "data:image/png;base64," in card
+        assert "githubusercontent" not in card and "Author" not in card
+
+
+async def post_run(whn, secret, delivery, conclusion, *, name="repo",
+                   repo="example/project", sender=101, **run):
+    payload = payload_for("workflow_run", action="completed")
+    payload["repository"]["full_name"] = repo
+    payload["sender"]["id"] = sender
+    payload["workflow_run"].update(conclusion=conclusion, **run)
+    status, _ = await whn.post(
+        secret, kind="workflow_run", name=name, delivery=delivery,
+        data=json.dumps(payload).encode(),
+    )
+    return status
+
+
+@pytest.mark.asyncio
+async def test_workflow_transition_isolation_and_replays(whn):
+    secret = await whn.create(options="--ignore-sender id:102")
+    other = await whn.create("other")
+    assert await post_run(whn, secret, "first", "success") == 200
+    assert await post_run(whn, secret, "bad", "failure") == 202
+    assert await post_run(whn, secret, "cancel", "cancelled") == 200
+    assert await post_run(whn, secret, "skip", "skipped") == 200
+    assert await post_run(whn, secret, "first", "success") == 200
+    assert await post_run(whn, secret, "ignored", "success", sender=102) == 200
+    assert await post_run(whn, other, "ok", "success", name="other") == 200
+    for i, change in enumerate([
+        {"head_branch": "dev"}, {"workflow_id": 43}, {"repo": "example/other"},
+        {"head_repository": {"full_name": "fork/project"}},
+    ]):
+        assert await post_run(whn, secret, f"other-{i}", "success", **change) == 200
+    assert await post_run(whn, secret, "ok", "success") == 202
+    assert await post_run(whn, secret, "bad", "failure") == 200
+    assert await post_run(whn, secret, "again", "success") == 200
+    await whn.drain()
+    failure, recovery = whn.http.messages
+    assert "CI 失败" in failure["content"] and RUN in failure["content"]
+    assert "CI 恢复" in recovery["content"] and "Build · main" in recovery["content"]
+
+
+@pytest.mark.asyncio
+async def test_workflow_limit_evicts_least_recent_failure_per_target(whn, monkeypatch):
+    monkeypatch.setattr(server, "GITHUB_FAILED_WORKFLOWS_PER_TARGET", 2)
+    secret = await whn.create()
+    other = await whn.create("other")
+    assert await post_run(whn, other, "b", "failure", name="other", head_branch="b") == 202
+    assert await post_run(whn, secret, "a", "failure", head_branch="a") == 202
+    assert await post_run(whn, secret, "b", "failure", head_branch="b") == 202
+    assert await post_run(whn, secret, "a2", "timed_out", head_branch="a") == 202
+    # 重投旧失败不刷新顺序，新增 c 应淘汰 b 而不是 a。
+    assert await post_run(whn, secret, "b", "failure", head_branch="b") == 200
+    assert await post_run(whn, secret, "c", "failure", head_branch="c") == 202
+    assert await post_run(whn, secret, "b-ok", "success", head_branch="b") == 200
+    assert await post_run(whn, secret, "a-ok", "success", head_branch="a") == 202
+    assert await post_run(whn, secret, "c-ok", "success", head_branch="c") == 202
+    assert await post_run(whn, other, "b-ok", "success", name="other", head_branch="b") == 202
+    await whn.drain()
+    recoveries = [m["content"] for m in whn.http.messages if "CI 恢复" in m["content"]]
+    assert [line.splitlines()[1] for line in recoveries] == ["Build · a", "Build · c", "Build · b"]
+
+
+@pytest.mark.asyncio
+async def test_workflow_recovery_does_not_follow_target_change(whn):
+    secret = await whn.create()
+    assert await post_run(whn, secret, "failure", "failure") == 202
+    await whn.drain()
+    (summary,) = await collect(whn.plugin, event("move repo group current"))
+    verify = re.search(r"whn token (verify \S+ \S+)", summary.text)[1]
+    await collect(whn.plugin, event(verify, group=True))
+    assert whn.record().targets[0].umo == f"{BOT}:GroupMessage:group-id"
+    assert await post_run(whn, secret, "success", "success") == 200
+    await whn.drain()
+    assert len(whn.http.messages) == 1 and "CI 失败" in whn.http.messages[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_workflow_queue_rejection_does_not_change_state(whn, monkeypatch):
+    monkeypatch.setattr(server, "GITHUB_QUEUE_CAPACITY", 1)
+    secret = await whn.create()
+    whn.http.block = USER + "/messages"
+    assert (await whn.post(secret, delivery="running"))[0] == 202
+    await asyncio.wait_for(whn.http.entered.wait(), 2)
+    assert await post_run(whn, secret, "bad", "timed_out") == 202
+    assert await post_run(whn, secret, "recovery", "success") == 503
+    assert await post_run(whn, secret, "dev", "failure", head_branch="dev") == 503
+    whn.http.resume.set()
+    await whn.drain()
+    assert await post_run(whn, secret, "dev-ok", "success", head_branch="dev") == 200
+    assert await post_run(whn, secret, "recovery", "success") == 202
+    await whn.drain()
+    assert await post_run(whn, secret, "dev", "failure", head_branch="dev") == 202
+    await whn.drain()
+    _, failure, recovery, dev = whn.http.messages
+    assert "CI 失败" in failure["content"] and "CI 恢复" in recovery["content"]
+    assert "CI 失败" in dev["content"] and "dev" in dev["content"]
 
 
 @pytest.mark.asyncio

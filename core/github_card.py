@@ -23,6 +23,32 @@ def _headline(event: GitHubEvent) -> tuple[str, str, str]:
         return "Webhook 已连通", "green", "check"
     if event.event == "push":
         return "分支推送", "blue", "push"
+    if event.event == "release":
+        if event.action == "prerelease":
+            return "预发布版", "blue", "tag"
+        return "正式版发布", "green", "tag"
+    if event.event == "workflow_run":
+        if event.action == "success":
+            return "CI 恢复", "green", "check"
+        return "CI 失败", "red", "closed"
+    if event.event == "create":
+        return f"创建{event.subject}", "green", "tag" if event.subject == "标签" else "branch"
+    if event.event == "delete":
+        return f"删除{event.subject}", "red", "closed"
+    if event.event == "pull_request_review_thread":
+        if event.action == "resolved":
+            return "审查讨论已解决", "green", "check"
+        return "重新打开审查讨论", "green", "reopen"
+    if event.event == "discussion":
+        if event.action == "closed":
+            return "讨论已关闭", "purple", "check"
+        if event.action == "created":
+            return "新建讨论", "green", "comment"
+        return "重新打开讨论", "green", "reopen"
+    if event.event == "discussion_comment":
+        return "讨论新评论", "blue", "comment"
+    if event.event == "commit_comment":
+        return "提交新评论", "blue", "code"
     if event.event == "issue_comment":
         return f"{event.subject} 新评论", "blue", "comment"
     if event.event == "pull_request_review_comment":
@@ -57,7 +83,14 @@ def github_card_view(
     timestamp = parse_aware_timestamp(event.emitted_at or event.received_at)
     zone = (context or default_display_context()).timezone
     owner, _, repo = event.repository.rpartition("/")
-    if event.event == "pull_request_review":
+    title = event.summary
+    if event.event == "release":
+        title = event.subject
+        detail = f"标签：{event.tag}" if event.tag != title else ""
+    elif event.event == "workflow_run":
+        title = event.subject
+        detail = event.branch
+    elif event.event == "pull_request_review":
         detail = {
             "approved": "审查通过",
             "changes_requested": "要求修改",
@@ -82,7 +115,7 @@ def github_card_view(
         "owner": owner,
         "repo": repo,
         "number": event.number,
-        "title": event.summary,
+        "title": title,
         "author": event.author,
         "avatar": event.avatar_data,
         "initial": event.author[:1].upper(),

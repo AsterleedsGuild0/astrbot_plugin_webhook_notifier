@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import inspect
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Callable, NoReturn
+from weakref import WeakKeyDictionary
 
 from aiohttp import web
 
@@ -12,6 +14,7 @@ from astrbot.api import logger
 
 from .delivery_status import DeliverySlot, DeliveryStatus
 from .display import DEFAULT_DISPLAY_TIMEZONE, create_display_context
+from .endpoint_probe import sample_event
 from .github import FORM_TYPE, GitHubEvent, GitHubProviderAdapter, GitHubSkip, decode_github
 from .github_card import github_card_template
 from .idempotency import (
@@ -54,6 +57,7 @@ from .template_registry import BUILT_IN_ID, ActiveTemplate, TemplateRegistry
 from .sender import DeliveryAttemptTracker, DeliveryContext, Sender
 
 GITHUB_QUEUE_CAPACITY = 64
+GITHUB_FAILED_WORKFLOWS_PER_TARGET = 2048
 
 DEFAULT_RENDER_OPTIONS: dict[str, Any] = {
     "full_page": True,
@@ -150,6 +154,10 @@ class WebhookServer:
         )
         self._idempotency_store = idempotency_store or IdempotencyStore()
         self._github_store = IdempotencyStore()
+        # 改名、轮换保留记录；迁移后新目标不继承旧会话的失败。
+        self._failed_workflows: WeakKeyDictionary[
+            DeliverySlot, OrderedDict[bytes, None]
+        ] = WeakKeyDictionary()
         self._github_queue: asyncio.Queue[
             tuple[EndpointRecord, NormalizedEvent, ClaimResult, DeliveryStatus]
         ] = asyncio.Queue(maxsize=GITHUB_QUEUE_CAPACITY)
@@ -201,7 +209,8 @@ class WebhookServer:
             await asyncio.gather(self._github_worker, return_exceptions=True)
             self._github_worker = None
         while not self._github_queue.empty():
-            _, _, claim, _ = self._github_queue.get_nowait()
+            _, _, claim, delivery = self._github_queue.get_nowait()
+            delivery.update("skipped", "queue_stopped")
             self._github_store.release(claim)
             self._github_queue.task_done()
         if self._runner:
@@ -483,8 +492,10 @@ class WebhookServer:
         self, request: web.Request, request_id: str, endpoint: EndpointRecord,
         adapter: GitHubProviderAdapter, body: bytes, slot: DeliverySlot,
     ) -> web.Response:
+        kind = request.headers.get("X-GitHub-Event", "")
+
         def skipped(reason: str) -> web.Response:
-            slot.start("skipped", reason)
+            slot.start("skipped", reason, event=kind)
             return web.json_response({
                 "code": 0, "message": "skipped",
                 "data": {"request_id": request_id, "provider": "github", "skipped": True,
@@ -494,7 +505,7 @@ class WebhookServer:
         try:
             event = adapter.parse(
                 headers={
-                    "x-github-event": request.headers.get("X-GitHub-Event", ""),
+                    "x-github-event": kind,
                     "x-github-delivery": request.headers.get("X-GitHub-Delivery", ""),
                 },
                 payload=decode_github(body, request.content_type),
@@ -516,14 +527,38 @@ class WebhookServer:
             event_name="delivery", event_id=event.id,
             session_scope=endpoint.github_instance, target_alias=None,
         )
-        claim = self._github_store.claim(key, allow_create=not self._github_queue.full())
+        workflow = event.workflow_key
+        quiet_success = (
+            workflow is not None and event.action == "success"
+            and workflow not in self._failed_workflows.get(slot, ())
+        )
+        claim = self._github_store.claim(
+            key, allow_create=quiet_success or not self._github_queue.full()
+        )
         if claim.status in (ClaimStatus.WAITER, ClaimStatus.REPLAY):
             return self._build_idempotency_skip_response(request_id, event)
         if claim.status == ClaimStatus.CAPACITY:
-            slot.start("failed", "queue_full")
+            slot.start("failed", "queue_full", event=kind)
             return self._error_response(503, "queue_full", "投递队列已满", request_id, retryable=True)
-        delivery = slot.start("queued")
+        if quiet_success:
+            # 普通成功也要去重，否则失败后重投旧成功会误报恢复。
+            self._github_store.finalize(claim)
+            return skipped("workflow_not_failed")
+        delivery = slot.start("queued", event=kind)
         self._github_queue.put_nowait((endpoint, event, claim, delivery))
+        if workflow is not None:
+            if event.action == "success":
+                del self._failed_workflows[slot][workflow]
+            else:
+                failures = self._failed_workflows.get(slot)
+                if failures is None:
+                    failures = self._failed_workflows[slot] = OrderedDict()
+                if workflow in failures:
+                    failures.move_to_end(workflow)
+                else:
+                    if len(failures) >= GITHUB_FAILED_WORKFLOWS_PER_TARGET:
+                        failures.popitem(last=False)
+                    failures[workflow] = None
         if self._github_worker is None or self._github_worker.done():
             self._github_worker = asyncio.create_task(self._deliver_github())
         return web.json_response({
@@ -532,21 +567,79 @@ class WebhookServer:
                      "delivered": False, "retryable": False},
         }, status=202)
 
+    async def send_test(
+        self, endpoint: EndpointRecord, authorized: Callable[[], bool], *, timeout: float,
+    ) -> DeliveryStatus:
+        """Run outbound policy and rendering with a private receipt, not an inbound claim."""
+        def current() -> bool:
+            return not self._closing and authorized() and self._registry.matches_test_snapshot(endpoint)
+
+        if not current():
+            return DeliveryStatus("skipped", "endpoint_changed")
+        if not endpoint.targets:
+            return DeliveryStatus("failed", "no_targets")
+        for target in endpoint.targets:
+            bot, _, suffix = target.umo.partition(":")
+            kind, _, session = suffix.partition(":")
+            if bot != endpoint.owner_platform_id:
+                return DeliveryStatus("skipped", "target_scope_mismatch")
+            if kind not in ("FriendMessage", "GroupMessage") or not session:
+                return DeliveryStatus("skipped", "invalid_target")
+        try:
+            event = sample_event(endpoint, self._provider_registry)
+        except GitHubSkip as exc:
+            return DeliveryStatus("skipped", str(exc))
+        if event is None:
+            return DeliveryStatus("failed", "test_unavailable")
+
+        slot = DeliverySlot()
+        tracker = DeliveryAttemptTracker(current)
+        if isinstance(event, GitHubEvent):
+            if self._sender.preflight_private_notification_policy(endpoint):
+                return DeliveryStatus("skipped", "private_notifications_disabled")
+            operation = self._send_github(endpoint, event, slot.start("processing"), current, tracker.mark)
+        else:
+            operation = self._dispatch_event(event, endpoint, None, "test", slot, test_tracker=tracker)
+        try:
+            await asyncio.wait_for(operation, timeout=timeout)
+        except asyncio.TimeoutError:
+            if tracker.attempted:
+                return DeliveryStatus("uncertain")
+            return DeliveryStatus("failed", "test_timeout")
+        except Exception as exc:
+            logger.error(f"[WebhookNotifier] operation=test type={type(exc).__name__}")
+            return DeliveryStatus("uncertain" if tracker.attempted else "failed")
+        assert slot.latest is not None
+        return slot.latest
+
+    async def _send_github(
+        self, endpoint: EndpointRecord, event: NormalizedEvent, delivery: DeliveryStatus,
+        is_current: Callable[[], bool], on_attempt: Callable[[], None] | None = None,
+    ) -> None:
+        try:
+            results = await self._sender.send_github(
+                endpoint, event,
+                render=self._github_image if self._get_render_mode() == "html_image" else None,
+                fallback_to_text=self._get_fallback_to_text(),
+                is_current=is_current, on_attempt=on_attempt,
+            )
+            delivery.finish(results, accepted=True)
+        except Exception as exc:
+            delivery.update("uncertain")
+            # 不把 QQ 响应、素材地址、载荷或异常正文写入日志。
+            logger.error(f"[WebhookNotifier] provider=github reason=delivery_failed type={type(exc).__name__}")
+
     async def _deliver_github(self) -> None:
         while not self._closing and not self._github_queue.empty():
             endpoint, event, claim, delivery = self._github_queue.get_nowait()
             try:
-                results = await self._sender.send_github(
-                    endpoint, event,
-                    render=self._github_image if self._get_render_mode() == "html_image" else None,
-                    fallback_to_text=self._get_fallback_to_text(),
-                    is_current=lambda: not self._closing and self._registry.is_current_github(endpoint),
+                await self._send_github(
+                    endpoint, event, delivery,
+                    lambda: not self._closing and self._registry.is_current_github(endpoint),
                 )
-                delivery.finish(results, accepted=True)
-            except Exception as exc:
-                delivery.update("uncertain")
-                # 不把 QQ 响应、素材地址、载荷或异常正文写入日志。
-                logger.error(f"[WebhookNotifier] provider=github reason=delivery_failed type={type(exc).__name__}")
+            except asyncio.CancelledError:
+                delivery.update("uncertain", "interrupted")
+                raise
             finally:
                 self._github_store.finalize(claim)
                 self._github_queue.task_done()
@@ -571,6 +664,8 @@ class WebhookServer:
         target_alias: str | None,
         request_id: str,
         slot: DeliverySlot | None = None,
+        *,
+        test_tracker: DeliveryAttemptTracker | None = None,
     ) -> web.Response:
         """应用发送策略后按全局渲染模式处理已标准化事件。"""
         if slot is None:
@@ -606,7 +701,7 @@ class WebhookServer:
                 f"mode={notification_mode} scope={self._session_scope_value(event)} "
                 f"status={event.status} reason=notification_mode_filtered"
             )
-            slot.start("skipped", "notification_mode_filtered")
+            slot.start("skipped", "notification_mode_filtered", event=event.event)
             return self._build_notification_mode_skip_response(
                 request_id=request_id,
                 provider=event.provider,
@@ -633,7 +728,7 @@ class WebhookServer:
                 f"threshold_seconds={duration_threshold} "
                 "reason=completion_below_duration_threshold"
             )
-            slot.start("skipped", "completion_below_duration_threshold")
+            slot.start("skipped", "completion_below_duration_threshold", event=event.event)
             return self._build_duration_skip_response(
                 request_id=request_id,
                 provider=event.provider,
@@ -652,7 +747,7 @@ class WebhookServer:
             endpoint, target_alias
         )
         if skipped_results is not None:
-            slot.start("skipped", "private_notifications_disabled")
+            slot.start("skipped", "private_notifications_disabled", event=event.event)
             logger.info(
                 f"[WebhookNotifier] request_id={request_id} "
                 f"provider={event.provider} event={event.event} result=skipped "
@@ -672,7 +767,7 @@ class WebhookServer:
             )
 
         # 13. 过滤与私聊 preflight 之后才进入幂等 single-flight。
-        if not event.id:
+        if test_tracker is not None or not event.id:
             return await self._dispatch_owned_event(
                 event,
                 endpoint,
@@ -680,6 +775,7 @@ class WebhookServer:
                 request_id,
                 slot,
                 claim=None,
+                tracker=test_tracker,
             )
 
         key = make_idempotency_key(
@@ -691,8 +787,15 @@ class WebhookServer:
             target_alias=target_alias,
         )
         claim = self._idempotency_store.claim(key)
+        if claim.status is ClaimStatus.WAITER:
+            self._log_idempotency(request_id, "waited")
+            claim = await self._idempotency_store.wait(claim)
+        if claim.status is ClaimStatus.REPLAY:
+            self._log_idempotency(request_id, "replayed")
+            return self._build_idempotency_skip_response(request_id, event)
         if claim.status is ClaimStatus.CAPACITY:
             self._log_idempotency(request_id, "capacity")
+            slot.start("failed", "idempotency_capacity", event=event.event)
             return self._error_response(
                 503,
                 "idempotency_capacity",
@@ -700,24 +803,6 @@ class WebhookServer:
                 request_id,
                 retryable=True,
             )
-        if claim.status is ClaimStatus.REPLAY:
-            self._log_idempotency(request_id, "replayed")
-            return self._build_idempotency_skip_response(request_id, event)
-        if claim.status is ClaimStatus.WAITER:
-            self._log_idempotency(request_id, "waited")
-            claim = await self._idempotency_store.wait(claim)
-            if claim.status is ClaimStatus.REPLAY:
-                self._log_idempotency(request_id, "replayed")
-                return self._build_idempotency_skip_response(request_id, event)
-            if claim.status is ClaimStatus.CAPACITY:
-                self._log_idempotency(request_id, "capacity")
-                return self._error_response(
-                    503,
-                    "idempotency_capacity",
-                    "幂等执行容量暂时耗尽",
-                    request_id,
-                    retryable=True,
-                )
 
         self._log_idempotency(request_id, "claimed")
         return await self._dispatch_owned_event(
@@ -738,13 +823,11 @@ class WebhookServer:
         slot: DeliverySlot,
         *,
         claim: ClaimResult | None,
+        tracker: DeliveryAttemptTracker | None = None,
     ) -> web.Response:
-        track_groups = endpoint.provider == "omp" and any(
-            t.umo.partition(":")[2].startswith("GroupMessage:") for t in endpoint.targets
-        )
-        track_pages = endpoint.provider == "markdown"
-        tracker = DeliveryAttemptTracker() if claim is not None or track_groups or track_pages else None
-        delivery = slot.start("processing")
+        if tracker is None:
+            tracker = DeliveryAttemptTracker()
+        delivery = slot.start("processing", event=event.event)
         try:
             response = await self._dispatch_render_send(
                 event,
@@ -755,17 +838,17 @@ class WebhookServer:
             )
             results = response.get("delivery_results")
             if results is None:
-                if tracker and tracker.attempted:
+                if tracker.attempted:
                     delivery.update("uncertain")
                 else:
                     delivery.update("failed", "render_failed")
             else:
                 delivery.finish(
-                    results, accepted=tracker is not None and tracker.accepted_groups == len(results),
-                    page_submitted=tracker is not None and tracker.page_submitted,
+                    results, accepted=tracker.accepted_groups == len(results),
+                    page_submitted=tracker.page_submitted,
                 )
         except BaseException:
-            delivery.update("uncertain" if tracker and tracker.attempted else "failed")
+            delivery.update("uncertain" if tracker.attempted else "failed")
             if claim is not None:
                 self._finish_idempotency_claim(
                     claim, tracker, request_id=request_id, response=None
@@ -784,7 +867,7 @@ class WebhookServer:
         endpoint: EndpointRecord,
         target_alias: str | None,
         request_id: str,
-        tracker: DeliveryAttemptTracker | None,
+        tracker: DeliveryAttemptTracker,
     ) -> web.Response:
         """进入渲染/发送分支；调用方负责 owner 终态。"""
         render_mode = self._get_render_mode()
@@ -792,7 +875,6 @@ class WebhookServer:
         if endpoint.provider == "omp" and any(
             t.umo.partition(":")[2].startswith("GroupMessage:") for t in endpoint.targets
         ):
-            tracker = tracker or DeliveryAttemptTracker()
             skipped = await self._sender.preflight_omp_groups(
                 endpoint, target_alias, tracker,
                 DeliveryContext(request_id, event.provider, endpoint.name),
@@ -851,13 +933,12 @@ class WebhookServer:
     def _finish_idempotency_claim(
         self,
         claim: ClaimResult,
-        tracker: DeliveryAttemptTracker | None,
+        tracker: DeliveryAttemptTracker,
         *,
         request_id: str,
         response: web.Response | None,
     ) -> None:
-        attempted = tracker is not None and tracker.attempted
-        if attempted:
+        if tracker.attempted:
             if self._idempotency_store.finalize(claim):
                 self._log_idempotency(request_id, "finalized")
         else:

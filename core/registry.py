@@ -20,7 +20,7 @@ from uuid import uuid4
 
 from astrbot.api import logger
 
-from .delivery_status import DeliverySlot
+from .delivery_status import DeliverySlot, history_path, load_history
 from .github_ignore import is_id_rule, is_login, removal_keys
 from .models import (
     CARD_THEMES,
@@ -212,11 +212,12 @@ class EndpointRegistry:
         self._backup_path = self._data_dir / f"{REGISTRY_FILENAME}.v1.bak"
         self._server_secret = load_server_secret(self._data_dir)
         self._lock = threading.RLock()
-        self.deliveries: dict[str, DeliverySlot] = {}
+        self._history_dir = self._data_dir / "delivery_history"
         self._records: dict[str, EndpointRecord] = {}
         self._quarantine: dict[str, EndpointRecord] = {}
         self._pending: dict[str, dict[str, Any]] = {}
         self._load()
+        self.deliveries = load_history(self._history_dir, self._records.values())
 
     @property
     def server_secret(self) -> str:
@@ -944,6 +945,11 @@ class EndpointRegistry:
 
         self._transaction(mutate)
 
+    def _detach_deliveries(self, path: str) -> None:
+        slot = self.deliveries.pop(path, None)
+        if slot is not None:
+            slot.detach()
+
     @contextmanager
     def _moving_target(self):
         """Detach the old route's receipts only after the durable transaction succeeds."""
@@ -958,7 +964,7 @@ class EndpointRegistry:
         with self._lock:
             yield retarget
             if changed_path is not None:
-                self.deliveries.pop(changed_path, None)
+                self._detach_deliveries(changed_path)
 
     def move_endpoint(
         self,
@@ -1340,7 +1346,7 @@ class EndpointRegistry:
                 return ("not_found", None)
             path = self._records[key].path
             result = self._transaction(mutate)
-            self.deliveries.pop(path, None)
+            self._detach_deliveries(path)
             return result
 
     def revoke_endpoint_by_owner_name(
@@ -1439,6 +1445,20 @@ class EndpointRegistry:
             and record.token_hash
         )
 
+    def matches_test_snapshot(self, snapshot: EndpointRecord) -> bool:
+        """Recheck the effective route and policy, ignoring unrelated pending move metadata."""
+        key = _record_key(snapshot.owner_platform_id, snapshot.owner_user_id, snapshot.name)
+        with self._lock:
+            record = self._records.get(key)
+            return bool(
+                record and record.path == snapshot.path and record.created_at == snapshot.created_at
+                and record.status == EndpointStatus.ACTIVE.value and record.revoked_at is None
+                and record.token_hash and record.token_hash == snapshot.token_hash
+                and record.provider == snapshot.provider and record.targets == snapshot.targets
+                and record.theme == snapshot.theme and record.github_instance == snapshot.github_instance
+                and record.ignore_senders == snapshot.ignore_senders
+            )
+
     def is_current_github(self, snapshot: EndpointRecord) -> bool:
         """改名和轮换不换实例；撤销、重建或目标变更均禁止旧任务继续投递。"""
         with self._lock:
@@ -1456,7 +1476,8 @@ class EndpointRegistry:
     def _authorized(self, record: EndpointRecord) -> DeliveryAuthentication:
         slot = self.deliveries.get(record.path)
         if slot is None:
-            slot = self.deliveries[record.path] = DeliverySlot()
+            path = history_path(self._history_dir, record) if record.management_state == MANAGED else None
+            slot = self.deliveries[record.path] = DeliverySlot(path)
         return DeliveryAuthentication(True, None, "ok", deepcopy(record), record.provider, slot)
 
     def authenticate_delivery(

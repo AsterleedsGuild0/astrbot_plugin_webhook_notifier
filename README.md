@@ -29,13 +29,14 @@ AstrBot Webhook 通知插件：将 GitHub 仓库动态、Oh My Pi（OMP）和 Op
 | --- | --- |
 | Coding Agent 通知 | OMP 运行收束时区分正常、失败、中止和未知，并提醒待处理交互；OpenCode 支持完成、失败、权限与问题通知 |
 | 通用 Markdown 推送 | 从脚本或服务发送构建结果、运维摘要等受限 Markdown 消息 |
-| [GitHub 仓库通知](#接入-github) | 查看默认分支推送、Issue、PR、评论与审查；QQ 官方 Bot 卡片下的按钮直达原文 |
+| [个人 GitHub 收件箱](integrations/github_inbox/README.md) | 在个人设备上轮询参与或被提及的 Issue 和 PR，通过专用 Markdown 入口提醒本人私聊，或由管理员指定一个可信通知群。无需仓库 Webhook |
+| [GitHub 仓库通知](#接入-github) | 接收版本发布、CI 失败与恢复、推送、分支和标签变动、Issue、PR、讨论与评论；从 QQ 官方 Bot 卡片直达原文 |
 
 - 不必一直盯着终端，在 QQ 中查看结果或等待处理的事项。
 - 按 Endpoint 绑定推送目标，Token 可独立轮换、撤销，不允许调用方任意指定收件人。
 - 过滤短时成功任务与成功子任务通知，减少打扰；失败和待处理事件不按时长过滤。
 - OMP 卡片可选浅色／深色主题；HTML 图片链路异常时自动降级为文本。
-- 在 [Endpoint 管理](#在插件页管理-endpoint) 中按 Bot 和目标查找入口，复制完整 URL，查看最近一次投递结果并修改设置。
+- 在 [Endpoint 管理](#在插件页管理-endpoint) 中按 Bot 和目标查找入口，复制完整 URL，查看投递历史、排查未收到通知的原因并修改设置。
 - 在认证后的 Plugin Page 复制、编辑、预览、保存、应用或删除自定义 HTML 模板。
 
 ---
@@ -119,9 +120,15 @@ JSON
 
 网页权限不改变聊天权限。聊天里的管理命令仍限原 Bot 下的所有者，接收人不会自动获得管理权；AstrBot 超级管理员可查询和撤销他人的入口，不能代改或代删。
 
-「最近一次投递」只显示本次插件运行期间当前目标的最新结果和本地时间，不保留历史。迁移到其他目标后，旧目标的结果不再显示。已入队不代表已发送，交给 AstrBot 不等于平台确认，平台受理也不能证明用户收到通知。
+在详情里点「查看投递历史」，可查看当前目标最近 20 条业务通知的结果、事件类型和排查建议。按处理开始顺序从新到旧排列，时间是每条结果最后更新的本地时间。每次展开都会读取最新结果；要同步列表和筛选，请点「刷新」。
 
-「已跳过」表示策略或平台条件未满足；「发送失败」请按详情排查。提交后超时、部分目标或分页未全部成功时显示「未完全确认」，可能已有消息被受理，请先核对目标会话，避免重复发送。没有记录时可先确认请求是否通过鉴权、解析以及是否为重复事件。
+记录保存在插件数据目录 `delivery_history/`，不含消息正文、凭据、请求 ID 或原始错误。重载、改名和轮换凭据后仍可查看；迁移到其他目标或永久删除入口时清除，不提供重发。
+
+- **已跳过**：按提示核对通知策略、GitHub 事件或目标会话权限。没有记录时，请先核对地址、鉴权和请求格式；重复请求命中去重时不会新增记录。
+- **发送失败**：按提示检查模板、渲染服务、Bot 连接或平台权限。**未完全确认**：发送超时、部分目标或分页未全部成功，或重载前没能记录最终结果。请先核对目标会话，避免重复发送。
+- **已入队**不代表已发送；**已交给 AstrBot**不等于平台确认；**平台已受理**也不能证明收件人已收到通知。
+
+**想先确认 Bot 能否发消息？** 在已启用的 Endpoint 详情里点「发送测试通知」，或由所有者私聊原 Bot 发送 `<唤醒词>whn test <名称>`。Bot 会向当前绑定的会话发送标明「测试通知」的示例，遵守现有发送策略，可能消耗平台额度。测试结果单独显示，不计入业务投递历史。它只检查插件到接收会话这一段，不验证外部 Webhook 地址、凭据或签名。
 
 ## 接入 GitHub
 
@@ -177,6 +184,16 @@ Dashboard 管理员可在[插件页新建](#在插件页管理-endpoint) GitHub 
 | Issue 和 PR 下的新对话评论 | **Issue comments** |
 | PR 新建、关闭、合并、重开 | **Pull requests** |
 | 提交 PR 审查、在代码行上新增评论 | **Pull request reviews** 和 **Pull request review comments** |
+| 发布正式版或预发布版，不含草稿和编辑 | **Releases** |
+| CI 失败、超时及失败后的首次成功 | **Workflow runs** |
+| 讨论新建、关闭、重开 | **Discussions** |
+| 讨论下的新评论 | **Discussion comments** |
+| PR 审查讨论解决或重新打开 | **Pull request review threads** |
+| 创建分支或标签 | **Branch or tag creation** |
+| 删除分支或标签 | **Branch or tag deletion** |
+| 提交下的新评论 | **Commit comments** |
+
+只订阅原有事件的 Webhook 无需改动。想加通知，在 GitHub 编辑原 Webhook 即可，不用重建 Endpoint。若之前选了全部事件，升级后也会收到新增通知。
 
 ### 4. 确认群里收到了通知
 
@@ -185,7 +202,7 @@ Dashboard 管理员可在[插件页新建](#在插件页管理-endpoint) GitHub 
 没收到时，在该 Webhook 的 **Recent Deliveries** 打开对应请求，查看 **Response**：
 
 - `401`：核对 Secret。如果遗失，私聊发送 `whn token rotate repo`，立即把新值填回 GitHub，旧值随即失效。
-- `200 skipped`：查看 `data.skip_reason`。常见原因是非默认分支、事件动作不支持、忽略名单命中或重复投递。
+- `200 skipped`：查看 `data.skip_reason`。常见原因是推送到非默认分支、CI 成功但此前未失败、事件动作不支持、忽略名单命中或重复投递。
 - `202 accepted`：插件已排队，不代表 QQ 已收到。检查群里是否允许主动消息、Bot 是否有 `bot_state` 权限。排障后可用 **Redeliver** 手动重投；同一投递完成后有 [10 分钟去重期](docs/public-contract.md#github-仓库-webhook)。
 
 更多选项见[订阅与排障](docs/end-to-end-setup.md#github-仓库通知)和[命令参考](docs/command-reference.md#qq_official-普通群双通道流程)。
@@ -237,6 +254,7 @@ Dashboard 管理员可在[插件页新建](#在插件页管理-endpoint) GitHub 
 | 创建私聊 Endpoint | `<唤醒词>whn token new private [名称]` |
 | 申请群聊 Endpoint | `aiocqhttp: <唤醒词>whn token new group <数字群号> [名称]`；`qq_official: <唤醒词>whn token new group current [名称]` |
 | 查看自己的 Endpoint | `<唤醒词>whn token list` |
+| 向当前绑定会话发送测试通知 | `<唤醒词>whn test <名称>` |
 | [管理 GitHub 忽略名单](docs/command-reference.md#github-忽略名单) | 在原 Bot 单聊发送 `<唤醒词>whn token ignore repo add example-user another-user`；用 `list` 查看用户名和数字 ID |
 | [改名](docs/command-reference.md#改名) | 在原 Bot 私聊发送 `<唤醒词>whn token rename <原名称> <新名称>`，URL 和凭据不变 |
 | [转群或换群](docs/command-reference.md#迁移-endpoint) | `<唤醒词>whn token move <名称> group current`（OneBot 把 `current` 换成数字群号），目标群验证通过即切换 |

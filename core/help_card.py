@@ -70,6 +70,10 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
                 "description": "复制完整 Endpoint Path，不要按名称拼接 URL",
             },
             {
+                "syntax": "test <名称>",
+                "description": "向已启用入口的当前接收会话发送测试通知，不验证外部 Webhook",
+            },
+            {
                 "syntax": "token ignore <名称> add <用户名或 id:数字> [...]",
                 "description": "填 GitHub 主页用户名，不是显示名。查询失败可用 id:数字（见投递记录 sender.id）",
             },

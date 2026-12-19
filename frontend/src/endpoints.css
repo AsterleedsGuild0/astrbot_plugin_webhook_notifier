@@ -95,6 +95,14 @@
 #ep-detail section > :last-child { margin-bottom: 0; }
 #ep-detail .ep-between { margin-bottom: 10px; }
 #ep-detail .ep-result { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px; }
+.ep-history .ep-between h3, .ep-receipts { margin: 0; }
+.ep-history > p:empty { display: none; }
+.ep-history button { font-size: 13px; color: var(--accent-text); }
+.ep-receipts { padding: 0; list-style: none; }
+.ep-receipts + button { margin-top: 8px; }
+.ep-receipts li + li { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.ep-receipts p { margin: 4px 0 0; }
+.ep-receipts time { white-space: nowrap; }
 .ep-badge { display: inline-block; vertical-align: 2px; margin-left: 8px; font-size: 12px; padding: 2px 6px; background: var(--surface-subtle); letter-spacing: 0; }
 .ep-badge.ep-active { background: var(--accent-soft); }
 .ep-url { gap: 0; background: var(--surface-subtle); border: 1px solid var(--border-strong); border-radius: 7px; overflow: hidden; }

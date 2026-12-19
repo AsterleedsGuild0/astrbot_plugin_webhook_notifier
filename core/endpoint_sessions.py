@@ -33,6 +33,14 @@ class Session:
         return profile
 
 
+def ambiguous_official_group(provider: str, umo: str) -> bool:
+    # QQOfficial.send_by_session strips everything through the last underscore.
+    # OMP and GitHub use the exact group OpenID via the platform API instead.
+    _, _, session = umo.partition(":")
+    kind, _, identifier = session.partition(":")
+    return kind == "GroupMessage" and "_" in identifier and provider not in ("omp", "github")
+
+
 def _onebot_target(bot: str, umo: str) -> str | None:
     """AstrBot unique_session isolates group history by sender, not the delivery address."""
     platform, _, session = umo.partition(":")
@@ -307,9 +315,7 @@ class SessionDirectory:
         routes = await self._routes(platform, bot)
         for umo in set(routes.values()):
             if Session(umo, "").key == key:
-                _, kind, identifier = umo.split(":", 2)
-                # QQOfficial.send_by_session strips everything through the last underscore.
-                if official and kind == "GroupMessage" and "_" in identifier and provider not in ("omp", "github"):
+                if official and ambiguous_official_group(provider, umo):
                     raise SessionError("当前 QQ 官方适配器无法按此群标识安全投递该 Provider。")
                 return umo
         raise SessionError("会话不属于当前 Bot 或已不可用，请刷新会话后重新选择。")

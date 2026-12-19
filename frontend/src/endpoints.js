@@ -43,9 +43,85 @@ function outcome(row, full = false) {
   const box = element('span', 'ep-result', element('strong', `ep-${state}`, results[state]))
   if (row.delivery) {
     const date = timestamp.format(new Date(row.delivery.at))
-    box.append(element('time', '', full ? date : date.slice(5, -3)))
+    const time = element('time', '', full ? date : date.slice(5, -3))
+    time.dateTime = row.delivery.at
+    box.append(time)
   }
   return box
+}
+
+const deliveryHints = {
+  accepted: '平台受理不代表收件人已收到通知。',
+  submitted: 'AstrBot 已接手发送，尚无平台回执。请到目标会话核对。',
+  queued: '事件正在排队，尚无发送结果。请稍后刷新。',
+  processing: '正在处理通知，请稍后刷新查看结果。',
+  none: '当前目标暂无投递记录。请核对发送端的地址、鉴权和请求格式。重复事件不会新增记录。',
+}
+
+function receipt(delivery) {
+  const entry = element('li', '', outcome({ delivery }, true))
+  if (delivery?.event) entry.append(element('small', '', delivery.event))
+  const diagnosis = delivery?.reason || deliveryHints[delivery?.state ?? 'none']
+  if (diagnosis) entry.append(element('p', '', diagnosis))
+  return entry
+}
+
+function deliverySection(row, bridge, hideEndpoints) {
+  const heading = element('h3', '', '最近一次投递')
+  const list = element('ol', 'ep-receipts', receipt(row.delivery))
+  list.setAttribute('aria-label', '当前目标的投递记录')
+  const note = element('p', '')
+  note.setAttribute('role', 'status')
+  const section = element('section', 'ep-history')
+  const toggle = button('查看投递历史', async () => {
+    if (toggle.getAttribute('aria-expanded') === 'true') {
+      toggle.setAttribute('aria-expanded', 'false')
+      heading.textContent = '最近一次投递'
+      toggle.textContent = '查看投递历史'
+      note.textContent = ''
+      list.replaceChildren(receipt(row.delivery))
+      list.nextElementSibling?.remove()
+      return
+    }
+    toggle.disabled = true
+    note.textContent = '正在读取投递历史…'
+    try {
+      const { path, revision } = row
+      const { records, limit } = await bridge.apiPost('endpoints', { action: 'history', path, revision })
+      if (!toggle.isConnected) return
+      toggle.setAttribute('aria-expanded', 'true')
+      toggle.textContent = '收起历史'
+      heading.textContent = '投递历史'
+      note.textContent = `当前目标最近 ${limit} 条，最新请求在前。展开时读取最新结果，点「刷新」同步列表和筛选。`
+      const visible = 4
+      list.replaceChildren(...(records.length ? records.slice(0, visible).map(receipt) : [receipt(null)]))
+      if (records.length > visible) {
+        const more = button(`查看更早的 ${records.length - visible} 条`, () => {
+          const older = records.slice(visible).map(receipt)
+          list.append(...older)
+          more.remove()
+          older[0].tabIndex = -1
+          older[0].focus({ preventScroll: true })
+        })
+        section.append(more)
+      }
+    } catch (error) {
+      if (!toggle.isConnected) return
+      const status = error.status ?? error.statusCode
+      if (status === 403 || error.message.includes('Dashboard 管理员')) {
+        hideEndpoints('请使用 AstrBot Dashboard 管理员账号重新登录。')
+        return
+      }
+      note.textContent = status === 409
+        ? '入口已变更，请刷新后重新核对目标。'
+        : '无法读取投递历史，请稍后重试。'
+    } finally {
+      toggle.disabled = false
+    }
+  })
+  toggle.setAttribute('aria-expanded', 'false')
+  section.append(element('div', 'ep-between', heading, toggle), note, list)
+  return section
 }
 
 function copyIcon() {
@@ -68,6 +144,16 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
     render()
   }
 
+  function hideEndpoints(message) {
+    editor.close()
+    panes.hidden = true
+    $('rows').replaceChildren()
+    $('bots').replaceChildren()
+    detail.replaceChildren()
+    loading.hidden = false
+    loading.replaceChildren(message, button('重新载入', () => request('list'), 'button button-secondary'))
+  }
+
   async function request(action, params = {}, feedback = '', chosen = null) {
     if (busy) return
     busy = true
@@ -79,6 +165,7 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
         bridge.onContext(setTheme)
       }
       const response = await bridge.apiPost('endpoints', { action, ...params })
+      if (action === 'test') return response.test
       const { issued, ...snapshot } = response
       if (action === 'list') refreshAvatars()
       else {
@@ -115,13 +202,12 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       if (feedback) showNotice(feedback)
     } catch (error) {
       if (action === 'list' || error.status === 403 || error.message.includes('Dashboard 管理员')) {
-        editor.close()
-        panes.hidden = true
-        $('rows').replaceChildren()
-        $('bots').replaceChildren()
-        detail.replaceChildren()
-        loading.hidden = false
-        loading.replaceChildren(error.message, button('重新载入', () => request('list'), 'button button-secondary'))
+        hideEndpoints(error.message)
+      } else if (action === 'test') {
+        if (error.status === 409 || error.message.includes('已变更')) {
+          return { state: 'skipped', message: '入口已变更，请刷新并核对接收会话后再测试。' }
+        }
+        return { state: 'uncertain', message: '未能获取测试结果。请先查看接收会话，避免重复发送。' }
       } else if (editor.open) editor.error(error.message)
       else showNotice(error.message, 'error')
     } finally {
@@ -208,6 +294,25 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
     }
   }
 
+  function testNotification(row) {
+    const status = element('div', '')
+    status.setAttribute('role', 'status')
+    const send = button('发送测试通知', async () => {
+      send.disabled = true
+      send.textContent = '正在发送…'
+      status.replaceChildren()
+      const test = await request('test', { path: row.path, revision: row.revision })
+      send.textContent = '发送测试通知'
+      send.disabled = false
+      if (!test) return
+      const message = element('p', `ep-${test.state}`, test.message)
+      status.replaceChildren(message)
+      send.focus({ preventScroll: true })
+    }, 'button button-secondary')
+    const hint = element('p', '', `向上方${row.targets.length > 1 ? '全部' : ''}会话发送示例，不验证外部 Webhook。`)
+    return element('section', '', element('div', 'ep-between', hint, send), status)
+  }
+
   function renderDetail(row) {
     const can = action => row.actions.includes(action)
     const update = (action, value, message) => request(action, { path: row.path, revision: row.revision, value }, message)
@@ -240,11 +345,8 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       if (row.credential_unclaimed) header.append(element('p', 'ep-warning',
         `尚未领取凭据，请所有者私聊原 Bot 执行 whn token rotate ${row.name}`))
     } else header.append(element('p', '', row.status === 'pending_verification' ? '群验证通过后才能使用此入口。' : '原地址已失效，名称仍被占用。'))
-    const delivery = element('section', '', element('h3', '', '最近一次投递'), outcome(row, true))
-    const hint = { accepted: '平台受理不代表收件人已收到通知。', submitted: 'AstrBot 已接手发送，尚无平台回执。', queued: '等待后台处理，尚无发送结果。', none: '本次插件运行期间，当前目标暂无投递记录。' }
-    const reason = row.delivery?.reason || hint[result(row)]
-    if (reason) delivery.append(element('p', '', reason))
-    detail.append(delivery)
+    if (can('test')) detail.append(testNotification(row))
+    detail.append(deliverySection(row, bridge, hideEndpoints))
     if (row.ignored) {
       const list = element('section', '', element('h3', '', `GitHub 忽略名单 · ${row.ignored.length}`),
         element('p', '', '只影响当前 Endpoint。新增用户名将解析为数字 ID，账号改名后仍有效。'))
@@ -292,7 +394,7 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       if (!can(action)) continue
       const remove = action === 'delete'
       const verb = remove ? '永久删除' : '撤销入口'
-      const impact = remove ? '记录将永久删除，名称立即释放。原地址和凭据失效，无法恢复。' : '原地址和凭据将停用，无法恢复。记录和名称保留。'
+      const impact = remove ? '入口和投递历史将永久删除，名称立即释放。原地址和凭据失效，无法恢复。' : '原地址和凭据将停用，无法恢复。记录和名称保留。'
       actions.append(button(verb, async () => {
         if (await confirmAction({ title: `${verb}？`, message: `${label(row)}。${impact}`, confirmLabel: verb, danger: true })) {
           await update(action, '', remove ? '已永久删除并释放名称' : '入口已撤销，记录和名称保留')

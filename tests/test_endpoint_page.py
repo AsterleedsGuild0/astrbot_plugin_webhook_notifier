@@ -18,10 +18,11 @@ from .test_endpoint_delete import post, url
 from astrbot_plugin_webhook_notifier.core import endpoint_sessions
 from astrbot_plugin_webhook_notifier.core.models import TargetAlias
 from astrbot_plugin_webhook_notifier.core.registry import RegistryPersistenceError
-from .test_endpoint_move import apply, official, onebot, reply
-from .test_github_http import BOT, event, whn as whn
+from .test_endpoint_move import apply, official, onebot, reload_plugin, reply
+from .test_github_http import BOT, event, raw, whn as whn
 from .test_github_qq import GROUP, STATE, USER
 from .test_omp_qq import SEND, UPLOAD, group as group, paged_ask
+from .test_omp_v2 import envelope
 
 pytestmark = pytest.mark.asyncio
 KEY = "synthetic-dashboard-test-key-of-sufficient-length"
@@ -109,7 +110,7 @@ async def test_api_key_direct_calls_cannot_read_lookup_or_write_even_with_login_
         ({"X-API-Key": "synthetic"}, {}), ({}, {"api_key": "synthetic"}), ({}, {"key": "synthetic"}),
     ):
         request.headers, request.query = headers, query
-        for action in ("list", "sessions", "create", "move", "rotate", "rename", "add", "remove", "theme", "revoke", "delete"):
+        for action in ("list", "history", "sessions", "create", "move", "rotate", "rename", "add", "remove", "theme", "revoke", "delete"):
             await page(action, row, value="author", status=403, username="operator", admin=True)
     request.headers, request.query = {}, {}
     request.username = "api_key:operator"
@@ -201,19 +202,158 @@ async def test_revoke_reserves_name_delete_releases_it_and_never_reuses_credenti
     assert key not in str(row) and row["delivery"] is None
     await post(whn, address, key, 200)
     assert (await page())["endpoints"][0]["delivery"]["state"] == "submitted"
+    submitted, = (await page("history", row))["records"]
+    assert (submitted["event"], submitted["state"]) == ("markdown.message", "submitted")
     revoked, = (await page("revoke", row))["endpoints"]
     assert revoked["actions"] == ["delete"] and not revoked["url"]
     assert "创建失败" in await reply(whn, event("new private repo"))
     await post(whn, address, key, 403)
     assert not (await page("delete", revoked))["endpoints"]
+    assert not list((whn.path / "delivery_history").iterdir())
+    await page("history", revoked, status=409)
     await post(whn, address, key, 404)
     await collect(whn.plugin, event("new private repo"))
     fresh, = (await page())["endpoints"]
     assert fresh["path"] != row["path"] and fresh["delivery"] is None
+    assert not (await page("history", fresh))["records"]
     await page("delete", revoked, status=409)
     await post(whn, url(whn, fresh["path"]), key, 401)
     await page("delete", fresh)
     assert whn.record() is None
+
+
+async def test_history_reload_scope_and_untrusted_fields(whn, page):
+    secret = await whn.create()
+    await whn.create(bot="other")
+    row, other = sorted((await page())["endpoints"], key=lambda r: r["bot"] != BOT)
+    await page("history", path=row["path"], revision=other["revision"], status=409)
+    assert (await whn.post("wrong"))[0] == 401
+    assert (await whn.post(secret, data=b"{"))[0] == 400
+    assert not (await page("history", row))["records"]
+
+    payload = json.loads(raw())
+    payload["comment"]["body"] = "message-body-canary"
+    assert (await whn.post(secret, data=json.dumps(payload).encode(),
+                           delivery="delivery-canary", headers={"X-Request-ID": "request-canary"}))[0] == 202
+    await whn.drain()
+    assert (await whn.post(secret, delivery="delivery-canary"))[0] == 200
+    whn.http.responses[USER + "/messages"] = TimeoutError("error-canary")
+    await whn.post(secret, delivery="timeout")
+    await whn.drain()
+    whn.http.responses[USER + "/messages"] = (403, {"code": 304061, "message": "error-canary"})
+    await whn.post(secret, delivery="rejected")
+    await whn.drain()
+    assert (await whn.post(secret, kind="event-canary", data=b"{}"))[0] == 200
+    history = (await page("history", row))["records"]
+    assert [(r["state"], r["code"]) for r in history] == [
+        ("skipped", "unsupported_event"), ("failed", "qq_rejected"),
+        ("uncertain", "send_failed"), ("accepted", ""),
+    ]
+    assert history[0]["event"] == "" and history[-1]["event"] == "issue_comment"
+    assert "订阅" in history[0]["reason"] and "避免重复" in history[2]["reason"]
+    assert not (await page("history", other))["records"]
+    file, = (whn.path / "delivery_history").iterdir()
+    saved = file.read_text()
+    assert all(set(item) == {"at", "event", "state", "code"} for item in json.loads(saved))
+    for private in ("canary", secret, whn.record().token_hash, row["path"], BOT, "person"):
+        assert private not in saved and private not in str(history)
+
+    await page("rename", row, value="renamed")
+    await page("history", row, status=409)
+    renamed = next(r for r in (await page())["endpoints"] if r["bot"] == BOT)
+    await page("rotate", renamed)
+    await reload_plugin(whn)
+    current = next(r for r in (await page())["endpoints"] if r["bot"] == BOT)
+    assert current["delivery"] == history[0]
+    assert (await page("history", current))["records"] == history
+    assert not (await page("history", other))["records"]
+
+
+async def test_history_bound_across_reload_and_evicted_completion(whn, page):
+    secret = await whn.create(options="--ignore-sender Author")
+    row, = (await page())["endpoints"]
+    limit = (await page("history", row))["limit"]
+    assert 1 < limit <= 100
+    whn.http.block = USER + "/messages"
+    assert (await whn.post(secret, kind="ping"))[0] == 202
+    await asyncio.wait_for(whn.http.entered.wait(), 2)
+    try:
+        for _ in range(limit):
+            assert (await whn.post(secret))[0] == 200
+        snapshot = (await page("history", row))["records"]
+        assert len(snapshot) == limit and all(r["code"] == "ignored_sender" for r in snapshot)
+    finally:
+        whn.http.resume.set()
+        await whn.drain()
+    await reload_plugin(whn)
+    assert (await page("history", row))["records"] == snapshot
+    await whn.post(secret, kind="unknown", data=b"{}")
+    await reload_plugin(whn)
+    latest, *remaining = (await page("history", row))["records"]
+    assert latest["code"] == "unsupported_event" and remaining == snapshot[:-1]
+    file, = (whn.path / "delivery_history").iterdir()
+    assert len(json.loads(file.read_text())) == limit
+
+
+async def test_history_omp_policy_skips_precede_dispatch_and_are_not_failures(whn, group, page):
+    group.server.set_min_completion_duration_seconds(30)
+    await group.send()
+    body = envelope()
+    body["session"]["scope"] = "subagent"
+    await group.send(2, body)
+    assert not group.http.messages
+    await reload_plugin(whn)
+    row, = (await page())["endpoints"]
+    history = (await page("history", row))["records"]
+    assert [(r["state"], r["event"], r["code"]) for r in history] == [
+        ("skipped", "omp.run_finished", "notification_mode_filtered"),
+        ("skipped", "omp.run_finished", "completion_below_duration_threshold"),
+    ]
+
+
+async def test_history_storage_faults_do_not_turn_success_into_failure(whn, page):
+    secret = await whn.create()
+    directory = whn.path / "delivery_history"
+    directory.write_text("unavailable")
+    assert (await whn.post(secret))[0] == 202
+    await whn.drain()
+    row, = (await page())["endpoints"]
+    assert row["delivery"]["state"] == "accepted"
+    directory.unlink()
+    assert (await whn.post(secret, data=b"{}"))[0] == 200
+    file, = directory.iterdir()
+    entries = json.loads(file.read_text())
+    assert entries[0]["code"] == "action_filtered"
+    entries[0].update(event="private-canary", code="private-canary")
+    file.write_text(json.dumps(entries))
+    await reload_plugin(whn)
+    restored = (await page("history", row))["records"]
+    assert "private-canary" not in str(restored)
+    assert restored[-1] == row["delivery"]
+    file.write_bytes(b"[")
+    await reload_plugin(whn)
+    assert not (await page("history", row))["records"]
+    assert (await whn.post(secret, delivery="next"))[0] == 202
+    await whn.drain()
+    assert len(whn.http.messages) == 2
+
+
+async def test_history_interrupted_dispatch_is_unknown_and_never_replayed(whn, page):
+    secret = await whn.create()
+    row, = (await page())["endpoints"]
+    whn.http.block = USER + "/messages"
+    await whn.post(secret)
+    await asyncio.wait_for(whn.http.entered.wait(), 2)
+    file, = (whn.path / "delivery_history").iterdir()
+    interrupted = file.read_bytes()
+    whn.http.resume.set()
+    await whn.drain()
+    await whn.plugin.terminate()
+    file.write_bytes(interrupted)
+    await whn.start()
+    result, = (await page("history", row))["records"]
+    assert (result["state"], result["code"]) == ("uncertain", "interrupted")
+    assert len(whn.http.messages) == 1
 
 
 async def test_last_delivery_queue_and_final_outcomes_are_not_payloads(whn, page):
@@ -249,6 +389,9 @@ async def test_late_completion_does_not_hide_a_newer_delivery_result(whn, page):
     await whn.drain()
     latest = (await page())["endpoints"][0]["delivery"]
     assert latest["state"] == "skipped" and "忽略名单" in latest["reason"]
+    row, = (await page())["endpoints"]
+    skipped, accepted = (await page("history", row))["records"]
+    assert skipped == latest and accepted["state"] == "accepted"
 
 
 async def test_listing_cannot_mix_old_target_with_new_receipt_during_alias_lookup(whn, page):
@@ -288,15 +431,22 @@ async def test_move_detaches_queued_receipt_only_on_commit_and_keeps_new_result(
         assert "迁移成功" in await reply(whn, official(verify, group="group-id"))
         moved, = (await page())["endpoints"]
         assert moved["url"] == initial["url"] and moved["delivery"] is None
+        await page("history", initial, status=409)
+        assert not (await page("history", moved))["records"]
         assert (await whn.post(secret, delivery="new-group"))[0] == 200
         latest = (await page())["endpoints"][0]["delivery"]
         assert latest["state"] == "skipped" and "忽略名单" in latest["reason"]
     finally:
         whn.http.resume.set()
         await whn.drain()
+    await reload_plugin(whn)
     assert (await page())["endpoints"][0]["delivery"] == latest
+    assert (await page("history", moved))["records"] == [latest]
     await reply(whn, event("move repo private"))
-    assert (await page())["endpoints"][0]["delivery"] is None
+    await reload_plugin(whn)
+    original, = (await page())["endpoints"]
+    assert original["delivery"] is None and not (await page("history", original))["records"]
+    assert not list((whn.path / "delivery_history").iterdir())
 
 
 async def test_old_waiter_reacquiring_claim_cannot_publish_to_new_group(whn, group, page, monkeypatch):

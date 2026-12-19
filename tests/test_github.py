@@ -16,6 +16,11 @@ REPO = "https://github.com/example/project"
 ISSUE = f"{REPO}/issues/43"
 PR = f"{REPO}/pull/43"
 COMMENT = "测试" * 100 + "保留结尾"
+DISCUSSION = REPO + "/discussions/43"
+SHA = "6113728f27ae82c7b1a177c8d03f9e96e0adf246"
+COMMIT = REPO + "/commit/" + SHA
+RUN = REPO + "/actions/runs/123"
+RELEASE = REPO + "/releases/tag/v1"
 
 
 def payload_for(kind, *, private=False, action="created", pr_comment=False):
@@ -28,7 +33,22 @@ def payload_for(kind, *, private=False, action="created", pr_comment=False):
         },
         "sender": {"login": "Author"},
     }
-    if kind == "push":
+    # 精简自 https://github.com/octokit/webhooks/tree/main/payload-examples/api.github.com
+    if kind in ("create", "delete"):
+        data.update(ref_type="branch", ref="topic/a#1")
+    elif kind == "release":
+        data.update(action=action, release={
+            "name": "第一版", "tag_name": "v1", "draft": False, "prerelease": False,
+            "author": {"login": "Publisher"}, "html_url": RELEASE,
+            "published_at": "2026-12-01T07:00:00Z",
+        })
+    elif kind == "workflow_run":
+        data.update(action=action, workflow={"name": "Build"}, workflow_run={
+            "workflow_id": 42, "name": "Build", "head_branch": "main",
+            "head_repository": {"full_name": "example/project"},
+            "conclusion": "failure", "html_url": RUN,
+        })
+    elif kind == "push":
         data.update(
             ref="refs/heads/stable",
             deleted=False,
@@ -42,7 +62,12 @@ def payload_for(kind, *, private=False, action="created", pr_comment=False):
     elif kind != "ping":
         data["action"] = action
         item = {"number": 43, "title": "解决渲染问题", "html_url": PR}
-        if kind in ("issue_comment", "issues"):
+        if kind in ("discussion", "discussion_comment"):
+            item["html_url"] = DISCUSSION
+            data["discussion"] = item
+        elif kind == "commit_comment":
+            item["html_url"] = COMMIT
+        elif kind in ("issue_comment", "issues"):
             if pr_comment:
                 item["pull_request"] = {"html_url": PR}
             else:
@@ -56,10 +81,18 @@ def payload_for(kind, *, private=False, action="created", pr_comment=False):
                 "body": COMMENT,
                 "html_url": item["html_url"] + "#issuecomment-9",
             }
-            if kind == "pull_request_review_comment":
+            if kind == "commit_comment":
+                data["comment"].update(commit_id=SHA, html_url=COMMIT + "#commitcomment-9")
+            elif kind == "discussion_comment":
+                data["comment"]["html_url"] = DISCUSSION + "#discussioncomment-9"
+            elif kind == "pull_request_review_comment":
                 data["comment"].update(
                     path="src/hello.py", html_url=PR + "#discussion_r9"
                 )
+        if kind == "pull_request_review_thread":
+            data["thread"] = {"node_id": "PRRT_9", "comments": [
+                {"html_url": PR + "#discussion_r9", "path": "src/app.py", "line": 17}
+            ]}
         if kind == "pull_request_review":
             data["review"] = {
                 "user": {"login": "Reviewer"},
@@ -494,12 +527,140 @@ def test_merge_does_not_also_announce_closed_and_push_is_independent():
         ("pull_request", {"action": "synchronize"}),
         ("pull_request_review", {"action": "dismissed"}),
         ("pull_request_review_comment", {"action": "edited"}),
-        ("release", {}),
+        ("release", {"action": "edited"}),
+        ("release", {"action": "published", "release": {"draft": True}}),
+        ("discussion", {"action": "answered"}),
+        ("discussion_comment", {"action": "edited"}),
+        ("commit_comment", {"action": "deleted"}),
+        ("pull_request_review_thread", {"action": "created"}),
+        ("workflow_run", {"action": "requested"}),
+        ("create", {"ref_type": "repository"}),
+        ("delete", {"ref_type": "other"}),
+        ("star", {}),
     ],
 )
 def test_filtered_events(kind, change):
     with pytest.raises(GitHubSkip):
         parse(kind, payload_for(kind) | change)
+
+
+@pytest.mark.parametrize("kind,action,headline,details,urls", [
+    ("release", "published", "正式版发布", ["第一版", "v1", "Publisher"], [RELEASE]),
+    ("workflow_run", "completed", "CI 失败", ["Build", "main"], [RUN]),
+    ("discussion", "created", "新建讨论", ["#43", "解决渲染问题", "Author"], [DISCUSSION]),
+    ("discussion", "closed", "讨论已关闭", ["#43", "Author"], [DISCUSSION]),
+    ("discussion", "reopened", "重新打开讨论", ["#43", "Author"], [DISCUSSION]),
+    ("discussion_comment", "created", "讨论新评论", ["解决渲染问题", "Writer"],
+     [DISCUSSION + "#discussioncomment-9", DISCUSSION]),
+    ("commit_comment", "created", "提交新评论", [SHA[:7], "Writer"],
+     [COMMIT + "#commitcomment-9", COMMIT]),
+    ("pull_request_review_thread", "resolved", "审查讨论已解决", ["Author", "src/app.py:17"],
+     [PR + "#discussion_r9", PR]),
+    ("pull_request_review_thread", "unresolved", "重新打开审查讨论", ["Author", "#43"],
+     [PR + "#discussion_r9", PR]),
+    ("create", "", "创建分支", ["Author", "topic/a#1"], [REPO + "/tree/refs/heads/topic/a%231"]),
+    ("delete", "", "删除分支", ["Author", "topic/a#1"], [REPO]),
+])
+def test_repository_events(kind, action, headline, details, urls):
+    payload = payload_for(kind, action=action)
+    payload["sender"]["id"] = 101
+    for rule in ("id:101", "author"):
+        with pytest.raises(GitHubSkip, match="ignored_sender"):
+            parse(kind, payload, [rule])
+    event = parse(kind, payload, ["publisher", "writer"])
+    html = render_html_template(github_card_template(), render_html_data(event)["event"])
+    assert headline in html and COMMENT not in html and "签名验证通过" not in html
+    visible = unescape(re.sub(r"<[^>]+>", "", html.split("<body>")[1]))
+    plain = _message(event, text=True, image=None)["content"]
+    for value in details:
+        assert value in visible and value in plain
+    buttons = _message(event, text=False, image=None)["keyboard"]["content"]["rows"][0]["buttons"]
+    assert [b["action"]["data"] for b in buttons] == urls
+    assert all(url in plain for url in urls)
+
+
+@pytest.mark.parametrize("kind,action", [
+    ("release", "published"), ("workflow_run", "completed"),
+    ("discussion", "created"), ("discussion_comment", "created"),
+    ("pull_request_review_thread", "resolved"), ("create", ""),
+    ("delete", ""), ("commit_comment", "created"),
+])
+def test_repository_cards_use_displayed_accounts_and_keep_private_fields_out(kind, action):
+    payload = payload_for(kind, action=action, private=True)
+    user = payload["sender"]
+    if kind == "release":
+        user = payload["release"]["author"]
+        payload["release"]["body"] = "private-notes"
+    elif kind.endswith("_comment"):
+        user = payload["comment"]["user"]
+    elif kind == "discussion":
+        payload["discussion"]["body"] = "private-notes"
+    elif kind == "pull_request_review_thread":
+        payload["thread"]["comments"][0]["body"] = "private-notes"
+    payload["sender"]["avatar_url"] = "https://avatars.githubusercontent.com/u/1"
+    user["avatar_url"] = "https://avatars.githubusercontent.com/u/2?v=4"
+    payload["repository"]["description"] = "private-notes"
+    event = parse(kind, payload)
+    assert event.avatar_url == user["avatar_url"]
+    html = render_html_default(event)
+    assert f"<strong>{user['login']}</strong>" in html
+    assert f'class="avatar">{user["login"][0]}</div>' in html
+    assert "githubusercontent" not in html and "private-notes" not in html
+    assert "private-notes" not in _message(event, text=True, image=None)["content"]
+
+
+@pytest.mark.parametrize("kind", ["discussion_comment", "commit_comment"])
+def test_long_comment_keeps_final_link_when_card_cannot_render(kind):
+    payload = payload_for(kind)
+    url = f"{REPO}/blob/main/src/app.py#L7-L11"
+    payload["comment"]["body"] = "长" * 1810 + f"\n- [定位]({url})\n- 结尾"
+    event = parse(kind, payload)
+    plain = _message(event, text=True, image=None)["content"]
+    fallback = _message(event, text=False, image=None)["markdown"]["content"]
+    card = _message(event, text=False, image="pic")["markdown"]["content"]
+    assert f"定位（{url}）\n- 结尾" in plain
+    assert fallback.endswith(payload["comment"]["body"])
+    assert "正文已截断" in card and "结尾" not in card
+
+
+def test_optional_release_thread_and_workflow_fields():
+    payload = payload_for("release", action="published")
+    payload["release"].update(name="", prerelease=True)
+    event = parse("release", payload)
+    assert "预发布版" in event.title and event.summary == "v1"
+    assert event.emitted_at == payload["release"]["published_at"]
+    payload = payload_for("pull_request_review_thread", action="resolved")
+    for thread in (None, {"comments": [{"html_url": "https://example.org/bad"}]}):
+        payload["thread"] = thread
+        assert parse("pull_request_review_thread", payload).links == [{"label": "查看 PR", "url": PR}]
+    payload = payload_for("workflow_run", action="completed")
+    payload["workflow_run"].update(name=None, head_branch=None)
+    assert parse("workflow_run", payload).summary == "Build · 无来源分支"
+
+
+@pytest.mark.parametrize("ref_type,label,namespace", [
+    ("tag", "标签", "tags"), ("branch", "分支", "heads"),
+])
+def test_same_named_branch_and_tag_links(ref_type, label, namespace):
+    ref = "release/版+rc#1%2F"
+    payload = payload_for("create") | {"ref_type": ref_type, "ref": ref}
+    event = parse("create", payload)
+    target = f"{REPO}/tree/refs/{namespace}/release/%E7%89%88%2Brc%231%252F"
+    assert event.summary == ref
+    for image in (None, "card"):
+        message = _message(event, text=False, image=image)
+        [button] = message["keyboard"]["content"]["rows"][0]["buttons"]
+        assert button["render_data"]["label"] == f"查看{label}"
+        assert button["action"]["data"] == target
+    assert f"查看{label}：{target}" in _message(event, text=True, image=None)["content"]
+    assert parse("delete", payload).links == [{"label": "查看仓库", "url": REPO}]
+
+
+def test_ref_link_requires_github_repository():
+    payload = payload_for("create")
+    payload["repository"]["html_url"] = "https://github.com.example.org/example/project"
+    with pytest.raises(ProviderError, match="GitHub 链接无效"):
+        parse("create", payload)
 
 
 def test_login_rule_matches_sender_not_comment_author_except_ping():

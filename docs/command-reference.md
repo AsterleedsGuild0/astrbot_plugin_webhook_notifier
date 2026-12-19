@@ -36,6 +36,7 @@
 | `<唤醒词>whn token move <名称> private` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 立即迁回本人私聊 |
 | `<唤醒词>whn token verify <request_id> <code>` | 仅目标群 | 群主或群管理员；`aiocqhttp` 还必须是原申请者 | `aiocqhttp`、`qq_official` | 新建时完成群管理员验证；迁移时直接切换目标 |
 | `<唤醒词>whn token list` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 列出当前平台 scope 内可见 Endpoint |
+| `<唤醒词>whn test <名称>` | 仅私聊 | Endpoint 所有者 | `aiocqhttp`、`qq_official` | 向已启用入口绑定的会话发送测试通知；QQ 官方仅限原 Bot 单聊（C2C） |
 | `<唤醒词>whn token ignore <名称> <add\|remove\|list\|clear> [规则 ...]` | 原 Bot 单聊（C2C） | Endpoint owner | 仅 `qq_official` | [管理 GitHub 忽略名单](#github-忽略名单) |
 | `<唤醒词>whn token rename <原名称> <新名称>` | 仅私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 只改管理名称，URL 和凭据不变 |
 | `<唤醒词>whn token rotate <名称>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 生成新 Token，并立即使旧 Token 失效 |
@@ -50,6 +51,14 @@
 | `<唤醒词>whn admin config min-duration reset` | 仅私聊 | 全局超级管理员 | `aiocqhttp`、`qq_official` | 恢复默认 15 秒 |
 
 ---
+
+## 发送测试通知
+
+私聊创建入口时使用的 Bot，发送 `<唤醒词>whn test <名称>`。即使是超级管理员，也只能测试自己的入口。Dashboard 创建的入口请在管理页测试。
+
+- Bot 会向当前绑定的全部会话发送带有「测试通知」标记的示例，不接受目标或消息正文参数。迁移待验证期间仍使用原目标。
+- Markdown 使用示例正文，GitHub 使用示例议题，OMP 和 OpenCode 使用耗时 60 秒的示例任务。私聊开关、完成通知时长阈值、平台权限和渲染设置仍然生效。
+- 测试不验证外部接入，也不更新业务投递记录。若结果未确认，请先查看接收会话，避免重复发送。
 
 ## Provider 选择
 

@@ -73,7 +73,7 @@ def _inline(line: str, plain: bool) -> str:
     return "".join(parts).replace("![", "！[")
 
 
-def comment_text(body: str, *, plain: bool) -> str:
+def comment_text(body: str, *, plain: bool, truncate: bool) -> str:
     """保留段落、列表、加粗及引用；代码中的链接和图片语法不生效。"""
     lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     fence = ""
@@ -92,7 +92,7 @@ def comment_text(body: str, *, plain: bool) -> str:
             continue
         lines[index] = _literal(line, plain)
     content = "\n".join(lines)
-    if plain or len(content) <= 1800:
+    if not truncate or len(content) <= 1800:
         return content
     # 只裁剪重建后的 QQ 正文，不留下半个可点击目标。
     preview = content[:1800]

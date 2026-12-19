@@ -92,7 +92,7 @@ export function endpointEditor({ providers, label, sessions, request, copyText }
 
   function describeSource(row) {
     $('source').textContent = row
-      ? `原目标：${label(row)}。只更换接收会话，URL 和凭据不变。${row.move_pending ? '保存后取消待验证的迁移申请。' : ''}`
+      ? `原目标：${label(row)}。更换接收会话后清除原目标的投递历史，URL 和凭据不变。${row.move_pending ? '保存后取消待验证的迁移申请。' : ''}`
       : '由 Dashboard 管理，接收人不会获得管理权限。'
   }
 

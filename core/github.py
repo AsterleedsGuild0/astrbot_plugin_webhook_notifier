@@ -6,8 +6,9 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote
 
 from .display import parse_aware_timestamp
 from .models import NormalizedEvent
@@ -20,6 +21,12 @@ _ACTIONS = {
     "issue_comment": {"created"},
     "pull_request_review": {"submitted"},
     "pull_request_review_comment": {"created"},
+    "release": {"published"},
+    "workflow_run": {"completed"},
+    "discussion": {"created", "closed", "reopened"},
+    "discussion_comment": {"created"},
+    "pull_request_review_thread": {"resolved", "unresolved"},
+    "commit_comment": {"created"},
 }
 
 
@@ -46,6 +53,8 @@ class GitHubEvent(NormalizedEvent):
     additions: int | None = None
     deletions: int | None = None
     branch: str = ""
+    tag: str = ""
+    workflow_key: bytes | None = None
     commit_count: int | None = None
     shown_commits: int = 0
 
@@ -164,6 +173,113 @@ def _push(event: GitHubEvent, payload: dict, repository: dict, sender: str) -> N
         event.fields.append(_field("分支", branch))
 
 
+def _author(event: GitHubEvent, user: dict) -> None:
+    event.author = _text(user, "login")
+    event.avatar_url = _optional_text(user, "avatar_url")
+
+
+def _release(event: GitHubEvent, release: dict) -> None:
+    if release.get("draft"):
+        raise GitHubSkip("action_filtered")
+    event.tag = _text(release, "tag_name")
+    event.subject = _optional_text(release, "name") or event.tag
+    event.action = "prerelease" if release.get("prerelease") else "release"
+    event.title += " · 预发布版" if event.action == "prerelease" else " · 正式版发布"
+    event.summary = event.subject
+    if event.tag != event.subject:
+        event.summary += f" · {event.tag}"
+    _author(event, _object(release, "author"))
+    event.fields = [_field("发布人", event.author)]
+    event.emitted_at = _event_time(release, "published_at")
+    event.links = [_link("查看发布", _text(release, "html_url"))]
+
+
+def _workflow(event: GitHubEvent, payload: dict) -> None:
+    run = _object(payload, "workflow_run")
+    conclusion = run.get("conclusion")
+    if conclusion not in ("failure", "timed_out", "success"):
+        raise GitHubSkip("conclusion_filtered")
+    workflow_id = run.get("workflow_id")
+    if type(workflow_id) is not int or workflow_id <= 0:
+        raise ProviderError("invalid_payload", "GitHub 工作流编号无效")
+    branch = _text(run, "head_branch") if run.get("head_branch") is not None else ""
+    source = event.repository
+    if run.get("head_repository") is not None:
+        source = _text(_object(run, "head_repository"), "full_name")
+    # 失败状态不保留私仓名、分支或整份事件。分支名区分大小写。
+    identity = (event.repository.casefold(), workflow_id, source.casefold(), branch)
+    event.workflow_key = sha256(json.dumps(identity).encode()).digest()
+    event.subject = _optional_text(run, "name") or _text(_object(payload, "workflow"), "name")
+    event.branch = branch or "无来源分支"
+    if source.casefold() != event.repository.casefold():
+        event.branch = f"{source}:{event.branch}"
+    event.action = conclusion
+    event.status = "success" if conclusion == "success" else "failed"
+    event.title += " · CI 恢复" if conclusion == "success" else " · CI 失败"
+    event.summary = f"{event.subject} · {event.branch}"
+    event.links = [_link("查看运行", _text(run, "html_url"))]
+
+
+def _ref_change(event: GitHubEvent, payload: dict, repo: dict) -> None:
+    kind = payload.get("ref_type")
+    if kind not in ("branch", "tag"):
+        raise GitHubSkip("ref_filtered")
+    event.subject = "分支" if kind == "branch" else "标签"
+    event.summary = _text(payload, "ref")
+    event.fields = [_field("操作者", event.author)]
+    url = _text(repo, "html_url")
+    if event.event == "create":
+        event.title += f" · 创建{event.subject}"
+        namespace = "heads" if kind == "branch" else "tags"
+        target = f"{url}/tree/refs/{namespace}/{quote(event.summary, safe='/')}"
+        event.links = [_link(f"查看{event.subject}", target)]
+    else:
+        event.title += f" · 删除{event.subject}"
+        event.links = [_link("查看仓库", url)]
+
+
+def _comment(event: GitHubEvent, comment: dict) -> None:
+    event.emitted_at = _event_time(comment, "created_at")
+    _author(event, _object(comment, "user"))
+    event.comment_body = _text(comment, "body")
+    event.fields = [_field("评论人", event.author)]
+    if event.event == "pull_request_review_comment":
+        event.file_path = _text(comment, "path")
+        event.file_comment = comment.get("subject_type") == "file"
+        if not event.file_comment:
+            event.line = _location(comment)
+        event.fields.append(_field("文件", event.file_path))
+    event.links.insert(0, _link("查看评论", _text(comment, "html_url")))
+
+
+def _thread(event: GitHubEvent, payload: dict, action: str, sender: str) -> None:
+    event.action = action
+    event.author = sender
+    verb = "已解决审查讨论" if action == "resolved" else "重新打开审查讨论"
+    event.fields = [_field("动作", verb), _field("操作者", sender)]
+    # thread.node_id 是 GraphQL ID；网页锚点来自讨论里的审查评论。
+    thread = payload.get("thread")
+    comments = thread.get("comments") if isinstance(thread, dict) else None
+    if not isinstance(comments, list):
+        return
+    for comment in comments:
+        if not isinstance(comment, dict):
+            continue
+        if not event.file_path:
+            event.file_path = _optional_text(comment, "path")
+            if event.file_path:
+                if comment.get("subject_type") != "file":
+                    event.line = _location(comment)
+                suffix = f":{event.line}" if event.line else ""
+                event.fields.append(_field("文件", event.file_path + suffix))
+        url = comment.get("html_url")
+        if isinstance(url, str) and re.fullmatch(
+            re.escape(event.links[0]["url"]) + r"#discussion_r\d+", url
+        ):
+            event.links.insert(0, _link("查看讨论", url))
+            break
+
+
 class GitHubProviderAdapter(ProviderAdapter):
     provider = "github"
 
@@ -180,7 +296,7 @@ class GitHubProviderAdapter(ProviderAdapter):
         if not kind or not delivery:
             raise ProviderError("invalid_headers", "缺少 GitHub 事件名或投递 ID")
         action = payload.get("action")
-        if kind not in ("ping", "push"):
+        if kind not in ("ping", "push", "create", "delete"):
             if kind not in _ACTIONS:
                 raise GitHubSkip("unsupported_event")
             if not isinstance(action, str) or action not in _ACTIONS[kind]:
@@ -223,42 +339,70 @@ class GitHubProviderAdapter(ProviderAdapter):
                 event.avatar_url = _optional_text(actor, "avatar_url")
             return event
 
-        item = _object(
-            payload, "issue" if kind in ("issues", "issue_comment") else "pull_request"
-        )
-        is_pr = "pull_request" in item or kind.startswith("pull_request")
+        if kind == "release":
+            _release(event, _object(payload, "release"))
+            return event
+        if kind == "workflow_run":
+            _workflow(event, payload)
+            _author(event, actor)
+            return event
+        if kind in ("create", "delete"):
+            _author(event, actor)
+            _ref_change(event, payload, repo)
+            return event
+        if kind == "commit_comment":
+            comment = _object(payload, "comment")
+            sha = _text(comment, "commit_id")
+            if not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+                raise ProviderError("invalid_payload", "GitHub 提交编号无效")
+            event.title += " · 提交评论"
+            event.summary = sha[:7]
+            event.links = [_link("查看提交", f"{_text(repo, 'html_url')}/commit/{sha}")]
+            _comment(event, comment)
+            return event
+
+        if kind in ("discussion", "discussion_comment"):
+            item = _object(payload, "discussion")
+            event.subject = "讨论"
+        elif kind in ("issues", "issue_comment"):
+            item = _object(payload, "issue")
+            event.subject = "PR" if "pull_request" in item else "Issue"
+        else:
+            item = _object(payload, "pull_request")
+            event.subject = "PR"
         number = item.get("number", payload.get("number"))
         if type(number) is not int or number <= 0:
             raise ProviderError("invalid_payload", "GitHub 编号无效")
         event.number = number
-        event.subject = "PR" if is_pr else "Issue"
         event.title += f" · {event.subject} #{number}"
         event.summary = _text(item, "title")
-        event.links = [
-            _link("查看 PR" if is_pr else "查看议题", _text(item, "html_url"))
-        ]
-        if kind in ("issues", "pull_request"):
+        label = {"PR": "查看 PR", "Issue": "查看议题", "讨论": "查看讨论"}[event.subject]
+        event.links = [_link(label, _text(item, "html_url"))]
+        if kind == "pull_request_review_thread":
+            _thread(event, payload, action, sender)
+        elif kind in ("issues", "pull_request", "discussion"):
             event.author = sender
             event.action = action
-            verb = {"opened": "新建", "closed": "已关闭", "reopened": "重新打开"}[
-                action
-            ]
-            if action == "opened":
+            verb = {
+                "opened": "新建", "created": "新建",
+                "closed": "已关闭", "reopened": "重新打开",
+            }[action]
+            if action in ("opened", "created"):
                 event.emitted_at = _event_time(item, "created_at")
-                if is_pr:
+                if kind == "pull_request":
                     event.commit_count = _count(item, "commits")
                     event.changed_files = _count(item, "changed_files")
                     event.additions = _count(item, "additions")
                     event.deletions = _count(item, "deletions")
-                else:
+                elif kind == "issues":
                     body = _optional_text(item, "body")
                     body = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S)
                     event.excerpt = " ".join(body.split())[:160]
             elif action == "closed":
                 event.emitted_at = _event_time(item, "closed_at")
-                if not is_pr:
+                if kind == "issues":
                     event.close_reason = _optional_text(item, "state_reason")
-                else:
+                elif kind == "pull_request":
                     merged = item.get("merged") is True
                     verb = "已合并" if merged else "已关闭（未合并）"
                     if merged:
@@ -294,18 +438,7 @@ class GitHubProviderAdapter(ProviderAdapter):
             ]
             event.links.insert(0, _link("查看审查", _text(review, "html_url")))
         else:
-            comment = _object(payload, "comment")
-            event.emitted_at = _event_time(comment, "created_at")
-            actor = _object(comment, "user")
-            event.author = _text(actor, "login")
-            event.comment_body = _text(comment, "body")
-            event.fields = [_field("评论人", event.author)]
-            if kind == "pull_request_review_comment":
-                event.file_path = _text(comment, "path")
-                event.file_comment = comment.get("subject_type") == "file"
-                if not event.file_comment:
-                    event.line = _location(comment)
-                event.fields.append(_field("文件", event.file_path))
-            event.links.insert(0, _link("查看评论", _text(comment, "html_url")))
+            _comment(event, _object(payload, "comment"))
+            return event
         event.avatar_url = _optional_text(actor, "avatar_url")
         return event

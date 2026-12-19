@@ -104,7 +104,11 @@ def _message(event: NormalizedEvent, *, text: bool, image: str | None) -> dict:
     comment = ""
     if isinstance(event, GitHubEvent) and event.comment_body:
         if not text or event.event != "pull_request_review":
-            comment = comment_text(event.comment_body, plain=text)
+            # 讨论和提交评论降级时保留完整正文及行号链接；既有评论的预览规则不变。
+            truncate = not text and (
+                image is not None or event.event not in ("discussion_comment", "commit_comment")
+            )
+            comment = comment_text(event.comment_body, plain=text, truncate=truncate)
     if image is None:
         lines = [event.title, event.summary]
         lines.extend(f"{field['label']}：{field['value']}" for field in event.fields)
@@ -332,6 +336,7 @@ class QQDelivery:
         render: RenderCard | None,
         fallback_to_text: bool,
         avatars: GitHubAvatarCache | None,
+        *, on_attempt: Callable[[], None] | None = None,
     ) -> list[dict]:
         results: list[dict] = []
         ready: list[tuple[TargetAlias, str, float]] = []
@@ -407,10 +412,12 @@ class QQDelivery:
                 try:
                     await self._relationship(target, resource, expires)
                     self._check(target)
+                    if on_attempt:
+                        on_attempt()
                     response = await self._request_ready(
                         "POST", resource + "/messages", body
                     )
-                    if not isinstance(response.get("id"), str) or not response["id"]:
+                    if not isinstance(response.get("id"), str) or not response["id"].strip():
                         raise QQError()
                 except Skipped as exc:
                     skip(target, str(exc))

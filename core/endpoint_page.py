@@ -13,6 +13,7 @@ from astrbot import core as astrbot_core
 from astrbot.api import logger
 from astrbot.api.web import request
 
+from .delivery_status import HISTORY_LIMIT
 from .endpoint_sessions import Session, SessionDirectory
 from .github_ignore import IgnoreError, is_id_rule, is_login
 from .models import CARD_THEMES, DEFAULT_CARD_THEME, EndpointRecord, EndpointStatus, THEMED_PROVIDER
@@ -82,7 +83,7 @@ def _actions(record: EndpointRecord) -> list[str]:
         if record.provider == "github" and record.status == EndpointStatus.ACTIVE.value:
             actions.extend(("add", "remove"))
         if record.status == EndpointStatus.ACTIVE.value and record.token_hash and not record.revoked_at:
-            actions.append("rotate")
+            actions.extend(("rotate", "test"))
             if len(record.targets) == 1:
                 actions.append("move")
     return actions
@@ -136,12 +137,31 @@ async def list_endpoints(registry: EndpointRegistry, base_url: str, directory: S
     return rows
 
 
-def _check_action(record: EndpointRecord | None, body: dict) -> EndpointRecord:
+def _check_revision(record: EndpointRecord | None, body: dict) -> EndpointRecord:
     if record is None or body.get("revision") != _revision(record):
         raise PageError("Endpoint 已变更，请刷新后重新核对 Bot、所有者、名称和目标。", 409)
+    return record
+
+
+def delivery_history(registry: EndpointRegistry, body: dict) -> dict:
+    with registry.locked_managed(body.get("path")) as current:
+        record = _check_revision(current, body)
+        slot = registry.deliveries.get(record.path)
+        return {"limit": HISTORY_LIMIT, "records": [r.public() for r in slot.records] if slot else []}
+
+
+def _check_action(record: EndpointRecord | None, body: dict) -> EndpointRecord:
+    record = _check_revision(record, body)
     if body.get("action") not in _actions(record):
         raise PageError("此 Endpoint 不支持该操作。", 400)
     return record
+
+
+def endpoint_for_test(registry: EndpointRegistry, body: dict) -> EndpointRecord:
+    if body.keys() != {"action", "path", "revision"} or not isinstance(body["path"], str):
+        raise PageError("测试只使用当前 Endpoint，不接受其他参数。")
+    with registry.locked_managed(body["path"]) as current:
+        return _check_action(current, body)
 
 
 async def session_options(directory: SessionDirectory, body: dict) -> dict:

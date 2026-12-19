@@ -87,7 +87,8 @@ def sanitize_exception(exc: BaseException) -> str:
 class DeliveryAttemptTracker:
     """记录当前 owner 是否已经跨过平台发送边界。"""
 
-    def __init__(self) -> None:
+    def __init__(self, is_current: Callable[[], bool] | None = None) -> None:
+        self.is_current = is_current
         self.attempted = False
         self.accepted_groups = 0
         self.page_submitted = False
@@ -141,7 +142,9 @@ class Sender:
         ]
         return skipped if len(skipped) == len(targets) else None
 
-    def _omp_group(self, endpoint: EndpointRecord, target: TargetAlias) -> QQDelivery | None:
+    def _omp_group(
+        self, endpoint: EndpointRecord, target: TargetAlias, is_current: Callable[[], bool] | None = None,
+    ) -> QQDelivery | None:
         platform_id, _, suffix = target.umo.partition(":")
         kind, _, openid = suffix.partition(":")
         if endpoint.provider != "omp" or kind != "GroupMessage":
@@ -176,6 +179,8 @@ class Sender:
         http = resolve()
 
         def check(_: TargetAlias | None) -> None:
+            if is_current and not is_current():
+                raise Skipped("endpoint_changed")
             if resolve() is not http:
                 raise Skipped("adapter_changed")
 
@@ -193,7 +198,7 @@ class Sender:
                 skipped.append(_private_policy_result(target))
                 continue
             try:
-                group = self._omp_group(endpoint, target)
+                group = self._omp_group(endpoint, target, tracker.is_current)
                 if group is not None:
                     tracker.groups[target.umo] = (group, await group.check_group(target))
             except Skipped as exc:
@@ -233,6 +238,7 @@ class Sender:
     async def send_github(
         self, endpoint: EndpointRecord, event: NormalizedEvent, *,
         render: RenderCard | None, fallback_to_text: bool, is_current: Callable[[], bool],
+        on_attempt: DeliveryAttemptCallback | None = None,
     ) -> list[dict[str, Any]]:
         """按 Endpoint 所属平台实例投递，不根据请求内容或 adapter 类型挑选 Bot。"""
         platform_id = endpoint.owner_platform_id
@@ -267,6 +273,7 @@ class Sender:
 
         return await QQDelivery(http, check).deliver(
             endpoint.targets, event, render, fallback_to_text, self._github_avatars,
+            on_attempt=on_attempt,
         )
 
     async def send_text(
@@ -565,7 +572,8 @@ class Sender:
             plan = tracker.groups.get(target.umo) if tracker else None
             if isinstance(plan, str):
                 raise Skipped(plan)
-            group, expires = plan or (self._omp_group(endpoint, target), None)
+            is_current = tracker.is_current if tracker else None
+            group, expires = plan or (self._omp_group(endpoint, target, is_current), None)
             if group is not None:
                 await group.send_omp(
                     target, message_chain, lambda: _mark_attempt(delivery_attempt_callback), expires,
@@ -575,6 +583,8 @@ class Sender:
                     tracker.accepted_groups += 1
                 sent = True
             else:
+                if is_current and not is_current():
+                    raise Skipped("endpoint_changed")
                 _mark_attempt(delivery_attempt_callback)
                 for page in preceding:
                     sent = await self._context.send_message(target.umo, page)
@@ -582,6 +592,8 @@ class Sender:
                         break
                     if tracker:
                         tracker.mark_page()
+                    if is_current and not is_current():
+                        raise Skipped("endpoint_changed")
                 else:
                     sent = await self._context.send_message(target.umo, message_chain)
             elapsed_ms = int((time.monotonic() - _start) * 1000)
