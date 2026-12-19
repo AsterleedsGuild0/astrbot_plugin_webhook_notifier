@@ -2,7 +2,7 @@
   "pages": {
     "template-editor": {
       "title": "Endpoint 与通知模板",
-      "description": "配对原 Bot，管理 Endpoint、查看最近投递结果，或编辑和预览通知模板。"
+      "description": "按 Bot 和所有者管理 Endpoint、查看最近投递结果，或编辑和预览通知模板。"
     }
   }
 }

@@ -1,13 +1,16 @@
-"""Plugin Page projection and per-operation policy for managed endpoints only."""
+"""Dashboard-only management of existing, non-quarantined endpoints."""
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
 from hashlib import sha256
 from typing import Any
 
+import jwt
+from astrbot import core as astrbot_core
 from astrbot.api import logger
+from astrbot.api.web import request
 
 from .github_ignore import IgnoreError, is_id_rule, is_login
 from .models import CARD_THEMES, EndpointRecord, EndpointStatus, THEMED_PROVIDER, TargetAlias
@@ -20,66 +23,92 @@ class PageError(Exception):
         self.status = status
 
 
-@dataclass(frozen=True)
-class Access:
-    identities: frozenset[tuple[str, str]]
-    admin: bool
+def require_dashboard_admin(config: Mapping[str, Any]) -> None:
+    """Plugin scope also admits API keys. Only accept the host's actual Dashboard login JWT."""
+    denied = PageError("请使用 AstrBot Dashboard 管理员账号登录后打开 Endpoint 管理。", 403)
+    dashboard = config.get("dashboard")
+    principal = getattr(request, "username", None)
+    if (
+        astrbot_core.DEMO_MODE
+        or not isinstance(dashboard, Mapping)
+        or not isinstance(principal, str)
+        or not principal.strip()
+        or principal.startswith("api_key:")
+        or principal != dashboard.get("username")
+        or request.headers.get("X-API-Key")
+        or request.query.get("api_key")
+        or request.query.get("key")
+    ):
+        raise denied
+    secret = dashboard.get("jwt_secret")
+    if not isinstance(secret, str) or not secret.strip():
+        raise denied
+    header = request.headers.get("Authorization", "").strip()
+    if header:
+        scheme, _, credential = header.partition(" ")
+        if scheme.lower() != "bearer":
+            raise denied
+    else:
+        credential = request.cookies.get("astrbot_dashboard_jwt", "")
+    try:
+        claims = jwt.decode(
+            credential.strip(), secret, algorithms=["HS256"], options={"require": ["exp", "username"]}
+        )
+    except jwt.InvalidTokenError:
+        raise denied from None
+    # AuthService.generate_jwt issues username + exp, plus auth_source for desktop logins.
+    # Older hosts also pass signed plugin-page asset tokens through the extensions route.
+    if (
+        claims.keys() - {"username", "exp", "auth_source"}
+        or claims["username"] != principal
+        or claims.get("auth_source", "password") not in ("password", "desktop")
+    ):
+        raise denied
+    if (request.content_type or "").partition(";")[0].strip().lower() != "application/json":
+        raise PageError("请使用 JSON 请求。", 415)
 
-    def owns(self, record: EndpointRecord) -> bool:
-        return (record.owner_platform_id, record.owner_user_id) in self.identities
 
-    def actions(self, record: EndpointRecord) -> list[str]:
-        owner = self.owns(record)
-        actions = ["delete"] if owner else []
-        if record.status in VISIBLE_STATUSES:
-            if owner or self.admin:
-                actions.append("revoke")
-            if owner:
-                actions.append("rename")
-                if record.provider == THEMED_PROVIDER:
-                    actions.append("theme")
-                if record.provider == "github" and record.status == EndpointStatus.ACTIVE.value:
-                    actions.extend(("add", "remove"))
-        return actions
+def _actions(record: EndpointRecord) -> list[str]:
+    actions = ["delete"]
+    if record.status in VISIBLE_STATUSES:
+        actions.extend(("revoke", "rename"))
+        if record.provider == THEMED_PROVIDER:
+            actions.append("theme")
+        if record.provider == "github" and record.status == EndpointStatus.ACTIVE.value:
+            actions.extend(("add", "remove"))
+    return actions
 
 
-def _target(target: TargetAlias, owner: bool) -> str:
-    # Never expose a complete routing string. Admin queries do not confer access to chat IDs.
+def _target(target: TargetAlias) -> str:
     _, _, session = target.umo.partition(":")
     kind, _, identifier = session.partition(":")
     label = {"GroupMessage": "群聊", "FriendMessage": "私聊"}.get(kind, "会话")
     alias = "" if target.name == "default" else f"{target.name} · "
-    if not owner or not identifier:
-        identifier = "#" + sha256(target.umo.encode()).hexdigest()[:8]
-    return f"{alias}{label} {identifier}"
+    return f"{alias}{label} {identifier}".strip()
 
 
 def _revision(record: EndpointRecord) -> str:
-    # A confirmation must refer to this instance, name, lifecycle and route, even after a chat edit.
+    # A confirmation must refer to this instance, owner, name, lifecycle and route after chat edits.
     snapshot = [record.path, record.created_at, record.owner_platform_id, record.owner_user_id,
                 record.name, record.status, [(t.name, t.umo) for t in record.targets]]
     return sha256(json.dumps(snapshot).encode()).hexdigest()
 
 
-def list_endpoints(registry: EndpointRegistry, access: Access, base_url: str) -> list[dict[str, Any]]:
-    if not access.identities:
-        return []
-    records = registry.list_managed(None if access.admin else access.identities)
+def list_endpoints(registry: EndpointRegistry, base_url: str) -> list[dict[str, Any]]:
     rows = []
-    for record in records:
-        owner = access.owns(record)
+    for record in registry.list_all_for_admin():
         latest = registry.deliveries.get(record.path)
         row = {
             "path": record.path, "revision": _revision(record), "name": record.name,
-            "bot": record.owner_platform_id, "owner": record.owner_user_id, "mine": owner,
+            "bot": record.owner_platform_id, "owner": record.owner_user_id,
             "provider": record.provider, "status": record.status,
-            "targets": [_target(t, owner) for t in record.targets],
+            "targets": [_target(t) for t in record.targets],
             "url": f"{base_url}/{record.path}" if record.status == "active" else None,
-            "actions": access.actions(record), "delivery": latest.public() if latest else None,
+            "actions": _actions(record), "delivery": latest.public() if latest else None,
         }
         if record.provider == THEMED_PROVIDER:
             row["theme"] = record.theme
-        if owner and record.provider == "github":
+        if record.provider == "github":
             row["ignored"] = [
                 {"login": record.ignore_sender_logins.get(rule), "id": rule[3:]}
                 if is_id_rule(rule) else {"login": rule, "id": None}
@@ -89,15 +118,15 @@ def list_endpoints(registry: EndpointRegistry, access: Access, base_url: str) ->
     return rows
 
 
-def authorize(record: EndpointRecord | None, access: Access, body: dict) -> EndpointRecord:
-    if record is None or body.get("action") not in access.actions(record):
-        raise PageError("无权执行此操作，或该 Endpoint 已不可用。请刷新列表。", 403)
-    if body.get("revision") != _revision(record):
-        raise PageError("Endpoint 已变更，请刷新后重新核对 Bot、名称和目标。", 409)
+def _check_action(record: EndpointRecord | None, body: dict) -> EndpointRecord:
+    if record is None or body.get("revision") != _revision(record):
+        raise PageError("Endpoint 已变更，请刷新后重新核对 Bot、所有者、名称和目标。", 409)
+    if body.get("action") not in _actions(record):
+        raise PageError("此 Endpoint 不支持该操作。", 400)
     return record
 
 
-async def change_endpoint(registry: EndpointRegistry, access_for_request, resolve, body: dict) -> None:
+async def change_endpoint(registry: EndpointRegistry, reauthorize: Callable[[], None], resolve, body: dict) -> None:
     path = body.get("path")
     action = body.get("action")
     value = body.get("value", "")
@@ -105,14 +134,14 @@ async def change_endpoint(registry: EndpointRegistry, access_for_request, resolv
         raise PageError("参数格式错误。")
     if action == "add":
         with registry.locked_managed(path) as record:
-            authorize(record, access_for_request(), body)
+            _check_action(record, body)
         if not (is_login(value) or is_id_rule(value)):
             raise IgnoreError("请填写 GitHub 用户名（不含 @）或 id:数字。")
-        # Network lookup must not hold the registry lock. Recheck both access and instance below.
+        # The network lookup may outlive a login or an endpoint. Recheck both before writing.
         rules, logins = await resolve(registry, (value,))
+        reauthorize()
     with registry.locked_managed(path) as current:
-        access = access_for_request()
-        record = authorize(current, access, body)
+        record = _check_action(current, body)
         scope = (record.owner_platform_id, record.owner_user_id, record.name)
         if action == "rename":
             registry.rename_endpoint(*scope, value)
@@ -127,13 +156,12 @@ async def change_endpoint(registry: EndpointRegistry, access_for_request, resolv
         elif action == "remove":
             registry.update_github_ignores(record, action, (value,), {})
         elif action == "revoke":
-            revoke = registry.revoke_endpoint if access.owns(record) else registry.revoke_endpoint_by_owner_name
-            ok, message = revoke(*scope)
+            ok, message = registry.revoke_endpoint_by_owner_name(*scope)
             if not ok:
                 raise RegistryConflictError(message)
         elif action == "delete":
             registry.delete_endpoint(*scope)
         logger.info(
             f"[WebhookNotifier] endpoint page operation={action} platform={record.owner_platform_id} "
-            f"role={'owner' if access.owns(record) else 'admin'} path_id={sha256(path.encode()).hexdigest()[:12]}"
+            f"role=dashboard_admin path_id={sha256(path.encode()).hexdigest()[:12]}"
         )

@@ -1147,17 +1147,10 @@ class EndpointRegistry:
             record = next((r for r in self._records.values() if r.path == path), None)
             yield self._management_copy(record) if record else None
 
-    def list_managed(self, owners: frozenset[tuple[str, str]] | None) -> list[EndpointRecord]:
-        with self._lock:
-            return [
-                self._management_copy(r) for r in self._records.values()
-                if owners is None or (r.owner_platform_id, r.owner_user_id) in owners
-            ]
-
     def list_all_for_admin(self) -> list[EndpointRecord]:
         with self._lock:
             return sorted(
-                deepcopy(list(self._records.values())),
+                (self._management_copy(record) for record in self._records.values()),
                 key=lambda record: (
                     record.created_at,
                     record.owner_platform_id,

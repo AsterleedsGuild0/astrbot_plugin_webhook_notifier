@@ -10,7 +10,7 @@ const results = {
 const compact = matchMedia('(max-width: 1060px)')
 const $ = id => document.getElementById(`ep-${id}`)
 const target = row => row.targets.join('、') || (row.status === 'pending_verification' ? '等待群验证' : '未绑定群聊')
-const label = row => `${row.bot} / ${row.name} / ${target(row)}`
+const label = row => `${row.bot} / ${row.name} / ${target(row)} / 所有者：${row.owner}`
 const result = row => row.delivery?.state ?? 'none'
 const timestamp = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -55,16 +55,7 @@ function copyIcon() {
 export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }) {
   const detail = $('detail'), search = $('search'), bot = $('bot'), provider = $('provider'), outcomeFilter = $('outcome')
   const panes = document.querySelector('.ep-panes'), loading = document.querySelector('.ep-loading')
-  const pairing = $('pairing'), toggle = $('pair-toggle')
-  // The host's opaque sandbox has no tab storage. Keep the capability in this page only.
-  const tab = Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, '0')).join('')
-  let data, bridge, selected, busy = false, state = '', expiry
-
-  function showPairing(open) {
-    pairing.hidden = !open
-    toggle.setAttribute('aria-expanded', String(open))
-    $('code').value = ''
-  }
+  let data, bridge, selected, busy = false, state = ''
 
   function clearFilters() {
     state = search.value = bot.value = provider.value = outcomeFilter.value = ''
@@ -81,29 +72,23 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
         setTheme(connection.context)
         bridge = connection.bridge
       }
-      data = await bridge.apiPost('endpoints', { tab, action, ...params })
-      clearTimeout(expiry)
-      if (data.expires_in) expiry = setTimeout(() => request('list'), data.expires_in * 1000)
+      data = await bridge.apiPost('endpoints', { action, ...params })
       loading.hidden = true
       $('base').textContent = data.base_url
       $('base').parentElement.hidden = false
       $('base-label').textContent = data.configured ? 'Base URL' : 'Base URL · 本地监听'
-      $('bots').hidden = toggle.hidden = panes.hidden = !data.bindings.length
-      toggle.textContent = `${data.admin ? '管理员 · ' : ''}配对管理 (${data.bindings.length})`
-      $('bindings').replaceChildren(...data.bindings.map(binding => element('div', 'ep-between',
-        `${binding.bot} · ${binding.owner}`, button('解绑', () => request('unpair', binding, '已解除本页配对'), 'ep-danger'))))
-      showPairing(panes.hidden || (action === 'unpair' && data.bindings.length > 0))
+      panes.hidden = false
       const bots = [...new Set(data.endpoints.map(e => e.bot))].sort()
       options(bot, [['', '全部 Bot'], ...bots.map(id => [id, id])])
       const available = [...new Set(data.endpoints.map(e => e.provider))]
       options(provider, [['', 'Provider'], ...available.map(key => [key, providers[key] ?? key])])
-      if (['delete', 'pair', 'unpair'].includes(action)) panes.classList.remove('reading')
-      if (action === 'pair' || action === 'rename') clearFilters()
+      if (action === 'delete') panes.classList.remove('reading')
+      if (action === 'rename') clearFilters()
       else render()
       if (feedback) showNotice(feedback)
     } catch (error) {
-      if (action === 'list' || action === 'unpair') {
-        panes.hidden = pairing.hidden = toggle.hidden = true
+      if (action === 'list' || error.status === 403 || error.message.includes('Dashboard 管理员')) {
+        panes.hidden = true
         $('rows').replaceChildren()
         $('bots').replaceChildren()
         detail.replaceChildren()
@@ -143,7 +128,11 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
     const sub = element('small', '', providers[row.provider] ?? row.provider)
     if (row.status !== 'active') sub.append(` · ${states[row.status]}`)
     const open = button(element('span', '', element('strong', '', row.name), sub), () => select(row), 'ep-open')
-    open.append(element('span', 'ep-route', element('strong', '', row.bot), element('small', '', target(row))), outcome(row))
+    const route = element('span', 'ep-route', element('strong', '', row.bot), element('small', '', target(row)))
+    if (!row.targets.length || !row.targets.every(t => t === `私聊 ${row.owner}`)) {
+      route.append(element('small', 'ep-owner', `所有者：${row.owner}`))
+    }
+    open.append(route, outcome(row))
     const item = element('div', 'ep-row', open)
     item.setAttribute('aria-current', String(row.path === selected))
     if (row.url) {
@@ -182,7 +171,7 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       $('rows').replaceChildren(...rows.map(renderRow))
       renderDetail(active)
     } else {
-      const empty = element('div', 'ep-empty', data.endpoints.length ? '没有符合条件的 Endpoint。' : '已配对的 Bot 下暂无可管理的 Endpoint。')
+      const empty = element('div', 'ep-empty', data.endpoints.length ? '没有符合条件的 Endpoint。' : '暂无可管理的 Endpoint。')
       if (data.endpoints.length) empty.append(button('清空筛选', clearFilters, 'button button-secondary'))
       $('rows').replaceChildren(empty)
       detail.replaceChildren()
@@ -200,7 +189,7 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       button('刷新', () => request('list', {}, '已刷新')))
     const title = element('div', 'ep-between', element('h2', '', row.name, element('small', `ep-badge ep-${row.status}`, states[row.status])))
     const header = element('section', '', title, element('strong', '', `${row.bot} → ${target(row)}`),
-      element('p', '', `${providers[row.provider] ?? row.provider} · 所有者：${row.owner}${row.mine ? '（你）' : ''}`))
+      element('p', '', `${providers[row.provider] ?? row.provider} · 所有者：${row.owner}`))
     detail.replaceChildren(mobileNav, header)
     if (can('rename')) title.append(button('改名', () => {
       const field = element('input', '')
@@ -266,21 +255,13 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
         }
       }, `button button-secondary ${remove ? 'ep-danger' : ''}`))
     }
-    detail.append(element('section', '', element('h3', '', '入口操作'), element('p', '', row.mine
-      ? '撤销后停用入口，保留记录并占用名称。永久删除会释放名称，无法恢复。'
-      : '管理员可查看和撤销他人的入口。只有所有者能修改设置或永久删除。'), actions))
+    detail.append(element('section', '', element('h3', '', '入口操作'),
+      element('p', '', '撤销后停用入口，保留记录并占用名称。永久删除会释放名称，无法恢复。'), actions))
   }
 
   $('copy-base').append(copyIcon())
   $('copy-base').onclick = () => copy()
   $('refresh').onclick = () => request('list', {}, '已刷新')
-  $('pair').onsubmit = e => {
-    e.preventDefault()
-    const code = $('code').value.trim()
-    $('code').value = ''
-    request('pair', { code }, '已配对原 Bot')
-  }
-  toggle.onclick = () => { showPairing(pairing.hidden); if (!pairing.hidden) $('code').focus() }
   options(outcomeFilter, [['', '投递结果'], ...Object.entries(results)])
   for (const control of [search, bot, provider, outcomeFilter]) control.oninput = render
   request('list')

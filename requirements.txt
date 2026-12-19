@@ -1,3 +1,4 @@
 # 运行时依赖；AstrBot 安装插件时读取本文件。测试与开发依赖见 pyproject.toml 的 dev 组。
 aiohttp>=3.9.0
 Jinja2>=3.1.0
+PyJWT>=2.10.1

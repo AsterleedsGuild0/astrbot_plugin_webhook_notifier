@@ -18,8 +18,7 @@ from astrbot.api.star import Context, Star, StarTools, register
 from astrbot.api.web import error_response, json_response, request
 from astrbot.core.platform.message_type import MessageType
 
-from .core.endpoint_page import PageError, change_endpoint, list_endpoints
-from .core.page_pairing import PagePairing, dashboard_session
+from .core.endpoint_page import PageError, change_endpoint, list_endpoints, require_dashboard_admin
 from .core.help_card import (
     HELP_CARD_BODY_PADDING,
     HELP_CARD_CANVAS_WIDTH,
@@ -173,7 +172,6 @@ class WebhookNotifierPlugin(Star):
         # 构造期注册并冻结全部内置 Provider，供命令校验和 HTTP 路由共用。
         self._provider_registry: ProviderRegistry | None = None
         self._init_default_provider_registry()
-        self._pairing = PagePairing()
         self._register_web_apis()
 
     async def initialize(self) -> None:
@@ -233,7 +231,6 @@ class WebhookNotifierPlugin(Star):
     async def terminate(self) -> None:
         # In-flight user and group lookups must not write a stale snapshot after reload.
         self._registry = None
-        self._pairing = PagePairing()
         try:
             if self._server:
                 await self._server.stop()
@@ -249,7 +246,7 @@ class WebhookNotifierPlugin(Star):
         prefix = "/astrbot_plugin_webhook_notifier"
         routes = (
             ("base-url", self._api_base_url, ["GET"], "Get Webhook Base URL"),
-            ("endpoints", self._api_endpoints, ["POST"], "Manage paired endpoints"),
+            ("endpoints", self._api_endpoints, ["POST"], "Manage endpoints as Dashboard administrator"),
             ("templates", self._api_templates, ["GET"], "List templates"),
             (
                 "templates/<template_id>",
@@ -283,36 +280,22 @@ class WebhookNotifierPlugin(Star):
             )
 
     async def _api_endpoints(self):
-        registry = self._registry
-        if not registry:
-            return error_response("Endpoint 管理尚未就绪。", status_code=503)
-        try:
-            body = await self._request_json()
-        except ValueError:
-            return error_response("请求体必须是 JSON 对象。", status_code=400)
+        def authorize() -> None:
+            require_dashboard_admin(self.context.get_config())
 
         try:
-            tab = dashboard_session(request, self.context.get_config(), body.get("tab"))
-
-            def access():
-                return self._pairing.access(tab, self.context.get_config().get("admins_id", []))
-
-            action = body.get("action")
-            if action == "pair":
-                self._pairing.pair(tab, body.get("code"))
-            elif action == "unpair":
-                self._pairing.unpair(tab, body.get("bot"), body.get("owner"))
-            elif action != "list":
-                await change_endpoint(registry, access, self._resolve_github_senders, body)
-            current = access()
+            try:
+                body = await self._request_json()
+            except ValueError:
+                return error_response("请求体必须是 JSON 对象。", status_code=400)
+            authorize()
+            registry = self._registry
+            if not registry:
+                return error_response("Endpoint 管理尚未就绪。", status_code=503)
+            if body.get("action") != "list":
+                await change_endpoint(registry, authorize, self._resolve_github_senders, body)
             base = self._base_url()
-            return json_response({
-                **base,
-                "bindings": [{"bot": bot, "owner": owner} for bot, owner in sorted(current.identities)],
-                "admin": current.admin,
-                "expires_in": self._pairing.expires_in(tab),
-                "endpoints": list_endpoints(registry, current, base["base_url"]),
-            })
+            return json_response({**base, "endpoints": list_endpoints(registry, base["base_url"])})
         except PageError as exc:
             return error_response(str(exc), status_code=exc.status)
         except IgnoreError as exc:
@@ -701,35 +684,11 @@ class WebhookNotifierPlugin(Star):
             return await self._build_help_result(event, commands)
         if sub in ("status", "状态"):
             return self._build_status_text(commands)
-        if sub == "pair" and len(parts) == 1:
-            return await self._pair_page(event)
         if sub == "token":
             return await self._handle_token_command(event, parts[1:], commands)
         if sub == "admin":
             return self._handle_admin_command(event, parts[1:], commands)
         return f"❌ 未知子命令：{sub}\n发送 {commands.short} help 查看可用命令。"
-
-    async def _pair_page(self, event: AstrMessageEvent) -> str | None:
-        adapter = self._get_adapter_kind(event)
-        if not self._is_private(event) or adapter not in ("aiocqhttp", "qq_official"):
-            return "请私聊原 Bot 获取插件页配对码。"
-        if adapter == "qq_official" and not self._is_qq_c2c(event):
-            return "请在 QQ 官方 Bot 单聊（C2C）中配对，不支持频道私信。"
-        bot, sender = event.get_platform_id(), event.get_sender_id()
-        if not self._registry or not all(isinstance(v, str) and v.strip() for v in (bot, sender)):
-            return "无法确认当前 Bot 或私聊身份，暂不能配对。"
-        code = self._pairing.issue(bot, sender, self._event_is_super_admin(event))
-        # Bypass response rendering and history, as for endpoint credential delivery.
-        chain = MessageChain([Plain(
-            f"插件页配对码：{code}\n5 分钟内有效，仅限本人在 Endpoint 管理页使用一次。"
-            "配对后该页签可管理你的 Endpoint，包括永久删除。请勿转发。"
-        )]).use_t2i(False).use_markdown(False)
-        try:
-            await event.send(chain)
-        except Exception:
-            self._pairing.discard(code)
-            return "配对码发送失败，请重新私聊获取。"
-        return None
 
     async def _build_help_result(
         self, event: AstrMessageEvent, commands: _CommandRoots

@@ -2,7 +2,7 @@
   "pages": {
     "template-editor": {
       "title": "Endpoints and Templates",
-      "description": "Pair a bot to manage endpoints and check the latest delivery, or edit and preview notification templates."
+      "description": "Manage endpoints across bots and owners, check the latest delivery, or edit and preview notification templates."
     }
   }
 }

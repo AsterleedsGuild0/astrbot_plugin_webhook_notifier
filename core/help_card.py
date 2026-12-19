@@ -35,10 +35,6 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
                 "syntax": "help",
                 "description": "再次打开帮助；中文别名为“帮助”",
             },
-            {
-                "syntax": "pair",
-                "description": "私聊原 Bot 获取 Endpoint 管理页的一次性配对码",
-            },
         ),
     },
     {
