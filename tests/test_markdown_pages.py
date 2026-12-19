@@ -55,6 +55,46 @@ def _png(probe=False):
     return output.getvalue()
 
 
+def test_probe_formats_preserve_page_count_and_tail(tmp_path):
+    raw = _png(probe=True)
+    path = tmp_path / "probe.png"
+    path.write_bytes(raw)
+    encoded = base64.b64encode(raw).decode("ascii")
+    expected = measured_pages(raw, {})
+    assert [page["page_label"] for page in expected] == ["1 / 3", "2 / 3", "3 / 3"]
+    for image in (str(path), encoded, "base64://" + encoded, "data:image/png;base64," + encoded):
+        assert measured_pages(image, {}) == expected
+
+
+@pytest.mark.parametrize("image", [
+    "!invalid!", "base64://!invalid!", "data:image/png;base64,!!!", "data:image/png,missing",
+    "data:image/png;base64,bm90LWFuLWltYWdl", "https://example.invalid/probe.png",
+])
+def test_probe_rejects_invalid_or_remote_images(image):
+    with pytest.raises((ValueError, Raster.UnidentifiedImageError)):
+        measured_pages(image, {})
+
+
+@pytest.mark.parametrize("scale", [1, 1.3, 1.8])
+@pytest.mark.parametrize("height", [PROBE_HEIGHT, 720])
+def test_legacy_probe_stays_at_left_without_accepting_margin_markers(tmp_path, scale, height):
+    path = tmp_path / "legacy.png"
+    shot = Raster.new("RGB", (round(1280 * scale), round(height * scale)), "white")
+    shot.paste("lime", tuple(round(v * scale) for v in (48, 100, 69, 104)))
+    shot.save(path)
+    pages = measured_pages(str(path), {})
+    assert pages[-1]["page_label"] == "3 / 3"
+    assert abs(pages[-1]["md_layout"]["height"] - 792) <= 5
+    for x, y in [(840, 100), (48, 568)]:
+        if y >= height:
+            continue
+        shot.paste("white", (0, 0, *shot.size))
+        shot.paste("lime", tuple(round(v * scale) for v in (x, y, x + 21, y + 4)))
+        shot.save(path)
+        with pytest.raises(ValueError):
+            measured_pages(str(path), {})
+
+
 class Registry:
     def __init__(self):
         self.slot = DeliverySlot()

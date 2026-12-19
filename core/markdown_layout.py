@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import os
 from io import BytesIO
 from typing import Any
+
+from .renderer import DEFAULT_FALLBACK_VIEWPORT_WIDTH, _infer_device_scale
 
 # 812 viewport - body/card/section padding and borders = 672 CSS px of text.
 # 4096 leaves room for a 200-character title and card chrome even at 1.8x
@@ -22,7 +26,7 @@ def needs_measurement(markdown: str) -> bool:
     return len(markdown) + 32 * markdown.count("\n") > 1600
 
 
-def markdown_layout(*, probe: bool = False, index: int = 0, height: int = COLUMN_HEIGHT) -> dict:
+def markdown_layout(*, probe: bool = False, index: int = 0, height: int | None = COLUMN_HEIGHT) -> dict:
     return {
         "probe": probe,
         "probe_width": PROBE_WIDTH,
@@ -39,9 +43,26 @@ def measured_pages(image: str | bytes, data: dict[str, Any]) -> list[dict[str, A
     """Read the end-of-flow mark; an absent mark must never mean one page."""
     from PIL import Image, ImageChops
 
+    if isinstance(image, str):
+        image = image.strip()
+        if image.startswith("base64://"):
+            image = base64.b64decode(image.removeprefix("base64://").strip(), validate=True)
+        elif image.startswith("data:image/") and ";base64," in image:
+            image = base64.b64decode(image.partition(";base64,")[2].strip(), validate=True)
+        elif image.startswith(("data:", "http://", "https://")):
+            raise ValueError("expected a local or inline Markdown probe image")
+        elif not os.path.isfile(image):
+            image = base64.b64decode(image, validate=True)
+
     with Image.open(BytesIO(image) if isinstance(image, bytes) else image) as shot:
-        scale = shot.width / PROBE_WIDTH
-        if not 0.95 <= scale <= 2 or abs(shot.height - PROBE_HEIGHT * scale) > 2:
+        # Legacy T2I keeps a 1280px viewport (sometimes also its 720px
+        # minimum height). The probe itself stays at the top left, unscaled.
+        scale = _infer_device_scale(shot.width, PROBE_WIDTH)
+        legacy = abs(shot.width - DEFAULT_FALLBACK_VIEWPORT_WIDTH * scale) <= 1
+        if not legacy:
+            scale = shot.width / PROBE_WIDTH
+        heights = (PROBE_HEIGHT, 720) if legacy else (PROBE_HEIGHT,)
+        if not 0.95 <= scale <= 2 or all(abs(shot.height - h * scale) > 2 for h in heights):
             raise ValueError("unexpected Markdown probe viewport")
         red, green, _ = shot.convert("RGB").split()
         bounds = ImageChops.subtract(green, red).point(lambda v: 255 if v > 180 else 0).getbbox()
@@ -51,13 +72,15 @@ def measured_pages(image: str | bytes, data: dict[str, Any]) -> list[dict[str, A
     last = round(left * 32 / COLUMN_STEP)
     if (
         (last * COLUMN_STEP + COLUMN_WIDTH) / 32 > PROBE_WIDTH
+        or right > PROBE_WIDTH or bottom > PROBE_HEIGHT
         or abs(left - last * COLUMN_STEP / 32) > 1
         or abs(right - left - COLUMN_WIDTH / 32) > 2
         or bottom - top < 2
     ):
         raise ValueError("invalid Markdown end marker")
     if not last:
-        return [data]
+        # Keep the measured list indentation, but let a single card size itself.
+        return [dict(data, md_layout=markdown_layout(height=None))]
     # At fractional DPR some Chromium screenshots repeat the marker vertically.
     # Its column is still unambiguous, but only trim a single 4px mark.
     tail = COLUMN_HEIGHT

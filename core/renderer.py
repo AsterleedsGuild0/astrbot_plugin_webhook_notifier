@@ -666,13 +666,16 @@ DEFAULT_HTML_TEMPLATE = """\
     .markdown-body h6.md-heading { font-size: 19px; }
     {% if event.md_layout|default(none) %}
     {% set layout = event.md_layout %}
-    .md-window { overflow: hidden; height: {{ layout.height|int }}px; }
+    .md-window { overflow: hidden; }
+    {% if layout.height is not none %}
+    .md-window { height: {{ layout.height|int }}px; }
+    .md-flow { height: {{ layout.column_height|int }}px; }
+    {% endif %}
     .md-flow {
       column-count: 1;
       width: {{ layout.column_width|int }}px;
       column-gap: {{ layout.column_gap|int }}px;
       column-fill: auto;
-      height: {{ layout.column_height|int }}px;
       transform: translateX(-{{ layout.offset|int }}px);
       transform-origin: top left;
     }
