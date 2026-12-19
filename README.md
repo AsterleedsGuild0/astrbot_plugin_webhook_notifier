@@ -103,7 +103,7 @@ JSON
 
 ## 在插件页管理 Endpoint
 
-用 **AstrBot Dashboard 管理员账号**登录 WebUI，打开 Webhook Notifier 的 **Plugin Page → Endpoint 与通知模板**。页面直接列出各 Bot 下所有用户的可管理入口，无需在聊天中授权。通知模板管理和 Webhook Base URL 仍可直接使用。
+用 **AstrBot Dashboard 管理员账号**登录 WebUI，在侧栏打开 **Webhook Notifier → Endpoint 管理**。页面直接列出各 Bot 下所有用户的可管理入口，无需在聊天中授权。通知模板管理和 Webhook Base URL 仍可直接使用。
 
 1. 按名称、Bot、所有者或目标搜索，再按 Provider、入口状态或投递结果筛选。同名入口要核对 **Bot、所有者和群聊／私聊目标**。启用中的入口可直接复制完整 URL，地址不含凭据，改名也不会改变地址。
 2. Dashboard 管理员可以跨所有者改名、切换 OMP 卡片主题，也可按用户名（不含 `@`）管理已启用的 GitHub 入口的忽略名单。新增用户名会解析为数字 ID，账号改名后规则仍有效。纯 ID 和旧用户名规则可单独移除。页面和原 Bot 的聊天命令共用设置，点击「刷新」可查看最新改动。

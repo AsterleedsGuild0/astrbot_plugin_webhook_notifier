@@ -107,7 +107,8 @@ const confirmAction = createConfirmAction({
 function setTheme(context = {}) {
   const hostTheme = document.documentElement.dataset.theme
   const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches
-  const theme = context.isDark === true || hostTheme === 'dark' || (!hostTheme && prefersDark) ? 'dark' : 'light'
+  const dark = context.isDark ?? (hostTheme ? hostTheme === 'dark' : prefersDark)
+  const theme = dark ? 'dark' : 'light'
   document.documentElement.dataset.theme = theme
   setMonacoTheme(theme)
 }

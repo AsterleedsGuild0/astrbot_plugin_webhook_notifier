@@ -1,7 +1,7 @@
 {
   "pages": {
     "template-editor": {
-      "title": "Endpoints and Templates",
+      "title": "Webhook Notifier",
       "description": "Manage endpoints across bots and owners, check the latest delivery, or edit and preview notification templates."
     }
   }

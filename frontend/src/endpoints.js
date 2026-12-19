@@ -69,8 +69,8 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
     try {
       if (!bridge) {
         const connection = await connectBridge()
-        setTheme(connection.context)
         bridge = connection.bridge
+        bridge.onContext(setTheme)
       }
       data = await bridge.apiPost('endpoints', { action, ...params })
       loading.hidden = true
