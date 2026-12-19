@@ -15,15 +15,17 @@ class SessionError(ValueError):
 class Session:
     umo: str
     name: str
+    avatar: str = ""
 
     @property
     def key(self) -> str:
         return sha256(self.umo.encode()).hexdigest()
 
     def public(self) -> dict[str, str]:
-        _, kind, identifier = self.umo.split(":", 2)
-        return {"key": self.key, "id": identifier, "name": self.name,
-                "kind": "group" if kind == "GroupMessage" else "private"}
+        _, _, session = self.umo.partition(":")
+        kind, _, identifier = session.partition(":")
+        return {"key": self.key, "id": identifier, "name": self.name if self.name != identifier else "",
+                "avatar": self.avatar, "kind": {"GroupMessage": "group", "FriendMessage": "private"}.get(kind, "other")}
 
 
 def _onebot_target(bot: str, umo: str) -> str | None:
@@ -52,10 +54,50 @@ async def _onebot_umos(db, bot: str) -> set[str]:
         return {umo for (umo,) in rows}
 
 
+async def _isolated_aliases(db, groups: list[str]):
+    """Fetch only alias rows for the listed OneBot groups, including sender-isolated names."""
+    from astrbot.core.db import po
+    from sqlalchemy import and_, or_
+    from sqlmodel import select
+
+    column = po.UmoAlias.umo
+    async with db.get_db() as connection:
+        for offset in range(0, len(groups), 100):
+            conditions = []
+            for target in groups[offset:offset + 100]:
+                prefix, _, group = target.rpartition(":")
+                conditions.append(and_(column.startswith(prefix + ":", autoescape=True),
+                                       column.endswith("_" + group, autoescape=True)))
+            result = await connection.execute(select(po.UmoAlias).where(or_(*conditions)))
+            for alias in result.scalars():
+                yield alias
+
+
+def _onebot_avatar(umo: str) -> str:
+    bot = umo.partition(":")[0]
+    if _onebot_target(bot, umo) != umo:
+        return ""
+    _, kind, identifier = umo.split(":", 2)
+    if kind == "GroupMessage":
+        return f"https://p.qlogo.cn/gh/{identifier}/{identifier}/100"
+    return f"https://q1.qlogo.cn/g?b=qq&nk={identifier}&s=100"
+
+
+def _c2c_avatar(platform, event) -> str:
+    # Do not forward arbitrary URLs, query strings or avatars belonging to another app/user.
+    source = getattr(event.message_obj.raw_message.author, "avatar", None)
+    if not isinstance(source, str):
+        return ""
+    match = re.fullmatch(r"https://thirdqq\.qlogo\.cn/qqapp/([1-9][0-9]*)/([A-Za-z0-9_-]+)/(?:0|40|100|640)", source)
+    if match and match[1] == str(platform.appid) and match[2] == event.get_sender_id():
+        return source
+    return ""
+
+
 class SessionDirectory:
     def __init__(self, context):
         self.context = context
-        self._observed: dict[str, tuple[str, dict[str, str]]] = {}
+        self._observed: dict[str, tuple[str, dict[str, Session]]] = {}
 
     def remember(self, event) -> None:
         """Remember OneBot sessions and verified QQ C2C metadata for this adapter only."""
@@ -80,12 +122,13 @@ class SessionDirectory:
         if bot not in self._observed or self._observed[bot][0] != platform.client_self_id:
             self._observed[bot] = platform.client_self_id, {}
         contacts = self._observed[bot][1]
-        if name and name != "N/A":
-            contacts[target] = name
-        else:
-            contacts.setdefault(target, "")
+        previous = contacts.get(target)
+        avatar = _c2c_avatar(platform, event) if platform.meta().name == "qq_official" else ""
+        if not name or name in ("N/A", target.split(":", 2)[2]):
+            name = previous.name if previous else ""
+        contacts[target] = Session(target, name, avatar or (previous.avatar if previous else ""))
 
-    def _contacts(self, platform, bot: str) -> dict[str, str]:
+    def _contacts(self, platform, bot: str) -> dict[str, Session]:
         cached = self._observed.get(bot)
         return cached[1] if cached and cached[0] == platform.client_self_id else {}
 
@@ -131,27 +174,68 @@ class SessionDirectory:
             raise SessionError("此 Bot 不支持 Webhook 通知。")
         return platform
 
-    async def sessions(self, bot: str) -> list[Session]:
-        platform = self._platform(bot)
+    async def _profiles(self, routes: dict[str, str], *, include_isolated: bool) -> dict[str, Session]:
+        if not routes:
+            return {}
         db = self.context.get_db()
-        routes = await self._routes(platform, bot)
-        umos = list(routes)
         names: dict[str, tuple[bool, bool, str]] = {}
+
+        def use_alias(alias, target):
+            if not target:
+                return
+            missing = (None, "", "N/A", target.split(":", 2)[-1])
+            manual = alias.user_alias not in missing
+            name = alias.user_alias if manual else alias.auto_name
+            if name in missing:
+                return
+            # Manual alias first, then the group-wide name over a sender-specific one.
+            candidate = (manual, alias.umo == target, name)
+            if target not in names or candidate > names[target]:
+                names[target] = candidate
+
+        umos = list(routes)
         for offset in range(0, len(umos), 500):
             for alias in await db.get_umo_aliases(umos[offset:offset + 500]):
-                target = routes.get(alias.umo)
-                name = alias.user_alias or alias.auto_name
-                if target and name and name != "N/A":
-                    # Prefer a manual alias, then the group-wide name over a sender-specific one.
-                    candidate = (bool(alias.user_alias), alias.umo == target, name)
-                    if target not in names or candidate > names[target]:
-                        names[target] = candidate
+                use_alias(alias, routes.get(alias.umo))
+        targets = set(routes.values())
+        bots = {target.partition(":")[0] for target in targets}
+        platforms = {bot: self.context.get_platform_inst(bot) for bot in bots}
+        onebot = {bot for bot, platform in platforms.items() if platform and platform.meta().name == "aiocqhttp"}
+        if include_isolated and onebot:
+            groups = []
+            for target in targets:
+                bot, _, session = target.partition(":")
+                if bot in onebot and re.fullmatch(r"GroupMessage:[1-9][0-9]*", session):
+                    if target not in names or not names[target][0]:
+                        groups.append(target)
+            if groups:
+                async for alias in _isolated_aliases(db, groups):
+                    bot = alias.umo.partition(":")[0]
+                    if bot in onebot:
+                        use_alias(alias, routes.get(_onebot_target(bot, alias.umo)))
+
+        profiles = {}
+        for target in targets:
+            bot = target.partition(":")[0]
+            platform = platforms[bot]
+            observed = self._contacts(platform, bot).get(target) if platform else None
+            name = observed.name if observed else ""
+            avatar = observed.avatar if observed else ""
+            if bot in onebot:
+                avatar = _onebot_avatar(target)
+            profiles[target] = Session(target, names[target][2] if target in names else name, avatar)
+        return profiles
+
+    async def recipients(self, targets: set[str]) -> dict[str, Session]:
+        """Enrich saved routes, including cold ones, without enumerating conversations."""
+        return await self._profiles({target: target for target in targets}, include_isolated=True)
+
+    async def sessions(self, bot: str) -> list[Session]:
+        platform = self._platform(bot)
+        profiles = await self._profiles(await self._routes(platform, bot), include_isolated=False)
         if self.context.get_platform_inst(bot) is not platform:
             raise SessionError("Bot 已切换，请重新选择会话。")
-        contacts = self._contacts(platform, bot)
-        sessions = [Session(target, names[target][2] if target in names else contacts.get(target, ""))
-                    for target in set(routes.values())]
-        return sorted(sessions, key=lambda s: (not s.name, s.name, s.umo))
+        return sorted(profiles.values(), key=lambda s: (not s.name, s.name, s.umo))
 
     async def resolve(self, bot: str, provider: str, key: str) -> str:
         platform = self._platform(bot)

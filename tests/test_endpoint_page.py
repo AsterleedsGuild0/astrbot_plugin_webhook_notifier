@@ -6,6 +6,8 @@ import asyncio
 import json
 import time
 from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import jwt
 import pytest
@@ -13,6 +15,7 @@ from astrbot import core as astrbot_core
 from astrbot.api.web import request
 from .test_command_security import collect, sent_credential
 from .test_endpoint_delete import post, url
+from astrbot_plugin_webhook_notifier.core import endpoint_sessions
 from astrbot_plugin_webhook_notifier.core.models import TargetAlias
 from astrbot_plugin_webhook_notifier.core.registry import RegistryPersistenceError
 from .test_endpoint_move import apply, official, onebot, reply
@@ -31,6 +34,16 @@ def credential(*, key=KEY, **claims):
 @pytest.fixture
 def page(whn, monkeypatch):
     whn.context._configs[None] = {"dashboard": {"username": "operator", "jwt_secret": KEY}}
+    if not hasattr(whn.context, "get_db"):
+        db = SimpleNamespace(get_umo_aliases=AsyncMock(return_value=[]))
+        whn.context.get_db = lambda: db
+
+    async def isolated(db, groups):
+        for alias in db.get_umo_aliases.return_value:
+            if alias.umo.rpartition(":")[2].count("_") == 1:
+                yield alias
+
+    monkeypatch.setattr(endpoint_sessions, "_isolated_aliases", isolated)
     monkeypatch.setattr(request, "username", "operator", raising=False)
     monkeypatch.setattr(request, "headers", {}, raising=False)
     monkeypatch.setattr(request, "cookies", {"astrbot_dashboard_jwt": credential()}, raising=False)
@@ -117,7 +130,8 @@ async def test_same_names_real_signed_url_and_ignore_rules_work_both_ways(whn, p
     assert rows[BOT]["url"] != rows["other"]["url"]
     original = rows[BOT]
     assert original["url"] == f"https://hooks.example.invalid/inbox/{whn.record().path}"
-    assert original["targets"] == ["私聊 person"]
+    target, = original["targets"]
+    assert (target["kind"], target["id"], target["name"]) == ("private", "person", "")
     await page("rename", original, value="updated")
     await page("delete", original, status=409)
     renamed = next(r for r in (await page())["endpoints"] if r["bot"] == BOT)
@@ -145,7 +159,7 @@ async def test_dashboard_manages_other_owners_but_chat_admin_stays_owner_scoped(
     await collect(whn.plugin, event("new private work --provider omp", user="another"))
     rows = {(r["owner"], r["name"]): r for r in (await page())["endpoints"]}
     mine, other = rows["person", "repo"], rows["another", "repo"]
-    assert mine["url"] != other["url"] and other["targets"] == ["私聊 another"]
+    assert mine["url"] != other["url"] and other["targets"][0]["id"] == "another"
     await page("theme", rows["another", "work"], value="dark")
     assert "dark（深色）" in await reply(whn, event("list", user="another"))
     await page("add", other, value="me")
@@ -235,6 +249,24 @@ async def test_late_completion_does_not_hide_a_newer_delivery_result(whn, page):
     await whn.drain()
     latest = (await page())["endpoints"][0]["delivery"]
     assert latest["state"] == "skipped" and "忽略名单" in latest["reason"]
+
+
+async def test_listing_cannot_mix_old_target_with_new_receipt_during_alias_lookup(whn, page):
+    secret = await whn.create(options="--ignore-sender Author")
+    verify = await apply(whn, event("move repo group current"))
+
+    async def move_while_reading(umos):
+        assert "迁移成功" in await reply(whn, official(verify, group="group-id"))
+        assert (await whn.post(secret, delivery="new-group"))[0] == 200
+        return []
+
+    lookup = whn.context.get_db().get_umo_aliases
+    lookup.side_effect = move_while_reading
+    original, = (await page())["endpoints"]
+    assert original["targets"][0]["id"] == "person" and original["delivery"] is None
+    lookup.side_effect = None
+    moved, = (await page())["endpoints"]
+    assert moved["targets"][0]["id"] == "group-id" and moved["delivery"]["state"] == "skipped"
 
 
 async def test_move_detaches_queued_receipt_only_on_commit_and_keeps_new_result(whn, page, monkeypatch):
@@ -377,7 +409,8 @@ async def test_legacy_active_onebot_needs_owner_rotation_not_page_activation(whn
 
 async def test_omp_group_theme_and_actual_acceptance_or_skip(whn, group, page):
     row, = (await page())["endpoints"]
-    assert row["targets"] == ["群聊 group-id"] and row["theme"] == "dark"
+    target, = row["targets"]
+    assert (target["kind"], target["id"], row["theme"]) == ("group", "group-id", "dark")
     await page("theme", row, value="light")
     assert "light（浅色）" in await reply(whn, event("list"))
     await reply(whn, event("theme work dark"))

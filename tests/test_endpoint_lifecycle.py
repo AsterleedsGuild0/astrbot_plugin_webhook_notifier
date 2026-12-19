@@ -57,7 +57,7 @@ async def test_group_github_creation_ownership_secrets_and_platform_policy(whn, 
                      ignored=["me"], target=options["group-id"])
     row, = new["endpoints"]
     secret = new["issued"]["credential"]
-    assert row["owner"] == "Dashboard" and row["targets"] == ["群聊 group-id"]
+    assert row["owner"] == "Dashboard" and row["targets"][0]["key"] == options["group-id"]
     assert row["ignored"] == [{"login": "Me", "id": "102"}]
     assert "不存在" in await reply(whn, event("delete repo"))
     assert "不存在" in await reply(whn, event("rotate repo", user="group-id"))
@@ -104,7 +104,7 @@ async def test_private_omp_auto_name_move_reload_and_rotate(whn, page, directory
         await page("move", row, value=options[target])
         await reload_plugin(whn)
         row, = (await page())["endpoints"]
-        assert row["url"] == address and row["theme"] == "dark" and row["target_key"] == options[target]
+        assert row["url"] == address and row["theme"] == "dark" and row["targets"][0]["key"] == options[target]
         await send(number, token, target)
     replacement = (await page("rotate", row))["issued"]["credential"]
     await send(5, token, None, 401)
@@ -166,6 +166,55 @@ async def test_official_known_sessions_bot_boundary_alias_and_guild_dm(whn, page
     assert current["key"] == first["person"] and current["name"] == "新实例联系人"
 
 
+async def test_dashboard_recipient_names_use_full_umo_and_refresh_in_one_batch(whn, page, directory):
+    await whn.create()
+    await whn.create(bot="other")
+    await whn.create(name="second")
+    db = whn.context.get_db()
+    alias = SimpleNamespace(umo=f"{BOT}:FriendMessage:person", user_alias="测试用户", auto_name="旧名字")
+    db.get_umo_aliases.return_value = [
+        alias, SimpleNamespace(umo=f"{BOT}:GroupMessage:person", user_alias="同号群", auto_name=None),
+        SimpleNamespace(umo="other:FriendMessage:person", user_alias=None, auto_name="另一个实例"),
+    ]
+    rows = (await page())["endpoints"]
+    assert {(r["bot"], r["targets"][0]["name"]) for r in rows} == {(BOT, "测试用户"), ("other", "另一个实例")}
+    assert db.get_umo_aliases.await_count == 1
+    assert set(db.get_umo_aliases.await_args.args[0]) == {alias.umo, "other:FriendMessage:person"}
+    alias.user_alias = "已改名"
+    current = next(row for row in (await page())["endpoints"] if row["bot"] == BOT)
+    assert current["targets"][0]["name"] == "已改名"
+    assert current["owner"] == "person"
+    alias.user_alias = alias.auto_name = "person"
+    assert not next(row for row in (await page())["endpoints"] if row["bot"] == BOT)["targets"][0]["name"]
+
+
+@pytest.mark.parametrize("source,allowed", [
+    ("https://thirdqq.qlogo.cn/qqapp/123/person/640", True),
+    ("https://thirdqq.qlogo.cn/qqapp/123/another/640", False),
+    ("https://thirdqq.qlogo.cn/qqapp/456/person/640", False),
+    ("https://thirdqq.qlogo.cn/qqapp/123/person/640?key=private", False),
+    ("https://thirdqq.qlogo.cn.evil.invalid/qqapp/123/person/640", False),
+    ("https://thirdqq.qlogo.cn/bqqthird?key=private&s=640", False),
+])
+async def test_official_avatar_is_bound_to_event_user_and_application(whn, page, directory, source, allowed):
+    directory.appid = "123"
+    directory._session_scene["10001"] = "group"
+    item = event("status")
+    item.bot = directory.get_client()
+    item.get_sender_name = lambda: "联系人"
+    item.message_obj.raw_message.author.avatar = source
+    await whn.plugin.remember_session(item)
+    sessions = {s["id"]: s for s in (await page("sessions"))["sessions"]}
+    assert sessions["person"]["avatar"] == (source if allowed else "")
+    assert not sessions["10001"]["avatar"]
+    await whn.create()
+    await whn.create(bot="other")
+    recipients = {r["bot"]: r["targets"][0] for r in (await page())["endpoints"]}
+    assert recipients[BOT]["avatar"] == sessions["person"]["avatar"]
+    assert recipients[BOT]["name"] == "联系人" and not recipients["other"]["name"]
+    assert not recipients["other"]["avatar"]
+
+
 @pytest.fixture
 def onebot_sessions(whn, monkeypatch):
     client = SimpleNamespace()
@@ -204,13 +253,19 @@ async def test_onebot_isolated_groups_share_one_route_and_keep_real_alias(page, 
     targets = {(s["kind"], s["id"]): s["key"] for s in rows}
     first = targets["group", "222"]
     row, = (await page("create", bot=bot, provider="omp", target=first))["endpoints"]
-    assert row["targets"] == ["群聊 222"] and row["target_key"] == first
+    assert row["targets"][0]["key"] == first
+    listed, = (await page())["endpoints"]
+    target, = listed["targets"]
+    assert target["name"] == "项目组" and target["avatar"] == "https://p.qlogo.cn/gh/222/222/100"
     umos.remove(group + "10001_222")
     assert first in {s["key"] for s in (await page("sessions"))["sessions"]}
     changed, = (await page("move", row, value=targets["private", "222"]))["endpoints"]
-    assert changed["targets"] == ["私聊 222"]
+    assert changed["targets"][0]["key"] == targets["private", "222"]
+    listed, = (await page())["endpoints"]
+    target, = listed["targets"]
+    assert not target["name"] and target["avatar"] == "https://q1.qlogo.cn/g?b=qq&nk=222&s=100"
     moved, = (await page("move", changed, value=first))["endpoints"]
-    assert moved["targets"] == ["群聊 222"]
+    assert moved["targets"][0]["key"] == first
 
 
 async def test_onebot_status_without_history_or_group_name_is_instance_scoped(whn, page, onebot_sessions):
@@ -226,7 +281,7 @@ async def test_onebot_status_without_history_or_group_name_is_instance_scoped(wh
     assert session["kind"] == "group" and session["id"] == "30003" and not session["name"]
     params = dict(bot="aiocqhttp", provider="markdown", target=session["key"])
     row, = (await page("create", **params))["endpoints"]
-    assert row["targets"] == ["群聊 30003"]
+    assert row["targets"][0]["key"] == session["key"]
     replacement = replace_adapter(whn, platform)
     await whn.plugin.remember_session(message)
     assert not (await page("sessions"))["sessions"]
@@ -262,7 +317,7 @@ async def test_pending_chat_challenge_superseded_only_after_commit(whn, page, di
     target = (await keys(page))["team"]
     await page(action, old, value=target, status=409)
     await page("move", row, value=(await keys(page, "other"))["team"], status=400)
-    await page("move", row, value=row["target_key"], status=409)
+    await page("move", row, value=row["targets"][0]["key"], status=409)
     with monkeypatch.context() as patch:
         def fail(*args, **kwargs):
             raise RegistryPersistenceError("write failed")
@@ -275,7 +330,7 @@ async def test_pending_chat_challenge_superseded_only_after_commit(whn, page, di
     await reload_plugin(whn)
     assert "不存在" in await reply(whn, official(verify, group="group-id"))
     assert changed["owner"] == "person" and not changed.get("move_pending")
-    assert changed["target_key"] == (target if action == "move" else row["target_key"])
+    assert changed["targets"][0]["key"] == (target if action == "move" else row["targets"][0]["key"])
     assert "repo" in await reply(whn, event("list"))
 
 

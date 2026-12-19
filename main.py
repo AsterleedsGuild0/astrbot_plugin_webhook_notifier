@@ -328,7 +328,10 @@ class WebhookNotifierPlugin(Star):
                 if credential:
                     issued = {"path": body["path"], "credential": credential}
             base = self._base_url()
-            data = {**base, "endpoints": list_endpoints(registry, base["base_url"])}
+            endpoints = await list_endpoints(registry, base["base_url"], self._sessions if action == "list" else None)
+            if action == "list":
+                authorize()
+            data = {**base, "endpoints": endpoints}
             if issued:
                 data["issued"] = issued
                 data["listening"] = bool(self._server and self._server.running)

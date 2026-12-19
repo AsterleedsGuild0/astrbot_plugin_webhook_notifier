@@ -1,6 +1,7 @@
 import './endpoints.css'
 import { connectBridge } from './api'
 import { endpointEditor } from './endpoint-form'
+import { recipient, recipientLabel, refreshAvatars } from './recipient'
 
 const states = { '': '全部', active: '已启用', pending_verification: '待验证', revoked: '已撤销', expired: '已过期' }
 const providers = { github: 'GitHub', omp: 'OMP', opencode: 'OpenCode', markdown: 'Markdown' }
@@ -10,7 +11,7 @@ const results = {
 }
 const compact = matchMedia('(max-width: 1060px)')
 const $ = id => document.getElementById(`ep-${id}`)
-const target = row => row.targets.join('、') || (row.status === 'pending_verification' ? '等待群验证' : '未绑定群聊')
+const target = row => row.targets.map(recipientLabel).join('、') || (row.status === 'pending_verification' ? '等待群验证' : '未绑定群聊')
 const label = row => `${row.bot} / ${row.name} / ${target(row)} / 所有者：${row.owner}`
 const result = row => row.delivery?.state ?? 'none'
 const timestamp = new Intl.DateTimeFormat('zh-CN', {
@@ -67,7 +68,7 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
     render()
   }
 
-  async function request(action, params = {}, feedback = '') {
+  async function request(action, params = {}, feedback = '', chosen = null) {
     if (busy) return
     busy = true
     document.getElementById('endpoint-page').inert = true
@@ -79,6 +80,17 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       }
       const response = await bridge.apiPost('endpoints', { action, ...params })
       const { issued, ...snapshot } = response
+      if (action === 'list') refreshAvatars()
+      else {
+        // Reuse only presentation data, never the old route or owner. Refresh replaces it all.
+        const profiles = new Map()
+        for (const row of data.endpoints) for (const item of row.targets) profiles.set(item.key, item)
+        if (chosen) profiles.set(chosen.key, chosen)
+        for (const row of snapshot.endpoints) for (const item of row.targets) {
+          const saved = profiles.get(item.key)
+          if (saved) Object.assign(item, { name: saved.name, avatar: saved.avatar })
+        }
+      }
       data = snapshot
       loading.hidden = true
       $('base').textContent = data.base_url
@@ -145,10 +157,11 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
     const sub = element('small', '', providers[row.provider] ?? row.provider)
     if (row.status !== 'active') sub.append(` · ${states[row.status]}`)
     const open = button(element('span', '', element('strong', '', row.name), sub), () => select(row), 'ep-open')
-    const route = element('span', 'ep-route', element('strong', '', row.bot), element('small', '', target(row)))
-    if (!row.targets.length || !row.targets.every(t => t === `私聊 ${row.owner}`)) {
-      route.append(element('small', 'ep-owner', `所有者：${row.owner}`))
-    }
+    const route = element('span', 'ep-route', ...row.targets.map(recipient))
+    if (!row.targets.length) route.append(element('strong', '', target(row)))
+    const owner = row.targets.length && row.targets.every(t => t.kind === 'private' && t.id === row.owner)
+      ? '' : ` · 所有者：${row.owner}`
+    route.append(element('small', 'ep-owner', `${row.bot}${owner}`))
     open.append(route, outcome(row))
     const item = element('div', 'ep-row', open)
     item.setAttribute('aria-current', String(row.path === selected))
@@ -205,8 +218,9 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
     const mobileNav = element('div', 'ep-mobile ep-between', back,
       button('刷新', () => request('list', {}, '已刷新')))
     const title = element('div', 'ep-between', element('h2', '', row.name, element('small', `ep-badge ep-${row.status}`, states[row.status])))
-    const header = element('section', '', title, element('strong', '', `${row.bot} → ${target(row)}`),
-      element('p', '', `${providers[row.provider] ?? row.provider} · 所有者：${row.owner}`))
+    const header = element('section', '', title,
+      element('p', '', `${row.bot} · ${providers[row.provider] ?? row.provider} · 所有者：${row.owner}`),
+      ...row.targets.map(recipient))
     detail.replaceChildren(mobileNav, header)
     if (can('rename')) title.append(button('改名', () => {
       const field = element('input', '')

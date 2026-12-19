@@ -1,5 +1,6 @@
+import { recipient, recipientLabel } from './recipient'
+
 const $ = id => document.getElementById(`ep-${id}`)
-const targetLabel = session => `${session.kind === 'group' ? '群聊' : '私聊'} · ${session.id}`
 
 function textNode(tag, value, cls = '') {
   const node = document.createElement(tag)
@@ -22,7 +23,7 @@ export function endpointEditor({ providers, label, sessions, request, copyText }
     selected = item
     $('submit').disabled = !item
     const note = item?.kind === 'private' && !choices.private_enabled ? ' · 私聊通知已关闭，开启后才能投递。' : ''
-    $('selection').textContent = item ? `${source ? '新目标' : '已选择'}：${item.name ? item.name + ' · ' : ''}${targetLabel(item)}${note}` : ''
+    $('selection').textContent = item ? `${source ? '新目标' : '已选择'}：${recipientLabel(item)}${note}` : ''
   }
 
   function filter() {
@@ -30,13 +31,13 @@ export function endpointEditor({ providers, label, sessions, request, copyText }
     const query = find.value.trim().toLowerCase()
     const rows = []
     for (const item of choices.sessions) {
-      if (item.key === source?.target_key || !`${item.name} ${targetLabel(item)}`.toLowerCase().includes(query)) continue
+      if (item.key === source?.targets[0].key || !recipientLabel(item).toLowerCase().includes(query)) continue
       const row = document.createElement('label')
       const radio = document.createElement('input')
       radio.type = 'radio'
       radio.name = 'destination'
       radio.onchange = () => select(item)
-      row.append(radio, textNode('strong', item.name || item.id), textNode('small', item.name ? targetLabel(item) : item.kind === 'group' ? '群聊' : '私聊'))
+      row.append(radio, recipient(item))
       rows.push(row)
     }
     targets.replaceChildren(...rows)
@@ -61,6 +62,11 @@ export function endpointEditor({ providers, label, sessions, request, copyText }
       const result = await sessions(bot)
       if (current !== generation || !editor.open) return
       choices = result
+      if (source) {
+        const old = source.targets[0]
+        const current = result.sessions.find(item => item.key === old.key)
+        describeSource(current ? { ...source, targets: [{ ...current, alias: old.alias }] } : source)
+      }
       instance.replaceChildren(...result.bots.map(b => new Option(`${b.id} · ${b.adapter === 'aiocqhttp' ? 'OneBot' : 'QQ 官方'}`, b.id)))
       instance.value = result.bot
       if (!result.bot) {
@@ -84,6 +90,12 @@ export function endpointEditor({ providers, label, sessions, request, copyText }
     }
   }
 
+  function describeSource(row) {
+    $('source').textContent = row
+      ? `原目标：${label(row)}。只更换接收会话，URL 和凭据不变。${row.move_pending ? '保存后取消待验证的迁移申请。' : ''}`
+      : '由 Dashboard 管理，接收人不会获得管理权限。'
+  }
+
   function show(row) {
     form.reset()
     source = row
@@ -91,9 +103,7 @@ export function endpointEditor({ providers, label, sessions, request, copyText }
     $('submit').textContent = row ? '保存迁移' : '创建入口'
     $('target-label').textContent = row ? '选择新目标' : '接收会话'
     $('fields').hidden = instance.disabled = protocol.disabled = Boolean(row)
-    $('source').textContent = row
-      ? `原目标：${label(row)}。只更换接收会话，URL 和凭据不变。${row.move_pending ? '保存后取消待验证的迁移申请。' : ''}`
-      : '由 Dashboard 管理，接收人不会获得管理权限。'
+    describeSource(row)
     protocol.replaceChildren()
     instance.replaceChildren()
     setProvider()
@@ -120,12 +130,12 @@ export function endpointEditor({ providers, label, sessions, request, copyText }
     form.inert = true
     try {
       if (source) {
-        await request('move', { path: source.path, revision: source.revision, value: selected.key }, '接收目标已更新，原 URL 和凭据不变')
+        await request('move', { path: source.path, revision: source.revision, value: selected.key }, '接收目标已更新，原 URL 和凭据不变', selected)
       } else {
         const params = { bot: instance.value, provider: protocol.value, name: $('name').value.trim(), target: selected.key }
         if (protocol.value === 'omp') params.theme = $('theme').value
         if (protocol.value === 'github') params.ignored = $('logins').value.split(/[\s,，]+/).filter(Boolean)
-        await request('create', params)
+        await request('create', params, '', selected)
       }
     } finally {
       form.inert = false

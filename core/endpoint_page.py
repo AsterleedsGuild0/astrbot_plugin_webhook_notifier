@@ -15,7 +15,7 @@ from astrbot.api.web import request
 
 from .endpoint_sessions import Session, SessionDirectory
 from .github_ignore import IgnoreError, is_id_rule, is_login
-from .models import CARD_THEMES, DEFAULT_CARD_THEME, EndpointRecord, EndpointStatus, THEMED_PROVIDER, TargetAlias
+from .models import CARD_THEMES, DEFAULT_CARD_THEME, EndpointRecord, EndpointStatus, THEMED_PROVIDER
 from .registry import (
     DASHBOARD_OWNER, EndpointRegistry, RegistryConflictError, VISIBLE_STATUSES,
     normalize_endpoint_name,
@@ -88,14 +88,6 @@ def _actions(record: EndpointRecord) -> list[str]:
     return actions
 
 
-def _target(target: TargetAlias) -> str:
-    _, _, session = target.umo.partition(":")
-    kind, _, identifier = session.partition(":")
-    label = {"GroupMessage": "群聊", "FriendMessage": "私聊"}.get(kind, "会话")
-    alias = "" if target.name == "default" else f"{target.name} · "
-    return f"{alias}{label} {identifier}".strip()
-
-
 def _revision(record: EndpointRecord) -> str:
     # A confirmation must refer to this instance, owner, name, lifecycle and route after chat edits.
     snapshot = [record.path, record.created_at, record.owner_platform_id, record.owner_user_id,
@@ -104,9 +96,10 @@ def _revision(record: EndpointRecord) -> str:
     return sha256(json.dumps(snapshot).encode()).hexdigest()
 
 
-def list_endpoints(registry: EndpointRegistry, base_url: str) -> list[dict[str, Any]]:
+async def list_endpoints(registry: EndpointRegistry, base_url: str, directory: SessionDirectory | None) -> list[dict[str, Any]]:
+    records = registry.list_all_for_admin()
     rows = []
-    for record in registry.list_all_for_admin():
+    for record in records:
         slot = registry.deliveries.get(record.path)
         latest = slot.latest if slot else None
         row = {
@@ -114,12 +107,9 @@ def list_endpoints(registry: EndpointRegistry, base_url: str) -> list[dict[str, 
             "bot": record.owner_platform_id,
             "owner": "Dashboard" if record.owner_user_id == DASHBOARD_OWNER else record.owner_user_id,
             "provider": record.provider, "status": record.status,
-            "targets": [_target(t) for t in record.targets],
             "url": f"{base_url}/{record.path}" if record.status == "active" else None,
             "actions": _actions(record), "delivery": latest.public() if latest else None,
         }
-        if "move" in row["actions"]:
-            row["target_key"] = Session(record.targets[0].umo, "").key
         if record.pending_request_id and record.status == EndpointStatus.ACTIVE.value:
             row["move_pending"] = True
         if record.status == EndpointStatus.ACTIVE.value and not record.token_hash:
@@ -133,6 +123,16 @@ def list_endpoints(registry: EndpointRegistry, base_url: str) -> list[dict[str, 
                 for rule in record.ignore_senders
             ]
         rows.append(row)
+
+    # Snapshot the delivery and route together before yielding. Writes must not depend
+    # on a display lookup after credentials have been issued.
+    profiles = await directory.recipients({t.umo for r in records for t in r.targets}) if directory else {}
+    for record, row in zip(records, rows, strict=True):
+        row["targets"] = [
+            {**(profiles.get(t.umo) or Session(t.umo, "")).public(),
+             "alias": "" if t.name == "default" else t.name}
+            for t in record.targets
+        ]
     return rows
 
 
