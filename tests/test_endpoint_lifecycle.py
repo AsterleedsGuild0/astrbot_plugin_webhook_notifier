@@ -6,8 +6,9 @@ from unittest.mock import AsyncMock
 import pytest
 from astrbot.api.web import request
 
+from astrbot_plugin_webhook_notifier.core import endpoint_sessions, registry
 from astrbot_plugin_webhook_notifier.core.registry import RegistryPersistenceError
-from .test_endpoint_move import apply, official, reload_plugin, reply
+from .test_endpoint_move import apply, official, onebot, reload_plugin, reply
 from .test_endpoint_page import page as page
 from .test_github_http import BOT, event, raw, signed, whn as whn
 from .test_github_qq import GROUP, STATE, USER
@@ -111,16 +112,22 @@ async def test_private_omp_auto_name_move_reload_and_rotate(whn, page, directory
         assert value not in caplog.text + str(await page())
 
 
-async def test_official_known_sessions_bot_boundary_alias_and_guild_dm(whn, page, directory):
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_official_known_sessions_bot_boundary_alias_and_guild_dm(whn, page, directory, streaming):
+    async def observe(item):
+        if streaming:
+            await whn.plugin.remember_llm_session(item, object())
+        else:
+            await whn.plugin.remember_session(item)
     directory.config["enable_guild_direct_message"] = True
     directory._session_scene["guild-dm"] = "friend"
     dm = event("status", user="guild-dm")
     dm.message_obj.raw_message.author = SimpleNamespace(id="guild-dm")
-    await whn.plugin.remember_private_session(dm)
+    await observe(dm)
     assert set(await keys(page)) == {"group-id", "team"}
     c2c = event("status")
     c2c.get_sender_name = lambda: "日常助手"
-    await whn.plugin.remember_private_session(c2c)
+    await observe(c2c)
     sessions = (await page("sessions"))["sessions"]
     assert {s["id"]: s["name"] for s in sessions} == {"team": "工作群", "group-id": "工作群", "person": "日常助手"}
     first, second = await keys(page), await keys(page, "other")
@@ -133,6 +140,83 @@ async def test_official_known_sessions_bot_boundary_alias_and_guild_dm(whn, page
     directory.client_self_id = "replacement"
     await page("create", provider="markdown", bot=BOT, target=first["person"], status=400)
     assert not (await page())["endpoints"] and not whn.lookups
+
+
+@pytest.fixture
+def onebot_sessions(whn, monkeypatch):
+    platform = SimpleNamespace(client_self_id="instance", meta=lambda: SimpleNamespace(id="aiocqhttp", name="aiocqhttp"))
+    whn.context.platform_manager = SimpleNamespace(platform_insts=[platform])
+    whn.context.get_platform_inst = {"aiocqhttp": platform}.get
+    db = SimpleNamespace(get_umo_aliases=AsyncMock(return_value=[]))
+    whn.context.get_db = lambda: db
+    umos = set()
+    monkeypatch.setattr(endpoint_sessions, "_onebot_umos", AsyncMock(return_value=umos))
+    return platform, db, umos
+
+
+async def test_onebot_isolated_groups_share_one_route_and_keep_real_alias(page, onebot_sessions):
+    _, db, umos = onebot_sessions
+    bot = "aiocqhttp"
+    group = bot + ":GroupMessage:"
+    private = bot + ":FriendMessage:"
+    umos.update(group + value for value in (
+        "10001_222", "10002_222", "333", "10003_333", "junk_444", "_555", "1_2_666",
+        "0_777", "888_", "123_0", "01_999", "123_456:a", "123_-456", "12_３４",
+    ))
+    umos.update({private + "10001_222", private + "222", "other:GroupMessage:123_444"})
+    db.get_umo_aliases.return_value = [
+        SimpleNamespace(umo=group + "10001_222", user_alias="项目组", auto_name=None),
+        SimpleNamespace(umo=group + "10002_222", user_alias=None, auto_name="旧群名"),
+        SimpleNamespace(umo=group + "333", user_alias="讨论组", auto_name=None),
+        SimpleNamespace(umo=group + "10003_333", user_alias="个人别名", auto_name=None),
+    ]
+    rows = (await page("sessions"))["sessions"]
+    assert {(s["kind"], s["id"], s["name"]) for s in rows} == {
+        ("group", "222", "项目组"), ("group", "333", "讨论组"), ("private", "222", ""),
+    }
+    assert len(rows) == 3
+    targets = {(s["kind"], s["id"]): s["key"] for s in rows}
+    first = targets["group", "222"]
+    row, = (await page("create", bot=bot, provider="omp", target=first))["endpoints"]
+    assert row["targets"] == ["群聊 222"] and row["target_key"] == first
+    umos.remove(group + "10001_222")
+    assert first in {s["key"] for s in (await page("sessions"))["sessions"]}
+    changed, = (await page("move", row, value=targets["private", "222"]))["endpoints"]
+    assert changed["targets"] == ["私聊 222"]
+    moved, = (await page("move", changed, value=first))["endpoints"]
+    assert moved["targets"] == ["群聊 222"]
+
+
+async def test_onebot_status_without_history_or_group_name_is_instance_scoped(whn, page, onebot_sessions):
+    platform, _, _ = onebot_sessions
+    assert not (await page("sessions"))["sessions"]
+    message = onebot("status", group="30003")
+    message.unified_msg_origin = "aiocqhttp:GroupMessage:10001_30003"
+    message.message_obj = SimpleNamespace(group=SimpleNamespace(group_name=None))
+    del message.message_str
+    await whn.plugin.remember_session(message)
+    session, = (await page("sessions"))["sessions"]
+    assert session["kind"] == "group" and session["id"] == "30003" and not session["name"]
+    params = dict(bot="aiocqhttp", provider="markdown", target=session["key"])
+    row, = (await page("create", **params))["endpoints"]
+    assert row["targets"] == ["群聊 30003"]
+    platform.client_self_id = "new-instance"
+    assert not (await page("sessions"))["sessions"]
+    await page("create", status=400, **params)
+
+
+async def test_expired_move_does_not_prompt_or_modify_registry(whn, page, monkeypatch):
+    await whn.create()
+    monkeypatch.setattr(registry, "PENDING_EXPIRY_SECONDS", -1)
+    verify = await apply(whn, event("move repo group current"))
+    before = whn.record()
+    assert before.pending_request_id
+    path = whn.path / "webhook_tokens.json"
+    saved = path.read_bytes()
+    row, = (await page())["endpoints"]
+    assert not row.get("move_pending") and row["status"] == "active" and "move" in row["actions"]
+    assert whn.record() == before and path.read_bytes() == saved
+    assert "已过期" in await reply(whn, official(verify, group="group-id"))
 
 
 @pytest.mark.parametrize("action", ["move", "rotate"])

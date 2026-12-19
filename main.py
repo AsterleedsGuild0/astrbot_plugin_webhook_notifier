@@ -527,11 +527,20 @@ class WebhookNotifierPlugin(Star):
     # ─── 状态命令 ───────────────────────────────────────────
 
     @filter.after_message_sent()
-    async def remember_private_session(self, event: AstrMessageEvent):
-        """Differentiate QQ C2C from guild DMs without waking or reading messages."""
-        if (self._registry and self._get_adapter_kind(event) == "qq_official"
-                and self._is_private(event) and self._is_qq_c2c(event)):
-            self._sessions.remember_c2c(event)
+    async def remember_session(self, event: AstrMessageEvent) -> None:
+        """Observe replies such as whn status without registering a wake-up filter."""
+        if not self._registry:
+            return
+        adapter = self._get_adapter_kind(event)
+        if adapter == "aiocqhttp" or (
+            adapter == "qq_official" and self._is_private(event) and self._is_qq_c2c(event)
+        ):
+            self._sessions.remember(event)
+
+    @filter.on_llm_request()
+    async def remember_llm_session(self, event: AstrMessageEvent, req: Any) -> None:
+        # Streaming skips after_message_sent and may have no final result chain.
+        await self.remember_session(event)
 
     @filter.command("webhook_notifier")
     async def status_long(self, event: AstrMessageEvent):

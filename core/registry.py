@@ -1171,10 +1171,12 @@ class EndpointRegistry:
     @staticmethod
     def _management_copy(record: EndpointRecord) -> EndpointRecord:
         current = deepcopy(record)
-        if current.status == EndpointStatus.PENDING_VERIFICATION.value and _pending_expired(
-            current.pending_expires_at, datetime.now(timezone.utc)
-        ):
-            current.status = EndpointStatus.EXPIRED.value
+        if current.pending_request_id and _pending_expired(current.pending_expires_at, datetime.now(timezone.utc)):
+            if current.status == EndpointStatus.PENDING_VERIFICATION.value:
+                current.status = EndpointStatus.EXPIRED.value
+            else:
+                # An expired move no longer affects the active route. Leave disk cleanup to verification.
+                current.pending_request_id = current.pending_expires_at = None
         return current
 
     @contextmanager

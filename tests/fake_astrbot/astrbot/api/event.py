@@ -48,6 +48,10 @@ class filter:
         return lambda handler: handler
 
     @staticmethod
+    def on_llm_request():
+        return lambda handler: handler
+
+    @staticmethod
     def command(name: str):
         def decorator(func):
             func._command = name
