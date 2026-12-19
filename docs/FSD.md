@@ -406,6 +406,12 @@ quarantine 仅兼容既有 Path/Token 的 Webhook 投递，不参与普通用户
 - token 明文不得持久化；registry 只保存 token hash 和 hash algorithm。
 - endpoint `status=active` 且 `revoked_at=null` 时才可接受 Webhook 请求。
 
+### Endpoint 管理页的可选群资料
+
+仅在 Dashboard 管理员读取列表和会话选项时，通过 AstrBot `context.service.require(timeout=0)` 查询 `asterleedsguild0/astrbot_plugin_qq_group_bridge` 的 `group-profiles` 服务。按 QQ 官方 WebSocket 实例和当前 AppID 分批传入已有目标的 `group_openid`，只使用请求范围内的结果。`group_number` 用于展示、搜索和构造 QQ 群头像地址；群名不覆盖会话别名。浏览器不加载插件返回的任意地址。查不到、超时、实例切换或头像加载失败时保留原会话信息。
+
+映射不写入 Registry。候选范围、选择键、写入时的会话复核、权限、投递 UMO 和回执均不依赖映射。写操作响应不等待资料查询，管理页沿用已选目标的展示信息，刷新时重新读取。
+
 ### Template Registry 与 Plugin Page
 
 Template Registry 是 HTML 模板的运行时唯一事实来源，与 Endpoint Registry 相互独立。管理员通过 AstrBot 插件详情页中的 Plugin Page 管理模板，不需要手工维护模板文件或通过聊天命令 reload。

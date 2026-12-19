@@ -5,8 +5,13 @@ export function refreshAvatars() {
   failedImages.clear()
 }
 
+function groupTitle(item) {
+  return [item.name, `群号 ${item.group_number}`].filter(Boolean).join(' · ')
+}
+
 export function recipientLabel(item) {
-  return [item.alias, item.name, `${kinds[item.kind]} ${item.id}`].filter(Boolean).join(' · ')
+  const title = item.group_number ? groupTitle(item) : item.name
+  return [item.alias, title, `${kinds[item.kind]} ${item.id}`].filter(Boolean).join(' · ')
 }
 
 function avatar(item) {
@@ -41,9 +46,10 @@ export function recipient(item) {
   root.className = 'ep-recipient'
   const identity = document.createElement('span')
   const primary = document.createElement('strong')
-  primary.textContent = item.name || `${kinds[item.kind]} ${item.id}`
+  const title = item.group_number ? groupTitle(item) : item.name
+  primary.textContent = title || `${kinds[item.kind]} ${item.id}`
   const secondary = document.createElement('small')
-  secondary.textContent = [item.alias, item.name && `${kinds[item.kind]} ${item.id}`].filter(Boolean).join(' · ')
+  secondary.textContent = [item.alias, title && `${kinds[item.kind]} ${item.id}`].filter(Boolean).join(' · ')
   identity.append(primary)
   if (secondary.textContent) identity.append(secondary)
   root.append(avatar(item), identity)

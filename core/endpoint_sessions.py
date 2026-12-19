@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 from hashlib import sha256
@@ -16,6 +17,7 @@ class Session:
     umo: str
     name: str
     avatar: str = ""
+    group_number: str = ""
 
     @property
     def key(self) -> str:
@@ -24,8 +26,11 @@ class Session:
     def public(self) -> dict[str, str]:
         _, _, session = self.umo.partition(":")
         kind, _, identifier = session.partition(":")
-        return {"key": self.key, "id": identifier, "name": self.name if self.name != identifier else "",
-                "avatar": self.avatar, "kind": {"GroupMessage": "group", "FriendMessage": "private"}.get(kind, "other")}
+        profile = {"key": self.key, "id": identifier, "name": self.name if self.name != identifier else "",
+                   "avatar": self.avatar, "kind": {"GroupMessage": "group", "FriendMessage": "private"}.get(kind, "other")}
+        if self.group_number:
+            profile["group_number"] = self.group_number
+        return profile
 
 
 def _onebot_target(bot: str, umo: str) -> str | None:
@@ -178,6 +183,48 @@ class SessionDirectory:
             raise SessionError("此 Bot 不支持 Webhook 通知。")
         return platform
 
+    async def _official_groups(self, platforms, targets) -> dict[str, dict]:
+        """Optional presentation lookup only. Never introduce routes from the service."""
+        services = getattr(self.context, "service", None)
+        if services is None:
+            return {}
+        requests = {}
+        for target in targets:
+            bot, _, session = target.partition(":")
+            platform = platforms[bot]
+            if not platform or platform.meta().name != "qq_official":
+                continue
+            appid = str(getattr(platform, "appid", "") or "").strip()
+            kind, _, openid = session.partition(":")
+            if appid and kind == "GroupMessage" and openid:
+                requests.setdefault((bot, appid), []).append(openid)
+        if not requests:
+            return {}
+        try:
+            bridge = await services.require(
+                plugin_id="asterleedsguild0/astrbot_plugin_qq_group_bridge",
+                service_id="group-profiles", timeout=0,
+            )
+            replies = await asyncio.wait_for(asyncio.gather(*(
+                bridge.lookup(bot, appid, ids) for (bot, appid), ids in requests.items()
+            ), return_exceptions=True), timeout=1)
+        except Exception:
+            # An optional plugin can disappear or fail independently of the Dashboard.
+            return {}
+
+        groups = {}
+        for ((bot, appid), ids), reply in zip(requests.items(), replies, strict=True):
+            platform = self.context.get_platform_inst(bot)
+            if (not isinstance(reply, dict) or platform is not platforms[bot]
+                    or str(platform.appid).strip() != appid):
+                continue
+            for openid in ids:
+                profile = reply.get(openid)
+                if isinstance(profile, dict) and isinstance(profile.get("number"), str):
+                    if re.fullmatch(r"[1-9][0-9]{0,9}", profile["number"]):
+                        groups[f"{bot}:GroupMessage:{openid}"] = profile
+        return groups
+
     async def _profiles(self, routes: dict[str, str], *, include_isolated: bool) -> dict[str, Session]:
         if not routes:
             return {}
@@ -218,6 +265,7 @@ class SessionDirectory:
                     if bot in onebot:
                         use_alias(alias, routes.get(_onebot_target(bot, alias.umo)))
 
+        groups = await self._official_groups(platforms, targets)
         profiles = {}
         for target in targets:
             bot = target.partition(":")[0]
@@ -225,9 +273,17 @@ class SessionDirectory:
             observed = self._contacts(platform, bot).get(target) if platform else None
             name = observed.name if observed else ""
             avatar = observed.avatar if observed else ""
+            number = ""
             if bot in onebot:
                 avatar = _onebot_avatar(target)
-            profiles[target] = Session(target, names[target][2] if target in names else name, avatar)
+            elif target in groups:
+                group = groups[target]
+                number = group["number"]
+                # Never load arbitrary URLs supplied by another plugin.
+                avatar = f"https://p.qlogo.cn/gh/{number}/{number}/100"
+                if not name and isinstance(group.get("name"), str):
+                    name = group["name"]
+            profiles[target] = Session(target, names[target][2] if target in names else name, avatar, number)
         return profiles
 
     async def recipients(self, targets: set[str]) -> dict[str, Session]:

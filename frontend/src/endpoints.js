@@ -88,7 +88,7 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
         if (chosen) profiles.set(chosen.key, chosen)
         for (const row of snapshot.endpoints) for (const item of row.targets) {
           const saved = profiles.get(item.key)
-          if (saved) Object.assign(item, { name: saved.name, avatar: saved.avatar })
+          if (saved) Object.assign(item, { name: saved.name, avatar: saved.avatar, group_number: saved.group_number })
         }
       }
       data = snapshot

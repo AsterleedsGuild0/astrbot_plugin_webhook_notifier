@@ -166,6 +166,82 @@ async def test_official_known_sessions_bot_boundary_alias_and_guild_dm(whn, page
     assert current["key"] == first["person"] and current["name"] == "新实例联系人"
 
 
+async def test_official_group_bridge_keeps_same_name_selection_and_delivery_scoped(whn, page, directory):
+    original = await keys(page)
+    directory.appid = "app-a"
+    whn.context.get_platform_inst("other").appid = "app-b"
+    numbers = {"group-id": "10001", "team": "10002"}
+
+    async def lookup(bot, appid, ids):
+        if (bot, appid) != (BOT, "app-a"):
+            return {}
+        assert set(ids) <= numbers.keys()
+        return {key: {"number": value, "name": "平台群名", "avatar": "https://example.invalid/untrusted"}
+                for key, value in {**numbers, "unlisted": "10003", "person": "10004"}.items()}
+
+    reader = SimpleNamespace(lookup=AsyncMock(side_effect=lookup))
+    whn.context.service = SimpleNamespace(require=AsyncMock(return_value=reader))
+    choices = {s["id"]: s for s in (await page("sessions", bot=BOT))["sessions"]}
+    assert {key: value["key"] for key, value in choices.items()} == original
+    whn.context.service.require.assert_awaited_once_with(
+        plugin_id="asterleedsguild0/astrbot_plugin_qq_group_bridge", service_id="group-profiles", timeout=0,
+    )
+    assert set(reader.lookup.await_args.args[2]) == numbers.keys()
+    for key, number in numbers.items():
+        assert choices[key]["name"] == "工作群"
+        assert choices[key]["group_number"] == number
+        assert choices[key]["avatar"] == f"https://p.qlogo.cn/gh/{number}/{number}/100"
+    assert "group_number" not in choices["person"]
+    assert "group_number" not in (await page("sessions", bot="other"))["sessions"][0]
+    await page("create", bot=BOT, name="sample", provider="github", target="10001", status=400)
+    created = await page("create", bot=BOT, name="sample", provider="github", target=original["group-id"])
+    row, = created["endpoints"]
+    reader.lookup.reset_mock()
+    secret = created["issued"]["credential"]
+    await github(whn, row["url"], secret, "mapped", 202, [GROUP + "/bot_state", GROUP + "/messages"])
+    reader.lookup.assert_not_awaited()
+    displayed, = (await page())["endpoints"]
+    assert displayed["targets"][0]["group_number"] == numbers["group-id"]
+    assert displayed["revision"] == row["revision"]
+    moved, = (await page("move", displayed, value=original["team"]))["endpoints"]
+    assert moved["url"] == row["url"] and moved["owner"] == row["owner"]
+    whn.http.responses["/v2/groups/team/bot_state"] = STATE
+    whn.context.get_db().get_umo_aliases.return_value = []
+    target = (await page())["endpoints"][0]["targets"][0]
+    assert (target["name"], target["group_number"], target["id"]) == ("平台群名", "10002", "team")
+    directory.appid = "changed"
+    assert "group_number" not in (await page())["endpoints"][0]["targets"][0]
+    del whn.context.service
+    await github(whn, row["url"], secret, "moved", 202, ["/v2/groups/team/bot_state", "/v2/groups/team/messages"])
+
+
+@pytest.mark.parametrize("failure", ["missing", "unloaded", "empty", "invalid", "replaced"])
+async def test_optional_bridge_failure_preserves_choices_and_original_umo(whn, page, directory, failure):
+    directory.appid = "app-a"
+    original = (await page("sessions", bot=BOT))["sessions"]
+
+    async def lookup(*args):
+        if failure == "unloaded":
+            raise RuntimeError("service unloaded")
+        if failure == "replaced":
+            directory.appid = "another-app"
+            return {"team": {"number": "10001"}}
+        if failure == "invalid":
+            return {"team": {"number": "not-a-number", "avatar": "https://example.invalid/"}}
+        return {}
+
+    require = AsyncMock(return_value=SimpleNamespace(lookup=lookup))
+    if failure == "missing":
+        require.side_effect = RuntimeError("service missing")
+    whn.context.service = SimpleNamespace(require=require)
+    assert (await page("sessions", bot=BOT))["sessions"] == original
+    chosen = next(s for s in original if s["id"] == "group-id")
+    created = await page("create", bot=BOT, provider="github", target=chosen["key"])
+    row, = created["endpoints"]
+    await github(whn, row["url"], created["issued"]["credential"], "fallback", 202,
+                 [GROUP + "/bot_state", GROUP + "/messages"])
+
+
 async def test_dashboard_recipient_names_use_full_umo_and_refresh_in_one_batch(whn, page, directory):
     await whn.create()
     await whn.create(bot="other")
