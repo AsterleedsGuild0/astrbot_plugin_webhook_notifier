@@ -97,7 +97,7 @@ JSON
 
 预期：私聊开关开启时返回 HTTP 200、`code: 0`、`message: "ok"`，Bot 私聊收到通知；默认关闭时返回 HTTP 200、`message: "skipped"`，不投递、不应重试。每条新消息使用不同 `id`，同一消息重试保持 `id` 不变。异常见 [FAQ](#faq)。
 
-如果只想在图片里显示标题，在这条 `markdown.message` 的 JSON 中加上 `"show_caption": false`。默认会在图外再附一行预览文字。这个选项不影响纯文本通知或图片渲染失败时的文本回退。
+内置卡片会按实际排版把长文分成多张图，每页保留标题并标明页码。默认只在最后一张图外附一行预览文字。要让每页都只发图片，在这条 `markdown.message` 的 JSON 中加上 `"show_caption": false`。纯文本通知和图片渲染失败时的文本回退不受此选项影响，长文本会分条发送。详见[分页与回退规则](docs/public-contract.md#markdown-长消息)。
 
 ---
 

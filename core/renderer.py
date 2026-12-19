@@ -664,6 +664,47 @@ DEFAULT_HTML_TEMPLATE = """\
     .markdown-body h4.md-heading,
     .markdown-body h5.md-heading,
     .markdown-body h6.md-heading { font-size: 19px; }
+    {% if event.md_layout|default(none) %}
+    {% set layout = event.md_layout %}
+    .md-window { overflow: hidden; height: {{ layout.height|int }}px; }
+    .md-flow {
+      column-count: 1;
+      width: {{ layout.column_width|int }}px;
+      column-gap: {{ layout.column_gap|int }}px;
+      column-fill: auto;
+      height: {{ layout.column_height|int }}px;
+      transform: translateX(-{{ layout.offset|int }}px);
+      transform-origin: top left;
+    }
+    .md-flow :is(.md-heading, p, li, pre) { break-inside: avoid; }
+    .md-flow .md-heading { break-after: avoid; }
+    .md-flow ol.md-list { list-style-position: inside; padding-left: 0; }
+    .md-flow > :first-child { margin-top: 0; }
+    .md-flow > :last-child { margin-bottom: 0; }
+    .markdown-body .md-flow pre.md-code-block { overflow: visible; }
+    {% if layout.probe %}
+    body { padding: 0; }
+    .markdown-body.md-window {
+      visibility: hidden;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      width: {{ layout.probe_width|int }}px;
+      height: {{ layout.probe_height|int }}px;
+    }
+    .md-flow { transform: translateY(8px) scale(0.03125, 0.125); }
+    /* Zero-height marker: measuring must not add a line or force a new column. */
+    .md-flow::after {
+      content: "";
+      display: block;
+      visibility: visible;
+      height: 0;
+      margin: 0 16px;
+      box-shadow: 0 -16px 0 16px lime;
+    }
+    {% endif %}
+    {% endif %}
     .markdown-body .md-paragraph { margin: 0.75em 0; white-space: normal; }
     .markdown-body .md-list { margin: 0.7em 0; padding-left: 1.55em; }
     .markdown-body .md-list li + li { margin-top: 0.28em; }
@@ -1171,7 +1212,9 @@ DEFAULT_HTML_TEMPLATE = """\
   {% set event_time = event.event_time|default(event.emitted_at|default('', true), true) %}
 
   {% set action = event.action_view|default(none) %}
-  {% if action %}
+  {% if layout is defined and layout.probe %}
+  <main class="markdown-body md-window"><div class="md-flow">{{ event.markdown_html }}</div></main>
+  {% elif action %}
   <main class="action-card">
     <div class="action-band">
       <div class="action-headline">{{ action.headline|e }}</div>
@@ -1232,7 +1275,7 @@ DEFAULT_HTML_TEMPLATE = """\
       <h1>{{ title|e }}</h1>
 
       {% if event.provider == 'markdown' and event.markdown_html|default('', true) %}
-      <section class="markdown-body">{{ event.markdown_html }}</section>
+      <section class="markdown-body">{% if event.md_layout|default(none) %}<div class="md-window"><div class="md-flow">{{ event.markdown_html }}</div></div>{% else %}{{ event.markdown_html }}{% endif %}</section>
       {% elif summary|string|trim %}
       <div class="summary">{{ summary|inline_code }}</div>
       {% endif %}

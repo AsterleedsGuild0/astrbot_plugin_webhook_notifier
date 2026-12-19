@@ -14,6 +14,7 @@ from astrbot.api.message_components import Image, Plain
 from astrbot.api.star import Context
 
 from .github_avatar import GitHubAvatarCache
+from .markdown import markdown_text_parts
 from .models import EndpointRecord, NormalizedEvent, TargetAlias
 from .qq_delivery import QQDelivery, QQPreparationFailed, QQRejected, RenderCard, Skipped
 
@@ -303,15 +304,15 @@ class Sender:
         if preflight_results is not None:
             return preflight_results
 
-        # 消息链
-        message_chain = MessageChain()
-        message_chain.chain.append(Plain(text))
-        message_chain.use_t2i(False)
+        parts = markdown_text_parts(text) if endpoint.provider == "markdown" else [text]
+        preceding = [MessageChain([Plain(part)]).use_t2i(False) for part in parts]
+        message_chain = preceding.pop()
 
         results: list[dict[str, Any]] = []
         for tgt in targets:
             result = await self._send_to_target(
-                endpoint, tgt, message_chain, delivery_attempt_callback, delivery_context
+                endpoint, tgt, message_chain, delivery_attempt_callback, delivery_context,
+                preceding=preceding,
             )
             results.append(result)
 
@@ -391,7 +392,7 @@ class Sender:
             image_values, 0, endpoint, target_alias, delivery_attempt_callback, delivery_context, caption
         )
 
-    async def send_omp_pages(
+    async def send_image_pages(
         self,
         pages: Sequence[str | bytes],
         timeline: str | bytes | None,
@@ -402,7 +403,12 @@ class Sender:
         caption: str = "",
     ) -> list[dict[str, Any]]:
         """续页各用一条消息链；末页带预览和可选附图，仍然每链至多两图。"""
-        if endpoint.provider != "omp" or isinstance(pages, (str, bytes)) or len(pages) < 2:
+        if (
+            endpoint.provider not in {"omp", "markdown"}
+            or (endpoint.provider == "markdown" and timeline is not None)
+            or isinstance(pages, (str, bytes))
+            or len(pages) < 2
+        ):
             return [{"name": None, "ok": False, "error": "invalid_image_count"}]
         images = [*pages, timeline] if timeline is not None else pages
         return await self._send_image_chains(

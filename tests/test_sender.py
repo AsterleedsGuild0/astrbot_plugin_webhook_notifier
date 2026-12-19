@@ -225,7 +225,7 @@ class TestSendImages:
         ctx.send_message = send
         endpoint = _make_endpoint([TargetAlias("a", "test:Msg:1"), TargetAlias("b", "test:Msg:2")])
         first, second, third, timeline = [f"https://example.com/{i}.png" for i in range(4)]
-        results = await Sender(ctx).send_omp_pages([first, second, third], timeline, endpoint, caption="预览")
+        results = await Sender(ctx).send_image_pages([first, second, third], timeline, endpoint, caption="预览")
         assert [result["ok"] for result in results] == [False, True]
         assert calls == [
             ("test:Msg:1", [first]), ("test:Msg:1", [second]),

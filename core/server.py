@@ -20,6 +20,7 @@ from .idempotency import (
     IdempotencyStore,
     make_idempotency_key,
 )
+from .markdown_layout import markdown_layout, measured_pages, needs_measurement
 from .models import (
     DEFAULT_CARD_THEME,
     DisplayContext,
@@ -741,7 +742,8 @@ class WebhookServer:
         track_groups = endpoint.provider == "omp" and any(
             t.umo.partition(":")[2].startswith("GroupMessage:") for t in endpoint.targets
         )
-        tracker = DeliveryAttemptTracker() if claim is not None or track_groups else None
+        track_pages = endpoint.provider == "markdown"
+        tracker = DeliveryAttemptTracker() if claim is not None or track_groups or track_pages else None
         delivery = slot.start("processing")
         try:
             response = await self._dispatch_render_send(
@@ -1028,7 +1030,7 @@ class WebhookServer:
         async def send(attachment: Any) -> list[dict[str, Any]]:
             if len(pages) > 1:
                 return await self._send_with_attempt_tracker(
-                    "send_omp_pages", pages, attachment, endpoint, target_alias,
+                    "send_image_pages", pages, attachment, endpoint, target_alias,
                     tracker=tracker, delivery_context=dc, caption=caption,
                 )
             return await self._send_with_attempt_tracker(
@@ -1227,13 +1229,30 @@ class WebhookServer:
                 event, self._display_context, prepared_timeline, theme
             )["event"]
             builtin_omp = event.provider == "omp" and template.id == BUILT_IN_ID
+            builtin_markdown = event.provider == "markdown" and template.id == BUILT_IN_ID
             pages = main_pages(event_data, template.canvas_width) if builtin_omp else [event_data]
         except Exception as exc:
             _raise_render_failure("template_render_failed", "HTML 模板渲染失败", exc)
         render_options = self._get_render_options()
         render_options["viewport_width"] = template.canvas_width
-        if builtin_omp:
+        if builtin_omp or builtin_markdown:
             render_options.update(viewport_height=160, full_page=True)
+        if builtin_markdown:
+            render_options.pop("clip", None)
+        if builtin_markdown and event.markdown and needs_measurement(event.markdown):
+            try:
+                probe = render_html_template(
+                    template.content, dict(event_data, md_layout=markdown_layout(probe=True))
+                )
+                options = dict(render_options, type="png")
+                options.pop("quality", None)
+                shot = await self._html_render(
+                    "{{ rendered_html | safe }}", {"rendered_html": probe},
+                    return_url=False, options=options,
+                )
+                pages = measured_pages(shot, event_data)
+            except Exception as exc:
+                _raise_render_failure("html_render_failed", "Markdown 分页测量失败", exc)
         if isinstance(event, GitHubEvent):
             render_options.update(type="png", viewport_height=160, full_page=True)
             render_options.pop("quality", None)

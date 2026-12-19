@@ -494,6 +494,30 @@ def render_inline_text(text: str) -> str:
         return text
 
 
+def markdown_text_parts(text: str) -> list[str]:
+    """Split the final plain text independently of card layout, within 1800 UTF-16 units."""
+    limit = 1800
+    if len(text) <= limit // 2:
+        return [text]
+    parts = []
+    start = 0
+    while start < len(text):
+        end = start
+        units = 0
+        while end < len(text):
+            units += 2 if ord(text[end]) > 0xFFFF else 1
+            if units > limit:
+                break
+            end += 1
+        if end < len(text):
+            newline = text.rfind("\n", (start + end) // 2, end)
+            if newline >= 0:
+                end = newline + 1
+        parts.append(text[start:end])
+        start = end
+    return parts
+
+
 def render_markdown_text(markdown: str) -> str:
     lines: list[str] = []
     for block in parse_markdown_blocks(markdown):
