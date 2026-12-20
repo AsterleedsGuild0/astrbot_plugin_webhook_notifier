@@ -139,7 +139,7 @@
 - 必填 `event=omp.attention_required`、`version=2`、`id`、`emittedAt`、`session`（仅 `scope=root`）、`cycle`（发出时的运行快照，不得含 `endedAt`）、`status=action_required`、`attention`。仅另允许 `instance` 和 `target_alias`。引用、时间和长度沿用上述 V2 规则。不接受 `interaction`、时间线、错误、资源统计、样式或未知字段。
 - `attention` 必填 `urgency`（`normal` 或 `urgent`）、`blocksProgress`（布尔）、`decisionCount`（整数 1–8）。`OMP_SESSION_WEBHOOK_ACTION_CONTENT=strict` 时仅有这三个属性。默认 `summary` 模式另有 `summary` 和 `decisions`，两者必须同时出现或同时省略。`summary` 和每个事项都是 1–200 字符的文本，`decisions` 数组长度须等于 `decisionCount`。沿用客户端 `text()` 清洗，清洗后任一项不可用时不发这两个字段。清洗不能识别所有秘密，敏感场景请用 `strict`。
 - 工具的 `key` 仅供会话内去重，任何模式都不外发。同一键和内容不重复入队，内容更新可重发；单会话滚动 60 秒内最多入队 5 条。运行过期不会重置活跃会话的限额和去重记录。单会话最多记录 8192 个不同事项键，达到上限后新键返回 `unavailable`，旧键仍可更新。入队就返回，不等 HTTP、不等回答、不暂停任务；只尽力投递，不持久化或补发，不增加交互区间，不改变运行收束时机。
-- 卡片沿用会话名与项目名，紧急时使用警示色和“紧急”标识，纯文本加 `【紧急】` 前缀。`blocksProgress` 仅区分“相关后续工作在等待”和“其他工作可继续”。主动提醒不受成功子任务降噪或最短完成时长过滤，仍受私聊主动通知开关和平台投递策略约束。
+- 普通和紧急提醒都使用待处理卡片的黄色标题栏，显示会话名与项目名。紧急时，标题前加粗显示“紧急”，纯文本加 `【紧急】` 前缀。`blocksProgress` 仅区分“相关后续工作在等待”和“其他工作可继续”。主动提醒不受成功子任务降噪或最短完成时长过滤，仍受私聊主动通知开关和平台投递策略约束。
 
 ### 运行与状态
 

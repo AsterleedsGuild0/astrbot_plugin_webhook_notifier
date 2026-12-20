@@ -1116,18 +1116,6 @@ DEFAULT_HTML_TEMPLATE = """\
       background: var(--band);
     }
 
-    .attention-urgent {
-      --action-border: #a31932;
-      --band: #b51d36;
-      --band-text: #fff;
-      --band-muted: #fff;
-    }
-    [data-theme="dark"] .attention-urgent {
-      --action-border: #a43745;
-      --band: #ff8088;
-      --band-text: #26090e;
-      --band-muted: #26090e;
-    }
     .action-headline { color: var(--band-text); font-size: 30px; font-weight: 800; line-height: 1.25; letter-spacing: -0.01em; }
     .action-elapsed { flex: none; color: var(--band-muted); font-size: 22px; font-weight: 600; }
     .action-body { padding: 26px 32px 28px; }
@@ -1230,7 +1218,7 @@ DEFAULT_HTML_TEMPLATE = """\
   {% if layout is defined and layout.probe %}
   <main class="markdown-body md-window"><div class="md-flow">{{ event.markdown_html }}</div></main>
   {% elif action %}
-  <main class="action-card{% if action.urgent|default(false) %} attention-urgent{% endif %}">
+  <main class="action-card">
     <div class="action-band">
       <div class="action-headline">{% if action.urgent|default(false) %}紧急 · {% endif %}{{ action.headline|e }}</div>
       {% if action.progress|default('') %}<div class="action-elapsed">{{ action.progress|e }}</div>

@@ -48,7 +48,6 @@ def test_attention_card_and_text_distinguish_priority_and_progress(theme, urgent
     [page] = main_pages(render_html_data(event, theme=theme)["event"], BUILT_IN_WIDTH)
     html = render_html_template(DEFAULT_HTML_TEMPLATE, page)
     assert f'data-theme="{theme}"' in html
-    assert ('class="action-card attention-urgent"' in html) is urgent
     assert ("紧急 · 需要你决定" in html) is urgent
     assert render_image_caption(event) == ("【紧急待决定】" if urgent else "【待决定】") + "测试会话"
     for text in [render_text_default(event), render_text(event)]:
