@@ -29,7 +29,7 @@ AstrBot Webhook 通知插件：将 GitHub 仓库动态、Oh My Pi（OMP）和 Op
 | --- | --- |
 | Coding Agent 通知 | OMP 运行收束时区分正常、失败、中止和未知，并提醒待处理交互；OpenCode 支持完成、失败、权限与问题通知 |
 | 通用 Markdown 推送 | 从脚本或服务发送构建结果、运维摘要等受限 Markdown 消息 |
-| [个人 GitHub 收件箱](integrations/github_inbox/README.md) | 在个人设备上轮询参与或被提及的 Issue 和 PR，通过专用 Markdown 入口提醒本人私聊，或由管理员指定一个可信通知群。无需仓库 Webhook |
+| [个人 GitHub 收件箱](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/tree/main/integrations/github_inbox) | 在个人设备上单独运行客户端，用专用 Markdown 入口把参与或被提及的 Issue 和 PR 更新发到本人私聊或指定的可信群。无需仓库 Webhook |
 | [GitHub 仓库通知](#接入-github) | 接收版本发布、CI 失败与恢复、推送、分支和标签变动、Issue、PR、讨论与评论；从 QQ 官方 Bot 卡片直达原文 |
 
 - 不必一直盯着终端，在 QQ 中查看结果或等待处理的事项。
@@ -236,7 +236,7 @@ Dashboard 管理员可在[插件页新建](#在插件页管理-endpoint) GitHub 
 3. 在启动 OMP 的环境中分别设置 `OMP_SESSION_WEBHOOK_URL`（Base URL 与 Endpoint Path 组合）和 `OMP_SESSION_WEBHOOK_TOKEN`，然后重启 OMP。
 4. 在允许通知的目标上运行超过默认 15 秒阈值的任务，确认收到结果。整包手动安装、旧 Hook 迁移、历史环境变量和排障见[客户端接入](docs/client-integration.md)；服务端设置见[端到端部署](docs/end-to-end-setup.md)。
 
-**会话费用**：「本次运行」包含本轮已关联的子任务，「会话累计」只算主会话，恢复会话后沿用 OMP 的累计值。两项不要相加。费用是估算值，不等于实际扣款；无法确定时不显示。
+**会话费用**：「本次运行用量」里的费用包含本轮已关联的子任务，「会话累计」只算主会话，恢复会话后沿用 OMP 的累计值。两项不要相加。费用是估算值，不等于实际扣款；无法确定时不显示。[只有本次运行费用，没有会话累计？](docs/client-integration.md#只有本次运行费用没有会话累计)
 
 **需要人决定，但其他工作还能继续？** 设置 `OMP_SESSION_WEBHOOK_ATTENTION=1` 后重启 OMP。根会话可调用 `request_attention` 发送「需要你决定」提醒，不用停下来等回答。默认不开启；不会扫描聊天内容，也不能在 QQ 上直接批准操作。提醒按「待处理」过滤，入队不代表送达。敏感项目建议同时设置 `OMP_SESSION_WEBHOOK_ACTION_CONTENT=strict`，省略摘要和问题正文。
 

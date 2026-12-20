@@ -298,6 +298,14 @@ Token 必须放在独立环境变量中。轮换后旧 Token 立即失效；不�
 
 新版必须使用 V2 独立事件名与整数 version 2；错误版本、未知字段、超限结构拒绝。V1 调用不自动升级，具体兼容值与状态纠错见公共契约。
 
+### 只有本次运行费用，没有会话累计
+
+「会话累计」从 Webhook Notifier v2.10.0 起由发送端上报。旧扩展也能显示会话开始时间、已持续时长和本次费用，不能据此判断扩展已经更新。
+
+1. 先升级并重载 AstrBot 插件，再在**运行该会话的机器**上更新 OMP 扩展。用 [marketplace](#通过-omp-marketplace-安装推荐) 安装的，依次执行 `/marketplace update astrbot-webhook-notifier` 和 `/marketplace upgrade omp-webhook-notifier@astrbot-webhook-notifier`。手动安装的替换整个扩展目录，不要再装第二份。
+2. 等当前任务结束，退出旧 OMP 进程。在原项目目录运行 `omp --resume`，选回原会话。只同步文件或执行 `/reload-plugins` 不会替换已加载的扩展。无需重建 Endpoint 或新建会话。
+3. 查看下一条主会话运行结果，已发出的卡片不会更新。若使用自定义模板，请检查是否展示 `event.session_cost_usd`。OMP 没有提供可靠的正数累计值时，内置卡片也会省略这一行，不会把本次费用当成累计值。
+
 ### Hook 或 OMP 升级
 
 升级本仓库 Hook 或 OMP 后，重新核对环境变量、Hook 加载目录、payload 和日志行为。文件同步成功不证明 OMP 生命周期兼容，也不证明 AstrBot 已投递。

@@ -1,12 +1,12 @@
 # 发布流程
 
-本项目通过 GitHub Actions 构建插件 ZIP 并发布到 GitHub Release。当前发布目标为 `v2.9.0`：Dashboard 管理 Endpoint、OMP 和 Markdown 长卡分页、GitHub 通知卡片与头像缓存。从 v2.8.0 升级无需更改已激活的 Endpoint 或更新 OMP、OpenCode 客户端。AstrBot 最低版本仍为 `>=4.26.8`；可选的 QQ 群身份映射需 AstrBot `>=4.30.5,<5`。本地准备与 `workflow_dispatch` dry-run 均不创建 tag 或 Release，只有推送 `v*` tag 才触发正式发布。
+本项目通过 GitHub Actions 构建插件 ZIP 并发布到 GitHub Release。当前发布目标为 `v2.10.0`：入口投递历史与试发、暂停与通知策略、接入示例、OMP 主动提醒与会话累计费用、GitHub 仓库事件和群提及。个人 GitHub 收件箱客户端从对应 tag 的 `integrations/github_inbox/` 单独获取，不在插件 ZIP 中。AstrBot 最低版本仍为 `>=4.26.8`；可选的 QQ 群身份映射需 AstrBot `>=4.30.5,<5`。本地准备与 `workflow_dispatch` dry-run 均不创建 tag 或 Release，只有推送 `v*` tag 才触发正式发布。
 
 **升级和回装**：升级前先完成[旧版群申请](security-and-operations.md#pending)，尚未发放凭据的申请会在加载时过期。首次申请 GitHub 通知前，先停服并成对备份 `webhook_tokens.json` 和 `server_secret`。回装 v2.7.1 后，按数字 ID 设置的忽略规则不再生效；只支持 v2 的旧插件无法加载含 GitHub 记录的 v3 注册表。即使没有 GitHub 记录，回装不支持迁移的版本前也要先完成群迁移，或等迁移申请过期后用当前版本重载清理。详见[备份与恢复说明](security-and-operations.md#github-secret-与备份)。
 
 版本号与文档表示源码契约，远端发布完成状态以 [GitHub Releases](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/releases) 及对应 Actions run 为准。已发布 tag/asset 不覆盖、不重写；线上部署另行验收。
 
-**含新版 OMP 提醒、累计费用和入口控制的测试包**：先升级并重载服务端，再更新 OMP 扩展。暂停或设置独立通知策略会写入 Registry v4，旧版不能直接回装。请先按[备份与回装步骤](security-and-operations.md#github-secret-与备份)解除这些设置。群提及映射另存于 `github_mentions.sqlite3`，不在 Registry 内。
+**从 v2.9.0 升级**：已有入口地址和凭据不变，OpenCode 客户端无需更新。先升级并重载服务端，再更新 OMP 扩展并重启发送进程。恢复原会话后核对「本次运行用量」和「会话累计」各自的统计范围。暂停入口或设置独立通知策略会写入 Registry v4，旧版不能直接回装。首次使用前请停用插件并成对备份；降级前按[回装步骤](security-and-operations.md#github-secret-与备份)解除这些设置。群提及映射另存于 `github_mentions.sqlite3`，不在 Registry 内。
 
 ## OMP V2 测试包与切换门禁
 
@@ -97,18 +97,18 @@ uv run --frozen python scripts/deploy_dev.py --skip-deploy --verify <…> --prob
 
 ## 发布前检查
 
-本轮发布顺序：同步版本与更新日志 → 本地门禁和 ZIP 检查 → 提交并推送准备提交 → Actions dry-run 成功 → 将 `v2.9.0` tag 指向该提交并推送 → 核对正式 workflow、Release 标志及远端 ZIP。dry-run 后若修改源码，必须验证新提交后再打 tag。这里列出的是待执行门禁，不表示本轮已通过。
+本轮发布顺序：同步版本与更新日志 → 本地门禁和 ZIP 检查 → 提交并推送准备提交 → Actions dry-run 成功 → 将 `v2.10.0` tag 指向该提交并推送 → 核对正式 workflow、Release 标志及远端 ZIP。dry-run 后若修改源码，必须验证新提交后再打 tag。这里列出的是待执行门禁，不表示本轮已通过。
 
 升级前确认 AstrBot >= 4.26.8。AstrBot >= 4.29.2 的 `trace_enable` 默认关闭；开启时 Token 会明文进入 Trace SQLite／Dashboard，插件不会检查或阻止。排障后关闭 Trace 并轮换开启期间交付的 Token，详见[安全与运维](security-and-operations.md#astrbot-trace-风险)。
 
 1. 确认目标版本号一致：
-   - `metadata.yaml` 和 `main.py @register` 使用 SemVer 风格插件版本；本轮为 `v2.9.0`。
-   - `pyproject.toml` 使用规范 PEP 440 版本；本轮为 `2.9.0`，`uv.lock` 根项目版本同步更新。
+   - `metadata.yaml` 和 `main.py @register` 使用 SemVer 风格插件版本；本轮为 `v2.10.0`。
+   - `pyproject.toml` 使用规范 PEP 440 版本；本轮为 `2.10.0`，`uv.lock` 根项目版本同步更新。
    - `integrations/omp/package.json` 的 `version` 与插件版本等价。OMP marketplace 的安装与升级都按这个版本判断，Release workflow 会校验它与 tag 一致；`.omp-plugin/marketplace.json` 不写版本。
    - marketplace 读取默认分支，客户端改动只在发版时推送到 `main`，避免用户装到尚未发布的客户端。
    - 三者通过 PEP 440 规范化后必须等价，不要求 tag 去除 `v` 后与项目版本逐字相等。
-   - `CHANGELOG.md` 顶部存在对应版本小节；本轮为 `## v2.9.0 - 2026-12-20`，升级须知说明已有地址、管理员权限、客户端兼容性和启用 GitHub 前的备份要求。
-   - 发布准备与 dry-run 不创建 `v2.9.0` tag；仅在门禁通过后推送 tag 触发正式 Release。
+   - `CHANGELOG.md` 顶部存在对应版本小节；本轮为 `## v2.10.0 - 2026-12-21`，升级须知说明客户端更新顺序、入口兼容性、Registry v4 备份与降级要求。
+   - 发布准备与 dry-run 不创建 `v2.10.0` tag；仅在门禁通过后推送 tag 触发正式 Release。
    - 发布后用 Release 原件部署线上，并分别以浅色与深色测试 Endpoint 执行 `--verify`（见上文接收端验收）。
 2. 维护本地锁定验证依赖：
 
@@ -290,7 +290,7 @@ git push origin v1.0.0
 如果 Actions 不可用，且已经获得明确的远端发布授权，可以使用 GitHub CLI 手动发布目标版本。以下仅为流程示意；优先修复并使用现有 Actions 流程，不自动切换兜底：
 
 ```bash
-TARGET_TAG=v2.9.0
+TARGET_TAG=v2.10.0
 uv sync --frozen --group dev
 uv run --frozen ruff check .
 uv run --frozen pytest
