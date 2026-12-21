@@ -28,7 +28,8 @@
 | 私聊创建 | `whn private markdown work` | `whn token new private work --provider markdown` |
 | QQ 官方 Bot 单聊申请群通知 | `whn group github repo` | `whn token new group current repo --provider github` |
 | OneBot 私聊申请群通知 | `whn group omp <数字群号> work` | `whn token new group <数字群号> work --provider omp` |
-| 查看 | `whn list` | `whn token list` |
+| 按目标找入口 | `whn list`、`whn list --text` | `whn token list` 保留原文本格式 |
+| 查设置、最近投递和地址 | `whn info work` | — |
 | 向当前目标实际发送测试通知 | `whn test work` | 不变 |
 | 暂停、恢复 | `whn pause work`、`whn resume work` | `whn token pause work`、`whn token resume work` |
 | 改名 | `whn rename work team` | `whn token rename work team` |
@@ -124,7 +125,7 @@
 
 **查询失败时**，消息会指出账号和原因。找不到用户、网络超时或遇到限流时，整批不写入，包括同批直接填写的 ID。可以在仓库 **Settings → Webhooks → 对应 Webhook → Recent Deliveries** 打开该用户触发的请求，找到 `sender.id`，改发 `<唤醒词>whn token ignore repo add id:12345`，把 `12345` 换成实际 ID。`id:` 后填不带前导零的正整数，不查询 GitHub。裸写 `12345` 则是用户名。
 
-- `list` 和 `token list` 显示保存的用户名和 ID，例如 `example-user（id:12345）`。新规则只按 `sender.id` 过滤；改名后仍有效，别人接手旧用户名不会被误拦。再次添加同一 ID 的新用户名可更新显示。
+- `info <名称>` 和 `token list` 显示保存的用户名和 ID，例如 `example-user（id:12345）`。新规则只按 `sender.id` 过滤；改名后仍有效，别人接手旧用户名不会被误拦。再次添加同一 ID 的新用户名可更新显示。
 - `remove` 按保存的用户名或 `id:数字` 移除。若同一个名字对应多个 ID，整批不改，请按提示指定 ID。只有 ID 的条目也用 `id:数字` 移除。已有的 `login:` 规则仍按 `sender.login` 匹配，不自动改绑；用 `remove login:example-user` 单独移除。
 - 可一次添加或移除多个账号。参数格式有误时整批不改。`clear` 清空当前 Endpoint 的全部规则。查看、移除、清空和接收事件都不查询 GitHub。
 - 新名单对后续请求生效，重载后保留。除 `ping` 外，触发者命中任一规则就跳过整条通知。自己推送别人的提交也会跳过，别人推送你的提交或回复你的 Issue 仍会通知，除非对方也在名单里。
@@ -280,10 +281,16 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 ### 列表
 
 ```text
-<唤醒词>whn token list
+<唤醒词>whn list
+<唤醒词>whn list --text
+<唤醒词>whn info work
 ```
 
-列表展示当前 scope 内用户可见的 Endpoint 名称、Provider、OMP Endpoint 的卡片主题、Path、状态、目标别名和时间摘要。已撤销或已过期记录不在默认用户列表中显示；quarantine 记录也不可见。
+私聊原 Bot（QQ 官方 Bot 用 C2C），只查本人名下的入口。已撤销、已过期和隔离记录不可见。`list` 按页发图，每页约 6 条，顶部统计全部入口。按群名、私聊名称或脱敏标识找到目标，照抄入口名（区分大小写）。红色“投递失败”只指最近一次投递，不代表入口已暂停。要复制名称，用 `list --text`。
+
+`info work` 查看 `work` 的接收目标、创建时间、通知设置和最近投递结果。平台受理或提交给 AstrBot 不等于会话已收到。Webhook 地址另发一条私聊文本；没有可信的公开 HTTPS 地址时，按提示从 Plugin Page 复制 Base URL，拼接 `/` 和返回的完整 Path。不要按入口名拼接，也不要转发地址。查询不会重发 Token 或 Secret。
+
+图片模式下，会话名称、可用的 QQ 头像和卡片上的设置等会交给 AstrBot 的 T2I 服务。头像沿用面板的 QQ 来源，取不到时显示首字。无需重新配对。`render_mode: text` 或图片渲染失败时，列表和详情都用文本回复。旧命令 `<唤醒词>whn token list` 仍按原文本格式列出 Path、别名和时间等信息。
 
 ### 暂停和恢复
 

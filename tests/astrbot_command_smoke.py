@@ -54,7 +54,7 @@ async def smoke():
     await waking.initialize(pipeline)
     await request.initialize(pipeline)
     plugin = WebhookNotifierPlugin(
-        context, {"server": {"host": "127.0.0.1", "port": 0}}
+        context, {"server": {"host": "127.0.0.1", "port": 0}, "render_mode": "text"}
     )
     for handler in star_handlers_registry.get_handlers_by_module_name(
         plugin.__module__
@@ -151,10 +151,15 @@ async def smoke():
                     len(result) == 1 and "已生效" in result[0] and code not in result[0]
                 )
                 assert "repo" in (await dispatch(make, "whn token list"))[1][0]
+                assert "repo" in (await dispatch(make, "whn list --text"))[1][0]
+                address, details = await dispatch(make, "whn info repo")
+                assert len(address) == len(details) == 1
+                assert "Endpoint Path: u/" in address[0] and "Plugin Page" in address[0]
+                assert "暂无投递记录" in details[0] and "u/" not in details[0]
                 assert "已永久删除" in (await dispatch(make, "whn delete repo"))[1][0]
             print(
                 make.__name__,
-                "private, native @, @ + full prefix, prefix, sleeping group, old list: OK",
+                "private, native @, @ + full prefix, prefix, sleeping group, old list, list --text, info: OK",
             )
     finally:
         await plugin.terminate()

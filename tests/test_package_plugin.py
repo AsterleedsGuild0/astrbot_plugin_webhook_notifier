@@ -158,6 +158,9 @@ def test_builtin_card_templates_are_in_package_file_list() -> None:
 
     files = package_plugin.iter_package_files()
     assert "templates/help_card.html" in files
+    assert "templates/endpoint_card.html" in files
+    assert "core/endpoint_cards.py" in files
+    assert not any(path.startswith("templates/preview/") for path in files)
     assert "templates/github_card.html" in files
 
 

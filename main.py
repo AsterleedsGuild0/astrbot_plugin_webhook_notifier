@@ -22,6 +22,7 @@ from astrbot.api.web import error_response, json_response, request
 from astrbot.core.platform.message_type import MessageType
 
 from .core.delivery_status import DeliveryStatus
+from .core.endpoint_cards import page_html, page_text, query_pages
 from .core.endpoint_page import (
     PageError, change_endpoint, create_endpoint, delivery_history, endpoint_for_test, list_endpoints,
     mention_action, require_dashboard_admin, session_options,
@@ -65,6 +66,7 @@ from .core.registry import (
     BIND_CURRENT_GROUP,
     DASHBOARD_OWNER,
     PREBOUND_GROUP,
+    VISIBLE_STATUSES,
     EndpointRegistry,
     PendingCreationExpired,
     RegistryConflictError,
@@ -141,7 +143,7 @@ def _credential_message(provider: str, token: str, name: str) -> _TokenDeliveryT
 
 
 TOKEN_PLAINTEXT_PATTERN = re.compile(
-    rf"\b{re.escape(TOKEN_PREFIX)}[A-Za-z0-9_-]{{43}}\b"
+    rf"{re.escape(TOKEN_PREFIX)}[A-Za-z0-9_-]{{43}}"
 )
 
 
@@ -628,7 +630,10 @@ class WebhookNotifierPlugin(Star):
             return
 
         result = await self._dispatch_whn_command(event, args, commands)
-        if isinstance(result, _SafeStatusText):
+        if inspect.isasyncgen(result):
+            async for reply in result:
+                yield reply
+        elif isinstance(result, _SafeStatusText):
             yield self._plain_text_result(event, result)
         elif isinstance(result, _PrivateSummary):
             if not await self._send_sensitive_plain(event, result):
@@ -656,7 +661,7 @@ class WebhookNotifierPlugin(Star):
                         return
                     yield self._plain_text_result(
                         event, f"已创建 {delivery.endpoint_name}。地址发送未确认，请用 "
-                        f"{commands.short} list 查看 Path，并从 Plugin Page 复制 Base URL。"
+                        f"{commands.short} info {delivery.endpoint_name} 查询地址。"
                     )
             else:
                 yield self._plain_text_result(event, self._sanitize_chat_text(summary))
@@ -751,23 +756,27 @@ class WebhookNotifierPlugin(Star):
         fallback = f"{text}\nBase URL：请在 Plugin Page 中复制"
         if group:
             fallback = _PrivateSummary(fallback)
+        url = self._public_endpoint_url(path)
+        return _PrivateSummary(f"{text}\nWebhook URL: {url}") if url else fallback
+
+    def _public_endpoint_url(self, path: str) -> str:
         base = self._base_url()
         url = base["base_url"]
-        if not base["configured"] or re.search(r"[\s\\?#@\x00-\x1f\x7f]", url):
-            return fallback
+        if not base["configured"] or TOKEN_PLAINTEXT_PATTERN.search(url) or re.search(r"[\s\\?#@\x00-\x1f\x7f]", url):
+            return ""
         try:
             parsed = urlsplit(url)
             host = parsed.hostname
             if parsed.scheme != "https" or not host or parsed.port == 0:
-                return fallback
+                return ""
             if ":" in host or re.fullmatch(r"[0-9.]+", host):
                 if not ipaddress.ip_address(host).is_global:
-                    return fallback
+                    return ""
             elif not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*", host):
-                return fallback
+                return ""
         except ValueError:
-            return fallback
-        return _PrivateSummary(f"{text}\nWebhook URL: {url}/{path}")
+            return ""
+        return f"{url}/{path}"
 
     def _resolve_command_roots(self, event: AstrMessageEvent) -> _CommandRoots:
         """同步读取并严格校验当前会话的 AstrBot 唤醒词。"""
@@ -875,9 +884,18 @@ class WebhookNotifierPlugin(Star):
             return await self._handle_token_command(
                 event, ["new", sub, *target, name, "--provider", parts[1]], commands
             )
-        if sub in {"list", "pause", "resume", "rename", "delete"}:
-            if sub == "list" and len(parts) != 1:
-                return f"用法: {commands.short} list"
+        if sub in {"list", "info"}:
+            if not self._is_private(event) or event.get_sender_id() == DASHBOARD_OWNER:
+                return "请在原 Bot 私聊中查询自己的入口。"
+            if self._get_adapter_kind(event) == "qq_official" and not self._is_qq_c2c(event):
+                return "请在 QQ 官方 Bot 单聊（C2C）中查询，不支持频道私信。"
+            if sub == "list" and parts[1:] not in ([], ["--text"]):
+                return f"用法: {commands.short} list [--text]"
+            if sub == "info" and len(parts) != 2:
+                return f"用法: {commands.short} info <名称>"
+            return self._endpoint_results(event, commands, parts[1] if sub == "info" else None,
+                                          text=sub == "list" and len(parts) == 2)
+        if sub in {"pause", "resume", "rename", "delete"}:
             return await self._handle_token_command(event, parts, commands)
         if sub == "verify":
             if event.get_sender_id() == DASHBOARD_OWNER:
@@ -888,6 +906,67 @@ class WebhookNotifierPlugin(Star):
         if sub == "admin":
             return self._handle_admin_command(event, parts[1:], commands)
         return f"❌ 未知子命令：{sub}\n发送 {commands.short} help 查看可用命令。"
+
+    async def _endpoint_results(
+        self, event: AstrMessageEvent, commands: _CommandRoots, name: str | None, *, text: bool,
+    ):
+        registry = self._ensure_registry()
+        if not registry:
+            yield self._plain_text_result(event, "Endpoint 管理尚未就绪。")
+            return
+        bot, owner = event.get_platform_id(), event.get_sender_id()
+        if name is None:
+            records = registry.list_visible_by_owner(bot, owner)
+        else:
+            record = registry.get_scoped(bot, owner, name)
+            if not record or record.status not in VISIBLE_STATUSES:
+                yield self._plain_text_result(event, "此 Bot 下没有您名下的同名入口，请核对名称。")
+                return
+            records = [record]
+        images = not text and self._get_render_mode() == "html_image"
+        pages = await query_pages(
+            registry, self._sessions, records, bot=bot, command=commands.short,
+            detail=name is not None, images=images, display=self._display_context,
+            defaults=(self._server.notification_defaults if self._server else notification_defaults(self.config))
+            if name is not None else {},
+            sanitize=self._sanitize_chat_text,
+        )
+        for page in pages:
+            if images:
+                try:
+                    result = await self._command_card(event, page_html(page), viewport_height=160)
+                except Exception as exc:
+                    logger.warning(f"[WebhookNotifier] 入口卡片渲染失败: {type(exc).__name__}")
+                    images = False
+                else:
+                    yield result
+                    continue
+            yield self._plain_text_result(event, page_text(page))
+
+        if name is not None:
+            path = records[0].path
+            if TOKEN_PLAINTEXT_PATTERN.search(path):
+                yield self._plain_text_result(event, "路径可能包含凭据，请在管理面板中核对。")
+                return
+            address = self._public_endpoint_url(path) or (
+                f"Endpoint Path: {path}\n请从 Plugin Page 复制 Base URL，在末尾加 / 和上述路径。"
+            )
+            if not await self._send_sensitive_plain(event, _PrivateSummary(address)):
+                yield self._plain_text_result(event, "地址发送未确认，请在原 Bot 私聊重试查询。")
+
+    async def _command_card(
+        self, event: AstrMessageEvent, html: str, *, viewport_height: int = HELP_CARD_RENDER_OPTIONS["viewport_height"],
+    ):
+        image = await self.html_render(
+            "{{ rendered_html | safe }}", {"rendered_html": html}, return_url=False,
+            options={**HELP_CARD_RENDER_OPTIONS, "viewport_height": viewport_height},
+        )
+        validate_image_result(image)
+        image = trim_viewport_whitespace(
+            image, canvas_width=HELP_CARD_CANVAS_WIDTH, card_width=HELP_CARD_WIDTH,
+            body_padding=HELP_CARD_BODY_PADDING,
+        )
+        return event.chain_result([Image(file=image)]).use_t2i(False)
 
     async def _build_help_result(
         self, event: AstrMessageEvent, commands: _CommandRoots
@@ -902,20 +981,7 @@ class WebhookNotifierPlugin(Star):
             rendered_html = render_help_card_html(
                 is_admin, commands.short, commands.config_error, providers=providers
             )
-            image_result = await self.html_render(
-                "{{ rendered_html | safe }}",
-                {"rendered_html": rendered_html},
-                return_url=False,
-                options=dict(HELP_CARD_RENDER_OPTIONS),
-            )
-            validate_image_result(image_result)
-            image_result = trim_viewport_whitespace(
-                image_result,
-                canvas_width=HELP_CARD_CANVAS_WIDTH,
-                card_width=HELP_CARD_WIDTH,
-                body_padding=HELP_CARD_BODY_PADDING,
-            )
-            return event.chain_result([Image(file=image_result)]).use_t2i(False)
+            return await self._command_card(event, rendered_html)
         except Exception as exc:
             logger.warning(f"[WebhookNotifier] 帮助卡片渲染失败，回退纯文本: {exc}")
             return self._plain_text_result(
@@ -2011,6 +2077,8 @@ class WebhookNotifierPlugin(Star):
         # 必须是私聊
         if not self._is_private(event):
             return "❌ 查看 endpoint 列表请在私聊中执行。"
+        if self._get_adapter_kind(event) == "qq_official" and not self._is_qq_c2c(event):
+            return "请在 QQ 官方 Bot 单聊（C2C）中查询，不支持频道私信。"
 
         owner_id = event.get_sender_id()
         platform_id = event.get_platform_id()
@@ -2037,11 +2105,7 @@ class WebhookNotifierPlugin(Star):
             )
 
             ignored = ""
-            if (
-                rec.ignore_senders
-                and self._get_adapter_kind(event) == "qq_official"
-                and self._is_qq_c2c(event)
-            ):
+            if rec.ignore_senders and self._get_adapter_kind(event) == "qq_official":
                 ignored = f"   忽略账号: {ignore_text(rec)}\n"
             lines.append(
                 f"{'' if rec.paused else status_emoji + ' '}{rec.name}\n"

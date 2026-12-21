@@ -1,4 +1,4 @@
-"""Only fetch GitHub's public avatar paths; never pass remote URLs to T2I."""
+"""Bounded thumbnails from allowlisted avatar paths; never pass remote URLs to T2I."""
 
 from __future__ import annotations
 
@@ -49,12 +49,12 @@ def _thumbnail(data: bytearray, fmt: str) -> bytes:
     return output.getvalue()
 
 
-async def _download(url: str) -> bytes:
+async def _download(url: str, *, params: dict[str, str] | None = None) -> bytes:
     try:
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=2), auto_decompress=False,
         ) as session:
-            async with session.get(url, params={"s": "208"}, allow_redirects=False) as response:
+            async with session.get(url, params=params, allow_redirects=False) as response:
                 fmt = _FORMATS.get(response.content_type)
                 size = response.content_length
                 if response.status != 200 or not fmt or (size and size > _MAX_BYTES):
@@ -69,6 +69,19 @@ async def _download(url: str) -> bytes:
         return await asyncio.to_thread(_thumbnail, data, fmt)
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ImportError):
         return b""
+
+
+async def qq_avatar(url: str) -> str:
+    """Only the three QQ avatar forms already used by SessionDirectory."""
+    if not re.fullmatch(
+        r"https://(?:p\.qlogo\.cn/gh/([1-9][0-9]*)/\1/100"
+        r"|q1\.qlogo\.cn/g\?b=qq&nk=[1-9][0-9]*&s=100"
+        r"|thirdqq\.qlogo\.cn/qqapp/[1-9][0-9]*/[A-Za-z0-9_-]+/(?:0|40|100|640))",
+        url,
+    ):
+        return ""
+    png = await _download(url)
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii") if png else ""
 
 
 class GitHubAvatarCache:
@@ -153,7 +166,7 @@ class GitHubAvatarCache:
 
     async def _fetch(self, url: str, key: str, refresh: bool) -> bytes:
         try:
-            png = await _download(url)
+            png = await _download(url, params={"s": "208"})
             async with self._lock:
                 if png:
                     try:

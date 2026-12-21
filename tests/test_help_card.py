@@ -105,6 +105,7 @@ async def test_super_admin_help_includes_private_admin_tools():
     assert "/whn token ignore <名称> <list|clear>" in text
     assert "sender.id" in text and "login:登录名" in text
     assert "不要按名称拼接 URL" in text
+    assert "/whn list [--text]" in text and "/whn info <名称>" in text
     assert "/whn token move <名称> group <数字群号|current>" in text
     assert "/whn token move <名称> private" in text
     assert "/whn pause <名称>" in text and "保留 URL、凭据和设置" in text

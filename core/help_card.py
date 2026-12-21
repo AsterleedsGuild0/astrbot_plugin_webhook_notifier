@@ -82,8 +82,12 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
         "description": "在同一 Bot 私聊中管理。迁移只换接收会话，URL 和凭据不变。",
         "commands": (
             {
-                "syntax": "list",
-                "description": "复制完整 Endpoint Path，不要按名称拼接 URL",
+                "syntax": "list [--text]",
+                "description": "按接收会话找入口；加 --text 复制文本列表",
+            },
+            {
+                "syntax": "info <名称>",
+                "description": "查看目标、设置和最近投递。地址单独私聊发送，不要按名称拼接 URL",
             },
             {
                 "syntax": "test <名称>",

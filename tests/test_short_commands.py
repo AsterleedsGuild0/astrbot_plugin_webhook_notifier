@@ -46,7 +46,8 @@ async def test_same_name_management_and_exact_arguments(plugin):
     first = app._registry.get_scoped("first", "person", "demo")
     second = app._registry.get_scoped("second", "person", "demo")
     listing = await run("list")
-    assert first.path in listing and second.path not in listing
+    assert "demo" in listing and "已启用" in listing
+    assert first.path not in listing and second.path not in listing
     assert "已暂停" in await run("pause demo")
     assert "已恢复" in await run("resume demo")
     assert "已改名" in await run("rename demo team")
@@ -54,8 +55,9 @@ async def test_same_name_management_and_exact_arguments(plugin):
     await run("delete team", user="other")
     await run("delete team", group=True)
     assert first.path in await run("token list")
+    assert "team" in await run("list --text")
     assert "已永久删除" in await run("delete team")
-    assert first.path not in await run("list")
+    assert "还没有入口" in await run("list")
     assert app._registry.get_scoped("second", "person", "demo") == second
 
 

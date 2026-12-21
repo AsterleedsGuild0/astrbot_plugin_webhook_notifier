@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; width: fit-content; min-height: 0; background: #fff; }
+body { padding: 16px; color: #1d1d1f; font: 21px/1.4 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+main { width: 780px; border: 1px solid #dcdce1; border-radius: 22px; padding: 22px 26px 12px; background: linear-gradient(#fff, #fafafc); overflow-wrap: anywhere; }
+header, .row { display: flex; align-items: center; gap: 18px; }
+header { margin-bottom: 14px; }
+h1 { font-size: 32px; margin: 0; flex: none; }
+.bot { margin-left: auto; color: #55555c; }
+.page { color: #66666d; flex: none; font-variant-numeric: tabular-nums; }
+.summary { margin: 0 0 14px; white-space: pre-wrap; color: #494950; }
+.row, .field, footer { border-top: 1px solid #dedee3; padding: 14px 0; }
+.avatar { flex: none; width: 62px; height: 62px; border-radius: 50%; background: #e5e9f2; color: #435475; text-align: center; font-size: 29px; font-weight: 600; line-height: 62px; overflow: hidden; }
+.avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.identity { flex: 1; min-width: 0; }
+.name { font-size: 28px; font-weight: 700; line-height: 1.22; }
+.target { margin-top: 4px; color: #55555d; white-space: pre-line; }
+.meta { flex: none; text-align: right; font-weight: 600; }
+.status { display: inline-block; margin-top: 4px; border-radius: 10px; padding: 2px 11px; font-size: 19px; }
+.active { background: #daf5e6; color: #116637; }
+.pending { background: #fff0b4; color: #805500; }
+.paused { background: #e8e8ed; color: #56565c; }
+.failed { color: #b42530; font-weight: 600; }
+.field { display: grid; grid-template-columns: 122px 1fr; white-space: pre-line; }
+.key, footer { color: #626269; }
+footer { padding-bottom: 4px; }
+</style>
+</head>
+<body><main>
+<header><h1>{{ event.title }}</h1><span class="bot">Bot · {{ event.bot }}</span>{% if event.summary %}<span class="page">{{ event.page }}</span>{% endif %}</header>
+{% if event.summary %}<div class="summary">{{ event.summary }}</div>{% endif %}
+{% for row in event.rows %}
+<section class="row">
+  <div class="avatar">{% if row.avatar %}<img src="{{ row.avatar }}" alt="">{% else %}{{ row.initial }}{% endif %}</div>
+  <div class="identity"><div class="name">{{ row.name }}</div><div class="target">{{ row.targets }}</div></div>
+  <div class="meta">{{ row.provider }}<br><span class="status {{ row.state }}">{{ row.status }}</span>{% if row.failed and not row.fields %}<div class="failed">投递失败</div>{% endif %}</div>
+</section>
+{% for key, value in row.fields %}
+<div class="field"><span class="key">{{ key }}</span><span{% if row.failed and loop.last %} class="failed"{% endif %}>{{ value }}</span></div>
+{% endfor %}
+{% endfor %}
+{% if event.hint %}<footer>{{ event.hint }}</footer>{% endif %}
+</main></body>
+</html>

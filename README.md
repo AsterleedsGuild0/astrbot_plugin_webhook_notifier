@@ -284,9 +284,10 @@ Dashboard 管理员可在[插件页新建](#在插件页管理-endpoint) GitHub 
 | 创建私聊 Endpoint | `<唤醒词>whn private <provider> <名称>` |
 | 申请群聊 Endpoint | QQ 官方：`<唤醒词>whn group <provider> <名称>`；OneBot：`<唤醒词>whn group <provider> <数字群号> <名称>` |
 | 验证新建或迁移 | 群主或管理员在目标群 @ 同一 Bot 发 `whn verify <短码>`；OneBot 必须由申请人本人验证 |
-| 查看自己的 Endpoint | `<唤醒词>whn list` |
+| 按接收会话找自己的入口 | `<唤醒词>whn list`（加 `--text` 可复制） |
+| 查看设置、最近投递和地址 | `<唤醒词>whn info <名称>`（地址单独私聊发送） |
 | 向当前绑定会话发送测试通知 | `<唤醒词>whn test <名称>` |
-| [管理 GitHub 忽略名单](docs/command-reference.md#github-忽略名单) | 在原 Bot 单聊发送 `<唤醒词>whn token ignore repo add example-user another-user`；用 `list` 查看用户名和数字 ID |
+| [管理 GitHub 忽略名单](docs/command-reference.md#github-忽略名单) | 在原 Bot 单聊发送 `<唤醒词>whn token ignore repo add example-user another-user`；用 `info repo` 查看用户名和数字 ID |
 | [改名](docs/command-reference.md#改名) | 在原 Bot 私聊发送 `<唤醒词>whn rename <原名称> <新名称>`，URL 和凭据不变 |
 | [转群或换群](docs/command-reference.md#迁移-endpoint) | `<唤醒词>whn token move <名称> group current`（OneBot 把 `current` 换成数字群号），目标群验证通过即切换 |
 | 迁回本人私聊 | `<唤醒词>whn token move <名称> private`，URL 和凭据不变 |
