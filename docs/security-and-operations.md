@@ -22,11 +22,11 @@ Token 不从 URL query 读取。公网暴露时应由反向代理或隧道层提
 
 ## URL、Path 与 Token 的分离交付
 
-聊天侧实行“零字符串 URL”规则：命令回复不展示 URL scheme、host、domain、配置中的 `public_base_url`，也不输出 Webhook URL 环境变量赋值。
+仅私聊创建或申请成功的摘要可附完整地址。管理员应只在 `server.public_base_url` 填写可向申请人公开的 HTTPS 地址，含基础路径，不含凭据、查询串或片段。插件不探测公网可达性，也不会把监听地址当成公开地址。群验证、状态和错误回复不展示完整 URL。
 
 三类信息分开获取和保管：
 
-- **Base URL**：仅通过已认证的 AstrBot Plugin Page 获取。
+- **Base URL**：私聊未附完整地址时，请从已认证的 AstrBot Plugin Page 复制。
 - **Endpoint Path**：在创建、申请或列表的安全聊天摘要中展示。
 - **Bearer Token 或 GitHub Secret**：通过聊天创建、申请或轮换时，在私聊中独立发送一次；通过 Dashboard 创建或轮换时，只在本次成功结果中显示一次。
 
@@ -52,7 +52,7 @@ Plugin Page 的 Base URL 接口只返回 Base URL 与是否已配置，不返回
 
 在私聊中创建、申请群通知或轮换凭据时：
 
-1. 插件先产生不含 Token 的正常安全摘要。
+1. 插件先发送不含 Token 的摘要。含完整地址或群验证短码的摘要及迁移验证命令也通过私聊 `event.send()` 直接发送，避免进入 RespondStage 的回复日志。
 2. 随后通过当前事件的 `event.send()` 直接发送一个关闭 T2I 与 Markdown 的 Plain，内容为 `Bearer Token: <TOKEN>` 或 `GitHub Secret: <SECRET>`。下文的 Trace 风险同样适用于 Secret。
 3. Token 不进入 `MessageEventResult` 或 RespondStage。
 4. 插件不安装临时日志过滤器；插件自身日志不输出 Token，direct send 失败只记录异常类型，不记录异常正文或 traceback。
@@ -70,7 +70,7 @@ Plugin Page 的 Base URL 接口只返回 Base URL 与是否已配置，不返回
 
 ### AstrBot Trace 风险
 
-AstrBot >= 4.29.2 提供 `trace_enable`（默认 `false`）。开启后，`event.send()` 交付的 Token 会以明文写入 Trace SQLite，并可在 Dashboard Trace 中查看。Trace 写入不经过 Python 标准 `logging`，旧版 direct send 临时日志过滤器也无法保护这条链路。
+AstrBot >= 4.29.2 提供 `trace_enable`（默认 `false`）。开启后，`event.send()` 交付的 Token、完整地址和短码可能以明文写入 Trace SQLite，并可在 Dashboard Trace 中查看。群里输入的验证命令也可能出现在框架入站日志中。Trace 写入不经过 Python 标准 `logging`，旧版 direct send 临时日志过滤器也无法保护这条链路。
 
 插件代码既不检查 `trace_enable`，也不会因 Trace 开启而阻止 Token 交付。需要排障时应限制 Trace 数据与 Dashboard 的访问范围；排障结束后关闭 Trace，并轮换开启期间交付的所有 Token。关闭 Trace 不会自动删除已经记录的明文，历史 Trace 数据及其备份仍须按敏感凭据材料管理。
 
@@ -341,7 +341,7 @@ adapter 实例重建或迁移后，`platform_id` 可能变化。不要通过聊�
 ### Base URL 未配置或不知道在哪里获取
 
 1. 在已认证的 AstrBot Dashboard 中打开插件 Plugin Page。
-2. 从页面复制 Base URL；聊天命令不会显示完整 URL。
+2. 私聊创建摘要没有完整 URL 时，从页面复制 Base URL。
 3. 若 `public_base_url` 为空，页面会返回由监听配置构成的本地 Base URL；这不代表外部网络可以访问。
 4. 需要公网访问时，在部署层配置 HTTPS 反向代理或受控隧道，并把权威 Base URL 配置为包含所需基础路径的值。
 

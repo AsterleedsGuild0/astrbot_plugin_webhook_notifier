@@ -925,7 +925,13 @@ class EndpointRegistry:
         phase: str,
     ) -> tuple[str, str]:
         request_id = generate_request_id()
-        code = generate_verification_code()
+        # 同一份 Registry 内不发放重复短码，避免在另一 Bot 上误批同码申请。
+        for _ in range(8):
+            code = generate_verification_code()
+            if not any(self._code_matches(info, code) for info in pending.values()):
+                break
+        else:
+            raise RegistryConflictError("无法分配唯一短码，请重新申请。")
         record.pending_request_id = request_id
         record.pending_expires_at = datetime.fromtimestamp(
             time.time() + PENDING_EXPIRY_SECONDS, tz=timezone.utc
@@ -1070,6 +1076,22 @@ class EndpointRegistry:
         with self._moving_target() as retarget:
             self._transaction(mutate)
 
+    def _code_matches(self, info: dict[str, Any], code: str) -> bool:
+        supplied = hash_token(self._server_secret, f"pending:{info['request_id']}:{code}")
+        return hmac.compare_digest(info["code_hash"], supplied)
+
+    def request_for_code(self, platform_id: str, code: str) -> str | None:
+        """只检索当前 Bot。保留独立请求 ID，角色查询后仍由原事务复核并消费。"""
+        with self._lock:
+            match = None
+            for info in self._pending.values():
+                if info["owner_platform_id"] != platform_id or not self._code_matches(info, code):
+                    continue
+                if match is not None:
+                    return None
+                match = info["request_id"]
+            return match
+
     def get_pending_descriptor(
         self, owner_platform_id: str, request_id: str
     ) -> dict[str, Any] | None:
@@ -1120,8 +1142,7 @@ class EndpointRegistry:
                 return ("error", "验证请求已过期", None)
             if not record.token_hash:
                 return ("error", "私聊凭据尚未交付，暂不能验证", None)
-            supplied = hash_token(self._server_secret, f"pending:{request_id}:{code}")
-            if not hmac.compare_digest(str(info.get("code_hash", "")), supplied):
+            if not self._code_matches(info, code):
                 return ("error", "验证码不匹配", None)
             if verified_role not in {"owner", "admin"}:
                 return ("error", "权限不足：群聊 token 验证需要群主或群管理员", None)

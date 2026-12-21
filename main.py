@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import ipaddress
 import os
 import re
 import sqlite3
+import time
 import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -117,6 +119,10 @@ class _SafeStatusText(str):
     """由受控字段构造、可绕过通用 URL/domain 清洗的状态文本。"""
 
 
+class _PrivateSummary(str):
+    """含完整地址或群验证短码；与凭据分开发送，不经过 RespondStage 日志。"""
+
+
 class _TokenDeliveryText(str):
     """仅用于 direct send 的敏感 Token 文本，禁止转为 yield result。"""
 
@@ -191,6 +197,7 @@ class WebhookNotifierPlugin(Star):
         self._server_lock = asyncio.Lock()
         self._sessions = SessionDirectory(context)
         self._testing: set[str] = set()
+        self._verification_attempts: dict[tuple[str, str, str], tuple[float, int]] = {}
         self._server_config: ServerConfig | None = None
         # 构造期注册并冻结全部内置 Provider，供命令校验和 HTTP 路由共用。
         self._provider_registry: ProviderRegistry | None = None
@@ -623,6 +630,9 @@ class WebhookNotifierPlugin(Star):
         result = await self._dispatch_whn_command(event, args, commands)
         if isinstance(result, _SafeStatusText):
             yield self._plain_text_result(event, result)
+        elif isinstance(result, _PrivateSummary):
+            if not await self._send_sensitive_plain(event, result):
+                yield self._plain_text_result(event, "迁移验证命令发送未确认，请重新发起迁移。")
         elif isinstance(result, _TokenDeliveryText):
             sent = await self._send_sensitive_plain(event, result)
             if not sent:
@@ -632,34 +642,46 @@ class WebhookNotifierPlugin(Star):
         elif isinstance(result, str):
             yield self._plain_text_result(event, self._sanitize_chat_text(result))
         elif isinstance(result, list):
-            for item in result:
-                if isinstance(item, _TokenDeliveryText):
-                    sent = await self._send_sensitive_plain(event, item)
-                    if item.group_draft is not None:
-                        registry = self._registry
-                        try:
-                            ready = (
-                                sent and registry is not None
-                                and registry.record_group_delivery(item.group_draft)
-                            )
-                        except RegistryPersistenceError:
-                            ready = False
-                        if not ready:
-                            yield self._plain_text_result(
-                                event,
-                                "本次群申请的凭据交付未完成，不能验证。若已同名重建，请忽略此提示。"
-                                "先核对 Endpoint Path，只有仍是本次申请时，才在同一 Bot 私聊执行 "
-                                f"{commands.short} token delete "
-                                f"{item.endpoint_name} 后重新申请。",
-                            )
-                    elif not sent:
-                        yield self._credential_delivery_failure_result(
-                            event, item.endpoint_name, commands
+            summary, delivery = result
+            if isinstance(summary, _PrivateSummary):
+                if not await self._send_sensitive_plain(event, summary):
+                    if delivery.group_draft is not None:
+                        yield self._plain_text_result(
+                            event,
+                            "群申请摘要发送未确认，未发送凭据，不能验证。"
+                            f"核对 Endpoint Path: {delivery.group_draft.path}，"
+                            "若已同名重建，请忽略。仅仍是本次申请时再执行 "
+                            f"{commands.short} token delete {delivery.endpoint_name} 后重新申请。",
                         )
-                elif isinstance(item, str):
-                    yield self._plain_text_result(event, self._sanitize_chat_text(item))
-                else:
-                    yield item
+                        return
+                    yield self._plain_text_result(
+                        event, f"已创建 {delivery.endpoint_name}。地址发送未确认，请用 "
+                        f"{commands.short} list 查看 Path，并从 Plugin Page 复制 Base URL。"
+                    )
+            else:
+                yield self._plain_text_result(event, self._sanitize_chat_text(summary))
+            sent = await self._send_sensitive_plain(event, delivery)
+            if delivery.group_draft is not None:
+                registry = self._registry
+                try:
+                    ready = (
+                        sent and registry is not None
+                        and registry.record_group_delivery(delivery.group_draft)
+                    )
+                except RegistryPersistenceError:
+                    ready = False
+                if not ready:
+                    yield self._plain_text_result(
+                        event,
+                        "本次群申请的凭据交付未完成，不能验证。若已同名重建，请忽略此提示。"
+                        "先核对 Endpoint Path，只有仍是本次申请时，才在同一 Bot 私聊执行 "
+                        f"{commands.short} token delete "
+                        f"{delivery.endpoint_name} 后重新申请。",
+                    )
+            elif not sent:
+                yield self._credential_delivery_failure_result(
+                    event, delivery.endpoint_name, commands
+                )
         elif result is not None:
             yield result
 
@@ -680,11 +702,14 @@ class WebhookNotifierPlugin(Star):
         )
 
     async def _send_sensitive_plain(
-        self, event: AstrMessageEvent, delivery: _TokenDeliveryText
+        self, event: AstrMessageEvent, delivery: _TokenDeliveryText | _PrivateSummary
     ) -> bool:
         """绕过 RespondStage 单次发送敏感 Plain；失败只记录异常类型。"""
         text = str(delivery)
-        if not text.startswith(("Bearer Token: ", "GitHub Secret: ")):
+        if isinstance(delivery, _PrivateSummary):
+            if not self._is_private(event):
+                raise ValueError("敏感摘要只能在私聊交付")
+        elif not text.startswith(("Bearer Token: ", "GitHub Secret: ")):
             raise ValueError("敏感凭据消息格式非法")
         chain = MessageChain([Plain(text)]).use_t2i(False).use_markdown(False)
         try:
@@ -706,7 +731,10 @@ class WebhookNotifierPlugin(Star):
         configured = str(server_config.public_base_url).strip()
         if configured:
             sanitized = sanitized.replace(configured, "[已隐藏]")
-            parsed = urlsplit(configured)
+            try:
+                parsed = urlsplit(configured)
+            except ValueError:
+                parsed = urlsplit("")
             for sensitive_value in (parsed.netloc, parsed.hostname):
                 if sensitive_value:
                     sanitized = sanitized.replace(sensitive_value, "[已隐藏]")
@@ -716,6 +744,30 @@ class WebhookNotifierPlugin(Star):
             r"(?m)^.*OMP_SESSION_WEBHOOK_URL\s*=.*(?:\n|$)", "", sanitized
         )
         return sanitized.rstrip()
+
+    def _private_creation_summary(self, summary: str, path: str, *, group: bool = False) -> str:
+        # 先清洗所有动态字段，只追加管理员明确配置的公开 HTTPS 地址。
+        text = self._sanitize_chat_text(summary)
+        fallback = f"{text}\nBase URL：请在 Plugin Page 中复制"
+        if group:
+            fallback = _PrivateSummary(fallback)
+        base = self._base_url()
+        url = base["base_url"]
+        if not base["configured"] or re.search(r"[\s\\?#@\x00-\x1f\x7f]", url):
+            return fallback
+        try:
+            parsed = urlsplit(url)
+            host = parsed.hostname
+            if parsed.scheme != "https" or not host or parsed.port == 0:
+                return fallback
+            if ":" in host or re.fullmatch(r"[0-9.]+", host):
+                if not ipaddress.ip_address(host).is_global:
+                    return fallback
+            elif not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*", host):
+                return fallback
+        except ValueError:
+            return fallback
+        return _PrivateSummary(f"{text}\nWebhook URL: {url}/{path}")
 
     def _resolve_command_roots(self, event: AstrMessageEvent) -> _CommandRoots:
         """同步读取并严格校验当前会话的 AstrBot 唤醒词。"""
@@ -800,6 +852,37 @@ class WebhookNotifierPlugin(Star):
             return self._build_status_text(commands)
         if sub == "test":
             return await self._handle_test_command(event, parts[1:], commands)
+        if sub in {"private", "group"}:
+            adapter = self._get_adapter_kind(event)
+            if not self._is_private(event):
+                return "❌ 创建 endpoint 必须在私聊中执行。"
+            if adapter == "qq_official" and not self._is_qq_c2c(event):
+                return "请在 QQ 官方 Bot 单聊（C2C）中申请，不支持频道私信。"
+            if adapter not in {"aiocqhttp", "qq_official"}:
+                return "当前平台不支持 QQ 短命令创建。"
+            onebot_group = sub == "group" and adapter == "aiocqhttp"
+            selector = " <数字群号>" if onebot_group else ""
+            if len(parts) != (4 if onebot_group else 3):
+                return f"用法: {commands.short} {sub} <provider>{selector} <名称>"
+            name = parts[-1]
+            if normalize_endpoint_name(name) != name:
+                return "请用英文字母或数字开头和结尾，名称中间可用 -、_、.。"
+            target = []
+            if sub == "group":
+                if onebot_group and not re.fullmatch(r"[1-9][0-9]*", parts[2]):
+                    return "OneBot 请在 provider 后填写数字群号。"
+                target = [parts[2] if onebot_group else "current"]
+            return await self._handle_token_command(
+                event, ["new", sub, *target, name, "--provider", parts[1]], commands
+            )
+        if sub in {"list", "pause", "resume", "rename", "delete"}:
+            if sub == "list" and len(parts) != 1:
+                return f"用法: {commands.short} list"
+            return await self._handle_token_command(event, parts, commands)
+        if sub == "verify":
+            if event.get_sender_id() == DASHBOARD_OWNER:
+                return "该身份不能通过聊天管理 Endpoint。"
+            return await self._handle_token_verify(event, parts[1:], commands, short=True)
         if sub == "token":
             return await self._handle_token_command(event, parts[1:], commands)
         if sub == "admin":
@@ -1555,11 +1638,13 @@ class WebhookNotifierPlugin(Star):
             f"{ignored}"
             f"{self._theme_line(record)}"
             f"Endpoint Path: {endpoint_path}\n"
-            "Base URL：请在 Plugin Page 中复制"
             f"{provider_notice}"
             f"{private_notification_notice}"
         )
-        return [summary, _credential_message(provider, token, endpoint_name)]
+        return [
+            self._private_creation_summary(summary, endpoint_path),
+            _credential_message(provider, token, endpoint_name),
+        ]
 
     async def _create_group_pending(
         self,
@@ -1611,7 +1696,7 @@ class WebhookNotifierPlugin(Star):
             rules, logins = await self._resolve_github_senders(
                 registry, ignore_senders, creating=(platform_id, owner_id, endpoint_name)
             )
-            record, request_id, code, credential = registry.create_group_pending(
+            record, _, code, credential = registry.create_group_pending(
                 owner_platform_id=platform_id,
                 name=endpoint_name,
                 owner_user_id=owner_id,
@@ -1649,17 +1734,15 @@ class WebhookNotifierPlugin(Star):
             f"{self._theme_line(record)}"
             f"{target_line}"
             f"Endpoint Path: {endpoint_path}\n"
-            f"请求 ID: {request_id}\n"
-            f"验证码: {code}\n"
             f"有效期: 10 分钟\n\n"
             f"{binding_notice}"
-            f"  {commands.short} token verify {request_id} {code}\n\n"
+            f"在群里 @ 同一 Bot 或加上群唤醒词：\n{COMMAND} verify {code}\n\n"
             "凭据另发一条私聊消息，群验证通过后生效。只在目标群向同一 Bot 发送验证命令，切勿转发凭据。"
             f"{provider_notice}"
         )
         delivery = _credential_message(provider, credential, endpoint_name)
         delivery.group_draft = record
-        return [summary, delivery]
+        return [self._private_creation_summary(summary, endpoint_path, group=True), delivery]
 
     @staticmethod
     def _is_qq_c2c(event: AstrMessageEvent) -> bool:
@@ -1768,15 +1851,15 @@ class WebhookNotifierPlugin(Star):
                 result += "当前未开启 enable_private_notifications，私聊通知将跳过。"
             return result
 
-        request_id, code = challenge
+        _, code = challenge
         instruction = (
             "请本人以群主或管理员身份在指定群验证"
             if adapter == "aiocqhttp"
             else "仅将验证命令交给目标群的群主或管理员，验证所在群将成为新目标"
         )
-        return (
-            f"{instruction}。请在 10 分钟内使用目标群的唤醒词执行：\n"
-            f"{commands.short} token verify {request_id} {code}\n"
+        return _PrivateSummary(
+            f"{instruction}。请在 10 分钟内 @ 同一 Bot 或加上目标群的唤醒词：\n"
+            f"{COMMAND} verify {code}\n"
             "验证前仍绑定原会话，验证通过即换绑，URL、凭据和暂停状态不变。"
         )
 
@@ -1785,8 +1868,10 @@ class WebhookNotifierPlugin(Star):
         event: AstrMessageEvent,
         args: list[str],
         commands: _CommandRoots = PLACEHOLDER_COMMAND_ROOTS,
+        *,
+        short: bool = False,
     ) -> str:
-        """处理 /whn token verify 命令。"""
+        """新旧验证共用群角色检查、限速和原子消费。"""
         registry = self._ensure_registry()
         if not registry:
             return "❌ Registry 未初始化，请检查日志。"
@@ -1795,14 +1880,38 @@ class WebhookNotifierPlugin(Star):
         if not self._is_group(event):
             return "❌ 验证命令必须在目标群中执行。"
 
-        if len(args) < 2:
+        if short and len(args) != 1:
+            return f"❌ 用法: {commands.short} verify <短码>"
+        if not short and len(args) != 2:
             return f"❌ 用法: {commands.short} token verify <request_id> <code>"
 
-        request_id = args[0].strip()
-        code = args[1].strip()
         platform_id = event.get_platform_id()
-        if registry.get_pending_descriptor(platform_id, request_id) is None:
-            return "❌ 验证请求不存在或已过期"
+        actor = (platform_id, event.get_group_id(), event.get_sender_id())
+        now = time.monotonic()
+        attempts = self._verification_attempts
+        while attempts:
+            oldest = next(iter(attempts))
+            if attempts[oldest][0] > now:
+                break
+            del attempts[oldest]
+        deadline, count = attempts.get(actor, (now + 60, 0))
+        if count >= 5:
+            return "❌ 验证尝试过多，请 1 分钟后再试。"
+        # 在异步群资料查询前占用次数，避免并发绕过；成功后清除。
+        attempts[actor] = (deadline, count + 1)
+        code = args[-1].strip()
+        if re.fullmatch(r"[A-HJ-NP-Z2-9]{8}", code, re.I | re.ASCII):
+            code = code.upper()
+        elif short:
+            return "❌ 验证码不匹配，请检查 8 位短码。"
+        if short:
+            request_id = registry.request_for_code(platform_id, code)
+            if not request_id:
+                return "❌ 验证请求不存在或已过期"
+        else:
+            request_id = args[0].strip()
+            if registry.get_pending_descriptor(platform_id, request_id) is None:
+                return "❌ 验证请求不存在或已过期"
 
         adapter_kind = self._get_adapter_kind(event)
         if adapter_kind == "aiocqhttp":
@@ -1836,6 +1945,8 @@ class WebhookNotifierPlugin(Star):
         except RegistryPersistenceError:
             return "验证结果保存失败，请稍后重试。"
 
+        if result_status in {"moved", "ok"}:
+            attempts.pop(actor, None)
         if result_status == "moved":
             return result_msg
         if result_status == "ok":

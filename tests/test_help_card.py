@@ -96,7 +96,9 @@ async def test_super_admin_help_includes_private_admin_tools():
 
     assert isinstance(yielded[0], MessageChain)
     text = unescape(re.sub(r"<[^>]+>", "", captured["html"]))
-    assert "/whn token rename <原名称> <新名称>" in text
+    assert "/whn rename <原名称> <新名称>" in text
+    assert "/whn verify <短码>" in text
+    assert "/whn group <provider> <数字群号> <名称>" in text
     assert "/whn token ignore <名称> add <用户名或 id:数字>" in text
     assert "不是显示名" in text and "查询失败可用 id:数字" in text
     assert "/whn token ignore <名称> remove <规则>" in text
@@ -105,8 +107,8 @@ async def test_super_admin_help_includes_private_admin_tools():
     assert "不要按名称拼接 URL" in text
     assert "/whn token move <名称> group <数字群号|current>" in text
     assert "/whn token move <名称> private" in text
-    assert "/whn token pause <名称>" in text and "保留 URL、凭据和设置" in text
-    assert "/whn token resume <名称>" in text and "不补发" in text
+    assert "/whn pause <名称>" in text and "保留 URL、凭据和设置" in text
+    assert "/whn resume <名称>" in text and "不补发" in text
     assert "保留名称和撤销时间" in text
     assert "直接永久删除并释放名称" in text
     assert "/whn admin token list" in text
@@ -140,16 +142,18 @@ async def test_help_render_failure_falls_back_to_plain_text(
     assert result.t2i is False
     assert f"{command_root} token new private [名称]" in result.text
     assert "群验证通过后生效" in result.text and "token confirm" not in result.text
-    assert f"{command_root} token rename <原名称> <新名称>" in result.text
+    assert f"{command_root} rename <原名称> <新名称>" in result.text
+    assert f"{command_root} private <provider> <名称>" in result.text
+    assert f"{command_root} group <provider> <名称>" in result.text
     assert f"{command_root} token ignore <名称> add <用户名或 id:数字>" in result.text
     assert "不是显示名" in result.text and "查询失败可用 id:数字" in result.text
     assert "sender.id" in result.text and "login:登录名" in result.text
     assert "不要按名称拼接 URL" in result.text
     assert f"{command_root} token move <名称> group <数字群号|current>" in result.text
     assert f"{command_root} token move <名称> private" in result.text
-    assert f"{command_root} token pause <名称>" in result.text
-    assert f"{command_root} token resume <名称>" in result.text
-    assert f"{command_root} token delete <名称>" in result.text
+    assert f"{command_root} pause <名称>" in result.text
+    assert f"{command_root} resume <名称>" in result.text
+    assert f"{command_root} delete <名称>" in result.text
     assert "无需先撤销，不再确认" in result.text
     assert result.text == build_help_text(
         super_admin, command_root, config_error,

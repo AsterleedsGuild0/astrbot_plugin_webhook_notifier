@@ -28,6 +28,7 @@ from .test_command_security import (
     QQOfficialCommandEvent,
     collect,
     sent_credential,
+    verification_code,
 )
 
 
@@ -179,12 +180,11 @@ async def test_token_commands_direct_send_each_credential_once(
             "whn token new group current once", private=True
         )
         pending = await collect(plugin, event)
-        request_match = re.search(r"请求 ID: ([^\n]+)", pending[0].text)
-        code_match = re.search(r"验证码: ([^\n]+)", pending[0].text)
-        assert request_match is not None and code_match is not None
-        request_id = request_match.group(1)
+        code = verification_code(pending[0].text)
+        assert code not in caplog.text
+        assert event.actions == ["send", "send"]
         group = QQOfficialCommandEvent(
-            f"whn token verify {request_id} {code_match.group(1)}",
+            f"whn verify {code}",
             private=False,
             sender_id="group-admin",
             raw_data={

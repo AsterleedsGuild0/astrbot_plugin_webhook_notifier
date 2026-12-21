@@ -10,13 +10,31 @@
 
 - 默认配置 `wake_prefix=["/"]`：使用 `/whn ...`。
 - 自定义为 `wake_prefix=["!"]`：使用 `!whn ...`。
-- 配置为空列表或第一个前缀为空字符串：使用裸命令 `whn ...`。
+- 私聊未要求唤醒词时，可直接发送 `whn list`。群内用 QQ 原生 @ 选中同一 Bot 后，既可写 `whn verify <短码>`，也可写完整的 `!whn verify <短码>`（假设该群配置了 `!`）。手打昵称不等于 @。
+- 不 @ 时须满足目标群的唤醒配置，而且平台必须向 Bot 下发这条消息。空列表本身不会唤醒群聊，空字符串前缀则可匹配裸命令。
 - 配置多个前缀时，帮助和提示采用列表中的第一个前缀。
 - 若配置缺失、类型错误、元素不是字符串、包含控制字符或读取失败，运行时帮助使用 `<AstrBot唤醒词>whn` 安全占位符，并提示检查 AstrBot 配置和插件日志；不会擅自回退为 `/`。
 
 本文后续示例使用静态占位符 `<唤醒词>`，不要把异常占位符 `<AstrBot唤醒词>` 当作实际命令输入。
 
 ---
+
+## QQ 常用短命令
+
+以下示例假设私聊免唤醒。管理命令只认当前 Bot 和申请人，区分名称大小写。创建时必填 provider 和名称；名称以英文字母或数字开头、结尾，中间还可用 `-`、`_`、`.`。高级选项仍用下表的 `token new`。
+
+| 操作 | 短命令 | 原写法（仍可用） |
+| --- | --- | --- |
+| 私聊创建 | `whn private markdown work` | `whn token new private work --provider markdown` |
+| QQ 官方 Bot 单聊申请群通知 | `whn group github repo` | `whn token new group current repo --provider github` |
+| OneBot 私聊申请群通知 | `whn group omp <数字群号> work` | `whn token new group <数字群号> work --provider omp` |
+| 查看 | `whn list` | `whn token list` |
+| 向当前目标实际发送测试通知 | `whn test work` | 不变 |
+| 暂停、恢复 | `whn pause work`、`whn resume work` | `whn token pause work`、`whn token resume work` |
+| 改名 | `whn rename work team` | `whn token rename work team` |
+| 永久删除，不再确认 | `whn delete team` | `whn token delete team` |
+
+**群验证**：新建和迁移都只需原生 @ 同一 Bot，发送 `whn verify <短码>`。短码为 8 位英文字母和数字（不含 I、O、0、1），接受半角小写。只把这条命令交给目标群管理员，不转发整条私聊摘要。有效期 10 分钟，成功即失效，不用回私聊确认。同一 Bot、群、发送者共用验证限额：一分钟内连续尝试 5 次未通过，请稍后再试。升级前已收到请求 ID 和验证码的，仍用 `whn token verify <请求ID> <验证码>`。
 
 ## 命令总览
 
@@ -149,7 +167,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 <唤醒词>webhook_notifier
 ```
 
-状态包括插件启用状态、HTTP 服务状态、可投递 Endpoint 数量、渲染模式、active OMP Endpoint 按卡片主题的数量、文本降级、私聊通知开关、监听 IP、端口和基础路径。聊天中不会显示完整 Base URL；固定提示为“Base URL：请在 Plugin Page 中复制”。
+状态包括插件启用状态、HTTP 服务状态、可投递 Endpoint 数量、渲染模式、active OMP Endpoint 按卡片主题的数量、文本降级、私聊通知开关、监听 IP、端口和基础路径。状态命令不显示完整 Base URL。
 
 ### 帮助命令
 
@@ -174,9 +192,9 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 
 名称可省略，插件会使用默认名称。成功后：
 
-1. 正常命令回复给出名称、`Endpoint Path` 和前往 Plugin Page 复制 Base URL 的提示。
+1. 私聊创建摘要给出名称和 `Endpoint Path`。若管理员明确配置了公开 HTTPS `server.public_base_url`（含基础路径，不带用户信息、查询串或片段），还会附完整 Webhook URL。群通知的私聊申请也一样。
 2. 插件通过当前私聊事件单独发送一次只含 Bearer Token 或 GitHub Secret 的纯文本消息。
-3. 从 Plugin Page 复制 Base URL，在后面加 `/` 并原样粘贴 Endpoint Path。新建路径为 `u/<UUIDv4>`，不能按名称拼接 URL。凭据单独配置。
+3. 若没有完整地址，从 Plugin Page 复制 Base URL，在后面加 `/` 并原样粘贴 Endpoint Path。新建路径为 `u/<UUIDv4>`，不能按名称拼接 URL。凭据单独配置。
 
 若管理员未开启 `enable_private_notifications`，Endpoint 和 Token 仍会创建且可鉴权，但 Webhook 私聊状态通知会被安全跳过。该开关不影响命令回复和 Token 交付。
 
@@ -199,7 +217,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 ### 2. 原申请者到预指定群验证
 
 ```text
-<唤醒词>whn token verify <REQUEST_ID> <VERIFICATION_CODE>
+<唤醒词>whn verify <短码>
 ```
 
 执行者必须同时满足：
@@ -214,7 +232,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 
 ## qq_official 普通群双通道流程
 
-`qq_official` 不接受数字群号或手工填写的群标识，只接受字面量 `current`。
+`qq_official` 不接受数字群号或手工填写的群标识。短命令默认绑定验证所在群，旧写法需填 `current`。
 
 ### 1. 原 C2C 申请者私聊发起申请
 
@@ -229,7 +247,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 目标群内任一群主或群管理员可执行：
 
 ```text
-<唤醒词>whn token verify <REQUEST_ID> <VERIFICATION_CODE>
+<唤醒词>whn verify <短码>
 ```
 
 - 批准者不要求是原 C2C 申请者。
@@ -247,7 +265,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 以名为 `omp` 的 Endpoint 为例，私聊转群和换群的步骤相同：
 
 1. 私聊原 Bot。QQ 官方 Bot 在单聊（C2C）发送 `<唤醒词>whn token move omp group current`；OneBot 发送 `<唤醒词>whn token move omp group <数字群号>`。
-2. 在 10 分钟内到目标群执行 Bot 返回的 `<唤醒词>whn token verify <请求ID> <验证码>`，换成该群的唤醒词。OneBot 必须由本人以群主或管理员身份在指定群验证；QQ 官方 Bot 允许任一群主或管理员验证，**在哪个普通群通过验证，就迁到哪个群**，不要把验证命令转给无关人员。
+2. 在 10 分钟内到目标群 @ 同一 Bot 执行 `whn verify <短码>`。OneBot 必须由本人以群主或管理员身份在指定群验证；QQ 官方 Bot 允许任一群主或管理员验证，**在哪个普通群通过验证，就迁到哪个群**，不要把验证命令转给无关人员。
 
 验证前、验证失败或申请过期时，仍绑定原会话。验证通过后，新通知只发往新群。迁回本人私聊只需私聊发送 `<唤醒词>whn token move omp private`，立即生效，不能指定其他人。同一 Endpoint 再次迁移或撤销后，旧验证命令失效。迁移不会恢复已暂停的通知。
 
@@ -411,7 +429,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 <唤醒词>whn token new private <ENDPOINT_NAME> [--provider <github|omp|opencode|markdown>]
 <唤醒词>whn token new group <NUMERIC_GROUP_ID> <ENDPOINT_NAME> [--provider <omp|opencode|markdown>]
 <唤醒词>whn token new group current <ENDPOINT_NAME> [--provider <github|omp|opencode|markdown>]
-<唤醒词>whn token verify <REQUEST_ID> <VERIFICATION_CODE>
+<唤醒词>whn verify <短码>
 <唤醒词>whn token rename <OLD_NAME> <NEW_NAME>
 <唤醒词>whn token rotate <ENDPOINT_NAME>
 <唤醒词>whn admin token revoke-path <ENDPOINT_PATH>

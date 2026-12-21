@@ -31,10 +31,9 @@ class TestTokenGeneration:
         assert len(tokens) == 100
 
     def test_generate_verification_code_format(self):
-        """验证码必须为 6 位小写十六进制。"""
         code = generate_verification_code()
-        assert len(code) == 6
-        assert all(c in "0123456789abcdef" for c in code)
+        assert len(code) == 8
+        assert set(code) <= set("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
 
     def test_generate_request_id_uuid4(self):
         """request_id 必须是 UUID4 字符串。"""

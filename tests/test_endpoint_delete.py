@@ -116,8 +116,8 @@ async def test_late_delivery_failure_warns_against_deleting_replacement(whn):
         raise RuntimeError("late failure")
 
     original.send = fail_after_recreation
-    summary, warning = await collect(whn.plugin, original)
-    assert whn.record().path not in summary.text
+    (warning,) = await collect(whn.plugin, original)
+    assert whn.record().path not in warning.text
     assert "同名重建，请忽略" in warning.text and "核对 Endpoint Path" in warning.text
     assert "token delete repo" in warning.text
     assert whn.record().token_hash and whn.record().status == "pending_verification"
@@ -189,7 +189,8 @@ async def test_delete_cancels_only_its_own_request_and_survives_reload(whn, monk
             if stage == "expired":
                 patch.setattr(registry_module, "PENDING_EXPIRY_SECONDS", -1)
             verify = await apply(whn, event("new group current repo"))
-    request_id = verify.split()[1]
+    request_id = whn.record().pending_request_id
+    other_request = whn.record(bot="other").pending_request_id
     if stage == "expired":
         await reload_plugin(whn)
         assert whn.record().status == "expired"
@@ -198,7 +199,7 @@ async def test_delete_cancels_only_its_own_request_and_survives_reload(whn, monk
     assert whn.record() is None
     assert whn.plugin._registry.get_pending_descriptor(BOT, request_id) is None
     snapshot = json.loads((whn.path / registry_module.REGISTRY_FILENAME).read_bytes())
-    assert [item["request_id"] for item in snapshot["pending"].values()] == [other_verify.split()[1]]
+    assert [item["request_id"] for item in snapshot["pending"].values()] == [other_request]
     await post(whn, old_url, "invalid", 404)
     await reload_plugin(whn)
     assert whn.record() is None

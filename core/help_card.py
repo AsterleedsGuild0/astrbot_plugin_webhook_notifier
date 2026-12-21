@@ -43,6 +43,22 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
         "description": "私聊领取凭据，10 分钟内向同一 Bot 验证，群验证通过后生效。误绑先 revoke，复用名称再 delete 后重建。",
         "commands": (
             {
+                "syntax": "private <provider> <名称>",
+                "description": "私聊创建。下方 token new 写法可选主题或忽略账号",
+            },
+            {
+                "syntax": "group <provider> <名称>",
+                "description": "QQ 官方 Bot 单聊申请，在哪个普通群验证就绑定哪个群",
+            },
+            {
+                "syntax": "group <provider> <数字群号> <名称>",
+                "description": "OneBot 私聊申请；本人须在指定群任群主或管理员",
+            },
+            {
+                "syntax": "verify <短码>",
+                "description": "新建或迁移：群主或管理员在目标群原生 @ 同一 Bot，唤醒词可省略。只发验证命令",
+            },
+            {
                 "syntax": "token new private [名称] [--provider <{providers}>]",
                 "description": f"创建私聊 Endpoint；默认 {DEFAULT_PROVIDER}，OMP/OpenCode 需显式指定；omp 可加 --theme dark",
             },
@@ -66,7 +82,7 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
         "description": "在同一 Bot 私聊中管理。迁移只换接收会话，URL 和凭据不变。",
         "commands": (
             {
-                "syntax": "token list",
+                "syntax": "list",
                 "description": "复制完整 Endpoint Path，不要按名称拼接 URL",
             },
             {
@@ -86,7 +102,7 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
                 "description": "查看保存的用户名和 ID，或清空这个 GitHub Endpoint 的忽略名单",
             },
             {
-                "syntax": "token rename <原名称> <新名称>",
+                "syntax": "rename <原名称> <新名称>",
                 "description": "只改名称，URL 和凭据不变；之后用新名称管理",
             },
             {
@@ -98,11 +114,11 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
                 "description": "立即迁回本人私聊，保留 URL 和凭据",
             },
             {
-                "syntax": "token pause <名称>",
+                "syntax": "pause <名称>",
                 "description": "暂停通知和测试，保留 URL、凭据和设置。已提交的消息无法撤回",
             },
             {
-                "syntax": "token resume <名称>",
+                "syntax": "resume <名称>",
                 "description": "恢复已暂停的入口，只接收新通知，不补发",
             },
             {
@@ -118,7 +134,7 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
                 "description": "凭据失效且不可恢复，保留名称和撤销时间",
             },
             {
-                "syntax": "token delete <名称>",
+                "syntax": "delete <名称>",
                 "description": "直接永久删除并释放名称，无需先撤销，不再确认",
             },
         ),

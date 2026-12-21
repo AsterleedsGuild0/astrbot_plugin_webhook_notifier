@@ -31,7 +31,8 @@ from astrbot_plugin_webhook_notifier.core.registry import (
 
 def onebot(command, *, group=None, user="10001"):
     return CommandEvent(
-        "whn token " + command, private=group is None, sender_id=user, group_id=group
+        ("whn " if command.startswith("verify ") else "whn token ") + command,
+        private=group is None, sender_id=user, group_id=group
     )
 
 
@@ -58,7 +59,7 @@ async def apply(app, item):
         assert sent_credential(item).split()[-1] not in text
     else:
         text = await reply(app, item)
-    match = re.search(r"whn token (verify \S+ \S+)", text)
+    match = re.search(r"^whn (verify [A-HJ-NP-Z2-9]{8})$", text, re.M)
     assert match, text
     return match[1]
 
@@ -241,7 +242,7 @@ async def test_official_owner_scope_pending_replacement_and_failed_write(
         guild,
         unsupported,
     ):
-        assert "token verify" not in await reply(whn, item)
+        assert "whn verify" not in await reply(whn, item)
         assert whn.record() == original
     first = await apply(whn, event(move))
     verify = await apply(whn, event(move))

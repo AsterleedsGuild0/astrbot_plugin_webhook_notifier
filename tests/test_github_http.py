@@ -43,7 +43,7 @@ AVATAR = "https://avatars.githubusercontent.com/u/23?v=4"
 
 def event(command, *, bot=BOT, user="person", group=False, role="admin"):
     item = QQOfficialCommandEvent(
-        "whn token " + command,
+        ("whn " if command.startswith("verify ") else "whn token ") + command,
         private=not group,
         sender_id=user,
         raw_data={
@@ -364,9 +364,9 @@ async def test_official_group_verification_and_owner_only_secret(whn):
     request = event("new group current team --provider github --ignore-sender Me")
     (summary,) = await collect(whn.plugin, request)
     secret = sent_credential(request).removeprefix("GitHub Secret: ")
-    assert request.actions == ["result", "send"] and secret not in summary.text
+    assert request.actions == ["send", "send"] and secret not in summary.text
     assert "Me（id:102）" in summary.text and "群验证通过后生效" in summary.text
-    verify = re.search(r"whn token (verify \S+ \S+)", summary.text)[1]
+    verify = re.search(r"whn (verify \S+)", summary.text)[1]
     pending = whn.record("team")
     assert pending.token_hash and not pending.targets
     saved = (whn.path / "webhook_tokens.json").read_text()
@@ -406,7 +406,7 @@ async def test_official_group_verification_and_owner_only_secret(whn):
     await collect(whn.plugin, event("delete team"))
     fresh = event("new group current team --provider github")
     (summary,) = await collect(whn.plugin, fresh)
-    next_verify = re.search(r"whn token (verify \S+ \S+)", summary.text)[1]
+    next_verify = re.search(r"whn (verify \S+)", summary.text)[1]
     await collect(whn.plugin, event(next_verify, group=True, role="owner"))
     assert whn.record("team").path != pending.path
     assert (await whn.post(rotated, name="team"))[0] == 401
@@ -538,7 +538,7 @@ async def test_target_is_checked_after_avatar_before_t2i(whn, monkeypatch, local
         await collect(whn.plugin, event("revoke repo"))
     elif change == "migrate":
         (summary,) = await collect(whn.plugin, event("move repo group current"))
-        verify = re.search(r"whn token (verify \S+ \S+)", summary.text)[1]
+        verify = re.search(r"whn (verify \S+)", summary.text)[1]
         await collect(whn.plugin, event(verify, group=True))
         assert whn.record().targets[0].umo == f"{BOT}:GroupMessage:group-id"
     resume.set()
@@ -939,7 +939,7 @@ async def test_workflow_recovery_does_not_follow_target_change(whn):
     assert await post_run(whn, secret, "failure", "failure") == 202
     await whn.drain()
     (summary,) = await collect(whn.plugin, event("move repo group current"))
-    verify = re.search(r"whn token (verify \S+ \S+)", summary.text)[1]
+    verify = re.search(r"whn (verify \S+)", summary.text)[1]
     await collect(whn.plugin, event(verify, group=True))
     assert whn.record().targets[0].umo == f"{BOT}:GroupMessage:group-id"
     assert await post_run(whn, secret, "success", "success") == 200

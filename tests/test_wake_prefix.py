@@ -153,8 +153,8 @@ async def test_help_html_uses_complete_escaped_commands_and_reads_config_once():
 
     assert isinstance(results[0], MessageChain)
     rendered = HelpHTML(captured["html"])
-    assert "<script>whn token list" in rendered.text
-    assert "<script>whn token delete <名称>" in rendered.text
+    assert "<script>whn list" in rendered.text
+    assert "<script>whn delete <名称>" in rendered.text
     assert "script" not in rendered.tags
     assert context.get_config_calls == [UMO]
 
@@ -172,8 +172,8 @@ async def test_help_text_fallback_keeps_placeholder_and_diagnostic_on_config_err
     results = [item async for item in plugin.status_short(WakeEventStub())]
 
     assert isinstance(results[0], PlainResultStub)
-    assert "<AstrBot唤醒词>whn token list" in results[0].text
-    assert "<AstrBot唤醒词>whn token delete <名称>" in results[0].text
+    assert "<AstrBot唤醒词>whn list" in results[0].text
+    assert "<AstrBot唤醒词>whn delete <名称>" in results[0].text
     assert "无法读取当前会话唤醒词，请检查 AstrBot 配置和插件日志" in results[0].text
     assert context.get_config_calls == [UMO]
 
@@ -194,7 +194,7 @@ async def test_help_html_keeps_placeholder_and_diagnostic_on_config_error():
 
     assert isinstance(results[0], MessageChain)
     rendered = HelpHTML(captured["html"])
-    assert "<AstrBot唤醒词>whn token list" in rendered.text
+    assert "<AstrBot唤醒词>whn list" in rendered.text
     assert "无法读取当前会话唤醒词，请检查 AstrBot 配置和插件日志" in rendered.text
 
 

@@ -1,4 +1,4 @@
-"""聊天命令凭据与 URL 零泄漏契约。"""
+"""聊天命令凭据与私聊地址交付契约。"""
 
 # ruff: noqa: E402
 
@@ -51,6 +51,7 @@ class CommandEvent:
         self._group_id = group_id
         self._admin = admin
         self.sent_chains = []
+        self.direct_summaries = []
         self.actions: list[str] = []
 
     def get_sender_id(self):
@@ -77,7 +78,13 @@ class CommandEvent:
 
     async def send(self, chain):
         self.actions.append("send")
-        self.sent_chains.append(chain)
+        text = chain.chain[0].text
+        if text.startswith(("Bearer Token: ", "GitHub Secret: ")):
+            self.sent_chains.append(chain)
+        else:
+            assert self.session.message_type == "friend"
+            assert not chain.get_use_markdown()
+            self.direct_summaries.append(PlainResult(text).use_t2i(chain.get_use_t2i()))
 
 
 class PlainResult:
@@ -121,7 +128,13 @@ def assert_url_free(text: str) -> None:
 
 
 async def collect(plugin: WebhookNotifierPlugin, event: CommandEvent):
-    return [item async for item in plugin.status_short(event)]
+    start = len(event.direct_summaries)
+    yielded = [item async for item in plugin.status_short(event)]
+    return event.direct_summaries[start:] + yielded
+
+
+def verification_code(text):
+    return re.search(r"^whn verify ([A-HJ-NP-Z2-9]{8})$", text, re.M)[1]
 
 
 def sent_credential(event: CommandEvent) -> str:
@@ -159,7 +172,7 @@ def plugin(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_private_create_yields_summary_then_direct_sends_credential(plugin):
+async def test_private_create_direct_sends_public_url_then_credential(plugin):
     instance, _, data_dir = plugin
     event = CommandEvent("whn token new private work", private=True)
 
@@ -169,15 +182,15 @@ async def test_private_create_yields_summary_then_direct_sends_credential(plugin
     assert messages[0].t2i is False
     summary = messages[0].text
     credential = sent_credential(event)
-    assert event.actions == ["result", "send"]
+    assert event.actions == ["send", "send"]
     assert "名称: work" in summary
     assert "Endpoint Path: u/" in summary
-    assert "Plugin Page" in summary
+    path = instance._registry.get_scoped("aiocqhttp", "10001", "work").path
+    assert f"Webhook URL: https://{CONFIGURED_DOMAIN}/webhook/{path}" in summary
     assert "Bearer Token:" not in summary
     assert re.fullmatch(r"Bearer Token: whn_[A-Za-z0-9_-]+", credential)
     token = credential.removeprefix("Bearer Token: ")
     assert token not in summary
-    assert_url_free(summary)
     assert_url_free(credential)
     persisted = (data_dir / "webhook_tokens.json").read_text(encoding="utf-8")
     assert token not in persisted
@@ -192,15 +205,14 @@ async def test_group_credential_only_delivered_in_private(plugin):
     pending_text = pending_messages[0].text
     assert "Endpoint Path: u/" in pending_text
     assert "Bearer Token:" not in pending_text
-    assert_url_free(pending_text)
+    assert f"https://{CONFIGURED_DOMAIN}/webhook/u/" in pending_text
 
-    request_id = re.search(r"请求 ID: ([^\n]+)", pending_text).group(1)  # type: ignore[union-attr]
-    code = re.search(r"验证码: ([^\n]+)", pending_text).group(1)  # type: ignore[union-attr]
+    code = verification_code(pending_text)
     persisted_pending = (data_dir / "webhook_tokens.json").read_text(encoding="utf-8")
     assert code not in persisted_pending
     assert '"code"' not in persisted_pending
 
-    group_event = CommandEvent(f"whn token verify {request_id} {code}", private=False)
+    group_event = CommandEvent(f"whn verify {code.lower()}", private=False)
     verified = await collect(instance, group_event)
 
     assert len(verified) == 1
@@ -322,8 +334,7 @@ async def test_group_verify_enables_preissued_credential(plugin):
     )
     pending = await collect(instance, pending_event)
     pending_text = pending[0].text
-    request_id = re.search(r"请求 ID: ([^\n]+)", pending_text).group(1)  # type: ignore[union-attr]
-    code = re.search(r"验证码: ([^\n]+)", pending_text).group(1)  # type: ignore[union-attr]
+    code = verification_code(pending_text)
 
     new_token = sent_credential(pending_event).removeprefix("Bearer Token: ")
     registry = instance._registry
@@ -345,6 +356,7 @@ async def test_group_verify_enables_preissued_credential(plugin):
     assert pending_response.status == 403
     assert pending_body["data"]["error"] == "endpoint_disabled"
 
+    request_id = record.pending_request_id
     verify_event = CommandEvent(f"whn token verify {request_id} {code}", private=False)
     verified = await collect(instance, verify_event)
     assert "已生效" in verified[0].text and not verify_event.sent_chains
@@ -384,10 +396,9 @@ async def test_qq_official_create_direct_sends_safe_plain(plugin):
     )
     created = await collect(instance, private)
     pending_text = created[0].text
-    request_id = re.search(r"请求 ID: ([^\n]+)", pending_text).group(1)  # type: ignore[union-attr]
-    code = re.search(r"验证码: ([^\n]+)", pending_text).group(1)  # type: ignore[union-attr]
+    code = verification_code(pending_text)
     group = QQOfficialCommandEvent(
-        f"whn token verify {request_id} {code}",
+        f"whn verify {code}",
         private=False,
         sender_id="unrelated-member-id",
         raw_data={
@@ -402,7 +413,7 @@ async def test_qq_official_create_direct_sends_safe_plain(plugin):
     assert created[0].t2i is False
     summary = created[0].text
     credential = sent_credential(private)
-    assert private.actions == ["result", "send"]
+    assert private.actions == ["send", "send"]
     assert "名称: official-auth" in summary
     assert "Endpoint Path: u/" in summary
     assert "群验证通过后生效" in summary
@@ -411,7 +422,7 @@ async def test_qq_official_create_direct_sends_safe_plain(plugin):
     token = credential.removeprefix("Bearer Token: ")
     persisted = (data_dir / "webhook_tokens.json").read_text(encoding="utf-8")
     assert token not in persisted
-    assert request_id not in persisted
+    assert code not in persisted
     record = instance._registry.get_scoped("qq-bot-a", "c2c-owner", "official-auth")
     assert record is not None
     assert record.targets[0].umo == "qq-bot-a:GroupMessage:production-group-openid"
@@ -424,13 +435,15 @@ async def test_failed_group_delivery_cannot_activate_and_can_be_deleted(plugin):
     calls = []
 
     async def fail_send(chain):
+        if not chain.chain[0].text.startswith("Bearer Token: "):
+            return await CommandEvent.send(private, chain)
         calls.append(chain)
         raise RuntimeError("simulated delivery failure")
 
     private.send = fail_send
     summary, error = await collect(instance, private)
     assert len(calls) == 1 and "token delete delivery-failure" in error.text
-    verify = re.search(r"whn token verify \S+ \S+", summary.text)[0]
+    verify = f"whn verify {verification_code(summary.text)}"
     group = QQOfficialCommandEvent(verify, private=False, raw_data={
         "group_openid": "group", "author": {"member_openid": "member", "member_role": "owner"}
     })

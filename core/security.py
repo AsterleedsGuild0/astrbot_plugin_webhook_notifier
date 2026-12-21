@@ -98,8 +98,8 @@ def verify_token(
 
 
 def generate_verification_code() -> str:
-    """生成 6 位小写十六进制验证码。"""
-    return secrets.token_hex(3)
+    """生成 40 位随机量，避开易混淆的 I、O、0、1。"""
+    return "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
 
 
 def generate_request_id() -> str:

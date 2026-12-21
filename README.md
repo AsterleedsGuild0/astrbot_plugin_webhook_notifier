@@ -74,10 +74,10 @@ git clone https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier.gi
 在与 Bot 的私聊中执行（`<唤醒词>` 默认是 `/`）：
 
 ```text
-<唤醒词>whn token new private demo
+<唤醒词>whn private markdown demo
 ```
 
-省略 `--provider` 时创建 `markdown` Endpoint。成功后聊天返回 `Endpoint Path`，Token 通过独立消息交付；Base URL 从认证后的 **Plugin Page** 复制，三者分别保存。
+私聊允许免唤醒时可直接发 `whn private markdown demo`。保存返回的 `Endpoint Path` 和单独发来的 Token。管理员已配置公开 HTTPS `server.public_base_url` 时，私聊创建摘要会附完整地址；否则从 **Plugin Page** 复制 Base URL。
 
 新建路径为 `u/<UUIDv4>`。请原样复制 `Endpoint Path`，不要按名称拼接 URL。旧地址即使以原名称结尾，改名后也继续使用，不用更新客户端。
 
@@ -152,25 +152,25 @@ Dashboard 管理员可在[插件页新建](#在插件页管理-endpoint) GitHub 
 
 示例中私聊免唤醒，群唤醒词为 `!`。如果你的 Bot 用 `/`，就写成 `/whn …`。**从申请到群验证共 10 分钟**，过期需重新申请。
 
-1. **申请人私聊 Bot**，发送下面的命令。`current` 原样保留，不填群号。保存 Bot 返回的 **Endpoint Path** 和另一条私聊消息里的 **GitHub Secret**。群里只发验证命令，切勿转发 Secret。
+1. **申请人私聊 Bot**，不填群号。保存 **Endpoint Path** 和另一条私聊消息里的 **GitHub Secret**。群里只发验证命令，切勿转发整条摘要或 Secret。
 
    ```text
-   whn token new group current repo --provider github
+   whn group github repo
    ```
 
 2. **群主或管理员在目标群**用 QQ 的 @ 功能选中同一个 Bot，再发送以下命令。把尖括号和里面的文字一起换成上一步收到的值。在哪个群验证，就绑定哪个群。
 
    ```text
-   !whn token verify <请求ID> <验证码>
+   whn verify <短码>
    ```
 
-群验证通过后，刚才收到的 Secret 立即生效。若绑错群，私聊发送 `whn token revoke repo` 停止投递。要复用原名，再执行 `whn token delete repo` 并重新申请，配置时使用新的 Path 和 Secret。
+原生 @ 后也可以发 `!whn verify <短码>`。验证通过后 Secret 立即生效，无需回私聊确认。若绑错群，私聊发送 `whn token revoke repo` 停止投递。要复用原名，再执行 `whn delete repo` 并重新申请，配置时使用新的 Path 和 Secret。
 
-**只想收私聊？** 开启私聊主动通知后，在官方 Bot 单聊发送 `whn token new private repo --provider github`，无需群验证，直接继续下一步。群聊和私聊都要收时，用不同名称分别创建 Endpoint，在 GitHub 分别添加 Webhook。
+**只想收私聊？** 开启私聊主动通知后，在官方 Bot 单聊发送 `whn private github repo`，无需群验证。群聊和私聊都要收时，用不同名称分别创建 Endpoint，在 GitHub 分别添加 Webhook。
 
 ### 3. 在目标仓库添加 Webhook
 
-请 Dashboard 管理员在 [Endpoint 管理](#在插件页管理-endpoint) 中核对 Bot、所有者和目标，复制完整 Webhook URL。如果只看到本机地址，请管理员先[配置公网入口](docs/end-to-end-setup.md#配置-webhook-notifier)。
+使用私聊创建摘要里的完整 Webhook URL，或请 Dashboard 管理员在 [Endpoint 管理](#在插件页管理-endpoint) 中核对 Bot、所有者和目标后复制。如果只看到本机地址，请管理员先[配置公网入口](docs/end-to-end-setup.md#配置-webhook-notifier)。
 
 打开要监控的 GitHub 仓库，进入 **Settings → Webhooks → Add webhook**：
 
@@ -276,24 +276,25 @@ Dashboard 管理员可在[插件页新建](#在插件页管理-endpoint) GitHub 
 
 ## 常用命令
 
-除帮助外，下表命令均在私聊执行，仅管理当前平台中自己的 Endpoint；群申请还需群主／管理员验证。完整流程和管理员命令见[命令参考](docs/command-reference.md)。
+除帮助和群验证外，下表命令均在私聊执行，只管理当前 Bot 下自己的 Endpoint。同名入口互不影响。旧 `whn token …` 命令仍可用；高级参数、在途旧申请和管理员命令见[命令参考](docs/command-reference.md)。
 
 | 场景 | 命令 |
 | --- | --- |
 | 查看帮助 | `<唤醒词>whn help` |
-| 创建私聊 Endpoint | `<唤醒词>whn token new private [名称]` |
-| 申请群聊 Endpoint | `aiocqhttp: <唤醒词>whn token new group <数字群号> [名称]`；`qq_official: <唤醒词>whn token new group current [名称]` |
-| 查看自己的 Endpoint | `<唤醒词>whn token list` |
+| 创建私聊 Endpoint | `<唤醒词>whn private <provider> <名称>` |
+| 申请群聊 Endpoint | QQ 官方：`<唤醒词>whn group <provider> <名称>`；OneBot：`<唤醒词>whn group <provider> <数字群号> <名称>` |
+| 验证新建或迁移 | 群主或管理员在目标群 @ 同一 Bot 发 `whn verify <短码>`；OneBot 必须由申请人本人验证 |
+| 查看自己的 Endpoint | `<唤醒词>whn list` |
 | 向当前绑定会话发送测试通知 | `<唤醒词>whn test <名称>` |
 | [管理 GitHub 忽略名单](docs/command-reference.md#github-忽略名单) | 在原 Bot 单聊发送 `<唤醒词>whn token ignore repo add example-user another-user`；用 `list` 查看用户名和数字 ID |
-| [改名](docs/command-reference.md#改名) | 在原 Bot 私聊发送 `<唤醒词>whn token rename <原名称> <新名称>`，URL 和凭据不变 |
+| [改名](docs/command-reference.md#改名) | 在原 Bot 私聊发送 `<唤醒词>whn rename <原名称> <新名称>`，URL 和凭据不变 |
 | [转群或换群](docs/command-reference.md#迁移-endpoint) | `<唤醒词>whn token move <名称> group current`（OneBot 把 `current` 换成数字群号），目标群验证通过即切换 |
 | 迁回本人私聊 | `<唤醒词>whn token move <名称> private`，URL 和凭据不变 |
 | 轮换 Token 或 GitHub Secret | `<唤醒词>whn token rotate <名称>` |
 | 切换 OMP 卡片主题 | `<唤醒词>whn token theme <名称> <light或dark>` |
-| 暂停或恢复 | 私聊原 Bot 发送 `<唤醒词>whn token pause <名称>` 或 `<唤醒词>whn token resume <名称>`，保留原地址与凭据 |
+| 暂停或恢复 | 私聊原 Bot 发送 `<唤醒词>whn pause <名称>` 或 `<唤醒词>whn resume <名称>`，保留原地址与凭据 |
 | 撤销 Endpoint | `<唤醒词>whn token revoke <名称>`，停用并保留名称和撤销时间 |
-| [永久删除](docs/command-reference.md#永久删除) | 所有者私聊原 Bot 发送 `<唤醒词>whn token delete <名称>`，直接删除并释放名称，无需先撤销，不再确认 |
+| [永久删除](docs/command-reference.md#永久删除) | 所有者私聊原 Bot 发送 `<唤醒词>whn delete <名称>`，直接删除并释放名称，无需先撤销，不再确认 |
 
 ---
 
