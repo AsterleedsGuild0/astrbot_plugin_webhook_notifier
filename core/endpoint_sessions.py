@@ -295,9 +295,11 @@ class SessionDirectory:
             profiles[target] = Session(target, names[target][2] if target in names else name, avatar, number)
         return profiles
 
-    async def recipients(self, targets: set[str]) -> dict[str, Session]:
-        """Enrich saved routes, including cold ones, without enumerating conversations."""
-        return await self._profiles({target: target for target in targets}, include_isolated=True)
+    async def recipients(
+        self, targets: set[str], *, include_isolated: bool = True,
+    ) -> dict[str, Session]:
+        """Only Dashboard administrators may use sender-isolated aliases."""
+        return await self._profiles({target: target for target in targets}, include_isolated=include_isolated)
 
     async def sessions(self, bot: str) -> list[Session]:
         platform = self._platform(bot)

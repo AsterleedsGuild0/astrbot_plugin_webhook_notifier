@@ -12,7 +12,7 @@ from pathlib import Path
 from astrbot.api import logger
 
 from .display import DisplayContext, format_timestamp
-from .endpoint_sessions import Session, SessionDirectory
+from .endpoint_sessions import Session, SessionDirectory, _onebot_target
 from .github_avatar import qq_avatar
 from .github_ignore import ignore_text
 from .models import EndpointRecord, EndpointStatus
@@ -20,7 +20,12 @@ from .omp_layout import _lines as estimate_lines
 from .registry import EndpointRegistry
 from .renderer import render_html_template
 
-_STATES = {"active": "已启用", "pending": "待验证", "paused": "已暂停"}
+_STATES = {
+    "active": "已启用",
+    "pending": "待验证",
+    "paused": "已暂停",
+    "unclaimed": "未领凭据",
+}
 _DELIVERY = {
     "processing": "处理中",
     "queued": "排队中",
@@ -48,6 +53,8 @@ _PROVIDERS = {
 def _state(record: EndpointRecord) -> str:
     if record.status == EndpointStatus.PENDING_VERIFICATION.value:
         return "pending"
+    if not record.token_hash:
+        return "unclaimed"
     return "paused" if record.paused else "active"
 
 
@@ -59,27 +66,30 @@ def _label(value: str) -> str:
     return re.sub(r"[0-9]{5,}", lambda m: "…" + m[0][-4:], value)[:48]
 
 
-def _target(session: Session, alias: str) -> tuple[str, str]:
+def _target(session: Session, alias: str, *, onebot: bool) -> tuple[str, str]:
     profile = session.public()
     kind = {"group": "群聊", "private": "私聊"}.get(profile["kind"], "会话")
     name = _label(profile["name"])
     alias = _label(alias) if alias != "default" else ""
-    identifier = session.group_number or profile["id"]
-    if identifier.isascii() and identifier.isdigit() and len(identifier) > 4:
-        marker = "尾号 " + identifier[-4:] + " · #" + session.key[:4]
-    else:
-        marker = "#" + session.key[:6]
     label = name or alias
-    if label:
-        if alias and alias != label:
-            label += f"（{alias}）"
-        if not name:
-            label += f" · {marker}"
-        elif session.group_number:
-            label += (
-                f" · 尾号 {identifier[-4:]}" if len(identifier) > 4 else f" · {marker}"
-            )
-    return f"{kind} · {label or marker}", (name or alias or kind)[0]
+    if name and alias and name != alias:
+        label += f"（{alias}）"
+    if profile["kind"] == "group" or not name:
+        number = session.group_number or (profile["id"] if onebot else "")
+        marker = "#" + profile["key"][:6]
+        if number.isascii() and number.isdigit() and len(number) > 4:
+            tail = f"尾号 {number[-4:]}"
+            marker = tail if name and session.group_number else f"{tail} · {marker}"
+        label = f"{label} · {marker}" if label else marker
+    return f"{kind} · {label}", (name or alias or kind)[0]
+
+
+def _card_name(name: str, onebot: bool) -> str:
+    # The old OneBot default survives a move, even to a private session.
+    if onebot and re.fullmatch(r"group_[0-9]+", name):
+        digits = name.removeprefix("group_")
+        return "group_…" + (digits[-4:] if len(digits) > 4 else "")
+    return name
 
 
 def _settings(record: EndpointRecord, defaults: dict) -> list[tuple[str, str]]:
@@ -105,6 +115,7 @@ async def query_pages(
     records: list[EndpointRecord],
     *,
     bot: str,
+    onebot: bool,
     command: str,
     detail: bool,
     defaults: dict,
@@ -127,6 +138,8 @@ async def query_pages(
         fields = []
         if detail:
             fields.append(("创建时间", format_timestamp(record.created_at, display)))
+            if state == "unclaimed":
+                fields.append(("领取凭据", f"请私聊执行 {command} token rotate <名称>"))
             fields.extend(_settings(record, defaults))
             result = "暂无投递记录"
             if latest:
@@ -141,9 +154,11 @@ async def query_pages(
                 pending[record.name] = Session(
                     f"{bot}:GroupMessage:{request['target_group_id']}", ""
                 )
+        name = sanitize(record.name)
         rows.append(
             {
-                "name": sanitize(record.name),
+                "name": name,
+                "card_name": _card_name(name, onebot),
                 "provider": _PROVIDERS.get(record.provider)
                 or sanitize(record.provider),
                 "state": state,
@@ -158,22 +173,32 @@ async def query_pages(
     if not detail:
         counts = Counter(row["state"] for row in rows)
         header["summary"] = "    ".join(
-            f"{label} {counts[key]}" for key, label in _STATES.items()
+            f"{label} {counts[key]}"
+            for key, label in _STATES.items()
+            if key != "unclaimed" or counts[key]
         )
         header["hint"] = sanitize(
             f"{command} info <名称>"
             if rows
             else f"还没有入口，试试 {command} private markdown work"
         )
+        if images and any(row["card_name"] != row["name"] for row in rows):
+            header["hint"] += sanitize(f" · 用 {command} list --text 复制完整名称")
 
-    targets = {
-        t.umo
+    # Normalize historical sender_group routes before even the exact alias lookup.
+    routes = {
+        t.umo: _onebot_target(bot, t.umo) if onebot else t.umo
         for record in records
         for t in record.targets
         if t.umo.startswith(bot + ":")
     }
+    targets = {route for route in routes.values() if route}
     try:
-        profiles = await directory.recipients(targets) if targets else {}
+        profiles = (
+            await directory.recipients(targets, include_isolated=False)
+            if targets
+            else {}
+        )
     except Exception as exc:
         logger.warning(f"[WebhookNotifier] 会话资料不可用: {type(exc).__name__}")
         profiles = {}
@@ -181,15 +206,16 @@ async def query_pages(
     for record, row in zip(records, rows, strict=True):
         labels = []
         for target in record.targets:
-            session = profiles.get(target.umo) or Session(target.umo, "")
-            label, initial = _target(session, target.name)
+            route = routes.get(target.umo) or target.umo
+            session = profiles.get(route) or Session(route, "")
+            label, initial = _target(session, target.name, onebot=onebot)
             if not labels:
                 row["initial"] = initial
                 if images and session.avatar:
                     avatars.setdefault(session.avatar, []).append(row)
             labels.append(sanitize(label))
         if record.name in pending:
-            labels.append(_target(pending[record.name], "")[0])
+            labels.append(_target(pending[record.name], "", onebot=onebot)[0])
         row["targets"] = "\n".join(labels) or "群聊 · 验证后绑定"
 
     # One fetch per distinct Dashboard avatar, bounded independently of list size.

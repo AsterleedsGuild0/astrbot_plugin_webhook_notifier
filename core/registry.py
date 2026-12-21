@@ -202,6 +202,14 @@ def _pending_expired(expires_at: str | None, now: datetime) -> bool:
     return expires.tzinfo is None or now > expires
 
 
+def visible_to_owner(record: EndpointRecord) -> bool:
+    """An expired creation is hidden before cleanup; a move never hides the live route."""
+    return record.status in VISIBLE_STATUSES and not (
+        record.status == EndpointStatus.PENDING_VERIFICATION.value
+        and _pending_expired(record.pending_expires_at, datetime.now(timezone.utc))
+    )
+
+
 def _matches_pending(record: EndpointRecord, phase: str) -> bool:
     if phase == AWAITING_MOVE_ADMIN:
         return _can_move(record) and record.pending_code is None
@@ -1230,7 +1238,7 @@ class EndpointRegistry:
         return [
             record
             for record in self.list_by_owner(owner_platform_id, owner_user_id)
-            if record.status in VISIBLE_STATUSES
+            if visible_to_owner(record)
         ]
 
     @staticmethod

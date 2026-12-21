@@ -8,7 +8,11 @@ from unittest.mock import AsyncMock
 import pytest
 from PIL import Image
 from astrbot.api.event import MessageChain
-from astrbot_plugin_webhook_notifier.core import github_avatar
+from astrbot_plugin_webhook_notifier.core import (
+    endpoint_sessions,
+    github_avatar,
+    registry,
+)
 from astrbot_plugin_webhook_notifier.core.endpoint_sessions import Session
 from astrbot_plugin_webhook_notifier.core.models import TargetAlias
 from astrbot_plugin_webhook_notifier.core.registry import (
@@ -294,6 +298,123 @@ async def test_unverified_onebot_group_does_not_lookup_private_profile(cards):
         and "123456789" not in reply.text
     )
     app._sessions.recipients.assert_not_awaited()
+
+
+async def test_expired_creation_hidden_but_move_keeps_live_route(cards, monkeypatch):
+    app, reader, _ = cards
+    reg = app._registry
+    current, _ = create(app, "keep")
+    monkeypatch.setattr(registry, "PENDING_EXPIRY_SECONDS", -1)
+    reg.create_group_pending(BOT, OWNER, "expired", BIND_CURRENT_GROUP, None)
+    reg.move_endpoint(BOT, OWNER, "keep", "qq_official", "current")
+    before = reg.list_by_owner(BOT, OWNER)
+    item = query("info expired")
+    (reply,) = [r async for r in app.status_short(item)]
+    assert "没有" in reply.text and not item.direct_summaries
+    reader.lookup.assert_not_awaited()
+    app.html_render.assert_not_awaited()
+    (listing,) = await images(app, query("list"))
+    (text,) = [r async for r in app.status_short(query("list --text"))]
+    for body in (listing, text.text):
+        assert "我的入口 · 1" in body and "待验证 0" in body and "expired" not in body
+        assert "keep" in body and "尾号 6789" in body
+    item = query("info keep")
+    (detail,) = await images(app, item)
+    assert "尾号 6789" in detail and current.path in item.direct_summaries[0].text
+    assert reg.list_by_owner(BOT, OWNER) == before
+
+
+def onebot(command):
+    item = CommandEvent("whn " + command, private=True)
+    item.chain_result = MessageChain
+    return item
+
+
+async def test_onebot_no_isolated_alias_and_mask_only_legacy_card_name(
+    cards, monkeypatch
+):
+    app, _, _ = cards
+    bot, user = "aiocqhttp", "10001"
+    app.context.get_platform_inst(bot).meta = lambda: SimpleNamespace(name=bot)
+    prefix = f"{bot}:GroupMessage:"
+    number = "123456789"
+    legacy = f"group_{number}"
+    record, _ = create(app, legacy, bot=bot, user=user, target=prefix + number)
+    create(app, "release_20261221", bot=bot, user=user, target=prefix + "555555555")
+    create(
+        app, "group_20261221_dev", bot=bot, user=user, target=prefix + "88888_444444444"
+    )
+    alias = SimpleNamespace(
+        umo=prefix + "88888_" + number, user_alias="其他成员备注", auto_name=""
+    )
+    db = SimpleNamespace(
+        get_umo_aliases=AsyncMock(
+            return_value=[
+                SimpleNamespace(umo=prefix + n, auto_name="同名群", user_alias="")
+                for n in [number, "555555555", "444444444"]
+            ]
+        )
+    )
+    app.context.get_db = lambda: db
+
+    async def isolated(db, groups):
+        yield alias
+
+    monkeypatch.setattr(endpoint_sessions, "_isolated_aliases", isolated)
+    dashboard = await app._sessions.recipients({prefix + number})
+    assert dashboard[prefix + number].name == "其他成员备注"
+    (listing,) = await images(app, onebot("list"))
+    (text,) = [r async for r in app.status_short(onebot("list --text"))]
+    item = onebot("info " + legacy)
+    (detail,) = await images(app, item)
+    for body in (listing, detail, text.text):
+        assert "其他成员备注" not in body and "同名群 · 尾号 6789" in body
+    for body in (listing, detail):
+        assert number not in body and "group_…6789" in body
+    assert "同名群 · 尾号 5555" in listing and "同名群 · 尾号 4444" in listing
+    assert "release_20261221" in listing and "group_20261221_dev" in listing
+    assert all(
+        "88888_" not in route
+        for call in db.get_umo_aliases.await_args_list
+        for route in call.args[0]
+    )
+    assert legacy in text.text and record.path in item.direct_summaries[0].text
+
+
+async def test_official_unmapped_names_use_distinct_stable_route_markers(cards):
+    app, reader, _ = cards
+    reader.lookup.return_value = {}
+    routes = [
+        f"{BOT}:GroupMessage:{identifier}" for identifier in ("123456789", "team_b")
+    ]
+    app.context.get_db = lambda: SimpleNamespace(
+        get_umo_aliases=AsyncMock(
+            return_value=[
+                SimpleNamespace(umo=route, user_alias="测试群", auto_name="")
+                for route in routes
+            ]
+        )
+    )
+    for i, route in enumerate(routes):
+        create(app, f"group_{i}", target=route)
+    (listing,) = await images(app, query("list"))
+    markers = re.findall(r"测试群 · #[0-9a-f]{6}", listing)
+    assert len(set(markers)) == 2 and "尾号" not in listing
+    for i, marker in enumerate(markers):
+        (detail,) = await images(app, query(f"info group_{i}"))
+        assert marker in detail
+
+
+async def test_unclaimed_legacy_is_not_counted_as_enabled(cards):
+    app, _, _ = cards
+    create(app, "legacy")
+    next(iter(app._registry._records.values())).token_hash = ""
+    (listing,) = await images(app, query("list"))
+    (text,) = [r async for r in app.status_short(query("list --text"))]
+    for body in (listing, text.text):
+        assert "已启用 0" in body and "未领凭据 1" in body
+    (detail,) = await images(app, query("info legacy"))
+    assert "未领凭据" in detail and "token rotate" in detail and "已启用" not in detail
 
 
 async def test_untrusted_avatar_and_profile_outage(cards):

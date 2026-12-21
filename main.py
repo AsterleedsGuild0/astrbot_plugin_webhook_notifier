@@ -66,12 +66,12 @@ from .core.registry import (
     BIND_CURRENT_GROUP,
     DASHBOARD_OWNER,
     PREBOUND_GROUP,
-    VISIBLE_STATUSES,
     EndpointRegistry,
     PendingCreationExpired,
     RegistryConflictError,
     RegistryPersistenceError,
     normalize_endpoint_name,
+    visible_to_owner,
 )
 from .core.renderer import (
     render_preview,
@@ -919,7 +919,7 @@ class WebhookNotifierPlugin(Star):
             records = registry.list_visible_by_owner(bot, owner)
         else:
             record = registry.get_scoped(bot, owner, name)
-            if not record or record.status not in VISIBLE_STATUSES:
+            if not record or not visible_to_owner(record):
                 yield self._plain_text_result(event, "此 Bot 下没有您名下的同名入口，请核对名称。")
                 return
             records = [record]
@@ -927,6 +927,7 @@ class WebhookNotifierPlugin(Star):
         pages = await query_pages(
             registry, self._sessions, records, bot=bot, command=commands.short,
             detail=name is not None, images=images, display=self._display_context,
+            onebot=self._get_adapter_kind(event) == "aiocqhttp",
             defaults=(self._server.notification_defaults if self._server else notification_defaults(self.config))
             if name is not None else {},
             sanitize=self._sanitize_chat_text,
@@ -943,7 +944,7 @@ class WebhookNotifierPlugin(Star):
                     continue
             yield self._plain_text_result(event, page_text(page))
 
-        if name is not None:
+        if name is not None and visible_to_owner(records[0]):
             path = records[0].path
             if TOKEN_PLAINTEXT_PATTERN.search(path):
                 yield self._plain_text_result(event, "路径可能包含凭据，请在管理面板中核对。")

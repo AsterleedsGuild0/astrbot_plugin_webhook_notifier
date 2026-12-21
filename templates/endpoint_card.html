@@ -22,7 +22,7 @@ h1 { font-size: 32px; margin: 0; flex: none; }
 .meta { flex: none; text-align: right; font-weight: 600; }
 .status { display: inline-block; margin-top: 4px; border-radius: 10px; padding: 2px 11px; font-size: 19px; }
 .active { background: #daf5e6; color: #116637; }
-.pending { background: #fff0b4; color: #805500; }
+.pending, .unclaimed { background: #fff0b4; color: #805500; }
 .paused { background: #e8e8ed; color: #56565c; }
 .failed { color: #b42530; font-weight: 600; }
 .field { display: grid; grid-template-columns: 122px 1fr; white-space: pre-line; }
@@ -36,7 +36,7 @@ footer { padding-bottom: 4px; }
 {% for row in event.rows %}
 <section class="row">
   <div class="avatar">{% if row.avatar %}<img src="{{ row.avatar }}" alt="">{% else %}{{ row.initial }}{% endif %}</div>
-  <div class="identity"><div class="name">{{ row.name }}</div><div class="target">{{ row.targets }}</div></div>
+  <div class="identity"><div class="name">{{ row.card_name }}</div><div class="target">{{ row.targets }}</div></div>
   <div class="meta">{{ row.provider }}<br><span class="status {{ row.state }}">{{ row.status }}</span>{% if row.failed and not row.fields %}<div class="failed">投递失败</div>{% endif %}</div>
 </section>
 {% for key, value in row.fields %}
