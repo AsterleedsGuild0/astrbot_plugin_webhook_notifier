@@ -116,7 +116,7 @@ enable_private_notifications: false
 - 群申请的私聊发送成功后才保存凭据哈希。未交付时不能验证，所有者可删除后重新申请；已激活记录通过私聊轮换恢复。插件不自动重试，不承诺网络 exactly-once。
 - aiocqhttp 必须由原申请者在预指定群以 owner/admin 身份 verify；QQ 官方允许目标普通群内任一 owner/admin 批准，不要求批准者是 C2C 申请者。
 - 申请后 10 分钟内，向同一 Bot 验证成功即绑定并启用原凭据。群内只回复结果，不主动私聊补发。
-- 所有聊天回复不展示完整 URL、configured domain 或 URL 环境变量赋值；Base URL 只通过认证后的 Plugin Page bridge 展示。
+- 仅私聊创建或申请摘要、所有者私聊 `whn info <名称>` 后单独发送的地址文本可展示完整 Webhook URL，且必须配置可信的公开 HTTPS `server.public_base_url`。否则从认证后的 Plugin Page 复制 Base URL。群验证回复不展示地址。
 - 普通聊天结果中的 `whn_` Token 明文由 sanitizer 隐藏。只有私聊的专用凭据消息允许原样返回。
 
 ### 升级兼容

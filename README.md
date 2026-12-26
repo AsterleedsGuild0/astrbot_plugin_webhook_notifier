@@ -61,6 +61,8 @@ git clone https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier.gi
 
 安装后在 WebUI 加载或重载插件，确认插件列表显示已加载。升级前查看[公共契约](docs/public-contract.md)与[发布说明](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/main/CHANGELOG.md)。
 
+**从 v2.10.0 升级到 v2.11.0**：无需重建入口或更新 OMP、OpenCode 客户端。升级前确认 `server.public_base_url` 可以向入口所有者公开。私聊原 Bot 发 `whn list` 找入口，再发 `whn info <名称>` 查投递结果和地址。图片模式会将会话名称、头像和设置交给 T2I；需要纯文本时可设 `render_mode: text`。已收到请求 ID 和验证码的群申请仍按[原命令](docs/command-reference.md#qq-常用短命令)验证。
+
 ### 2. 配置通知入口
 
 - 进入 **AstrBot WebUI → 插件管理 → Webhook Notifier → 配置**，保持 `enabled: true`。`render_mode` 新安装默认 `html_image`（图片卡片，失败降级纯文本）；未自建 T2I 时图片由 AstrBot 默认的公共渲染服务生成，介意内容外发可改为 `text`。

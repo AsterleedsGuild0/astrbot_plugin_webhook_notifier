@@ -1,5 +1,15 @@
 # 更新日志
 
+## v2.11.0 - 2026-12-27
+
+- #69 在 QQ 私聊里用 `whn private markdown demo` 创建入口，或用 `whn group github repo` 向 QQ 官方 Bot 申请群通知。新建和迁移到群时，群主或管理员在 10 分钟内 @ 同一 Bot 发送 `whn verify <8 位短码>` 即可。OneBot 申请要写明群号，由申请人本人在指定群以群主或管理员身份验证。只转发验证命令，不要转发整条摘要或凭据。
+- #70 忘了入口名？私聊原 Bot 发送 `whn list`，按接收会话找自己的入口，或用 `whn list --text` 复制名称。`whn info <名称>` 显示接收目标、通知设置和最近投递结果，地址另发私聊文本，不会重发 Token 或 Secret。列表用尾号或短标识区分同名群，不会借用其他成员的会话别名。
+
+### 升级须知
+
+- 从 v2.10.0 升级，已有入口地址和凭据不变，无需更新 OMP 或 OpenCode 客户端。旧 `whn token …` 命令仍可用。已收到请求 ID 和验证码的申请，在原有效期内继续用 `whn token verify <请求ID> <验证码>`。详见[命令参考](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/v2.11.0/docs/command-reference.md#qq-常用短命令)。
+- **升级前请核对 `server.public_base_url`**。配置了符合要求的公开 HTTPS 地址时，私聊创建、群申请摘要和详情查询会向入口所有者提供完整 Webhook URL。图片模式下，列表和详情中的会话名称、头像和设置会交给 AstrBot 的 T2I 服务；不希望外发可设 `render_mode: text`。
+
 ## v2.10.0 - 2026-12-21
 
 ### Endpoint 管理
