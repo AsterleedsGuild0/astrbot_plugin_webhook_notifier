@@ -57,9 +57,14 @@
 | Content type | `application/json` |
 | Secret | 只填 `GitHub Secret:` 后的值，不含前缀 |
 | SSL verification | 保持 **Enable SSL verification** |
-| Events | 选择 **Let me select individual events**，按下表勾选，保存前保持 **Active** 勾选 |
+| Events | 推荐选择 **Send me everything.**，由插件筛选要推送的事件 |
 
-只想先试一下？勾选 **Issue comments**，点击 **Add webhook**。以后在 GitHub 编辑这个 Webhook 即可增减事件，不用重建入口。
+保持 **Active** 勾选，点击 **Add webhook**。GitHub 会把所有订阅事件发到你的服务器，插件会跳过不支持的事件和动作。升级后，新增支持的事件也能收到，无需重新配置。
+
+<details>
+<summary>只想收部分通知？展开查看事件对照表</summary>
+
+选择 **Let me select individual events.**，只勾选需要的事件。例如，只看 Issue 和 PR 下的新对话评论，勾选 **Issue comments** 即可。以后直接编辑 GitHub 上的 Webhook，不用重建入口。
 
 | 想收到的通知 | 勾选事件 |
 | --- | --- |
@@ -77,9 +82,11 @@
 | 删除分支或标签 | **Branch or tag deletion** |
 | 提交下的新评论 | **Commit comments** |
 
+</details>
+
 ### 3. 确认收到了什么
 
-保存后 GitHub 会发送 `ping`，群里应收到带仓库名的「已连通」通知。勾选了 **Issue comments** 时，用未被忽略的账号（自己的也行）在已有 Issue 下发一条评论。点「查看评论」应定位到这条评论，「查看议题」则打开整个 Issue。
+保存后 GitHub 会发送 `ping`，目标群或私聊应收到带仓库名的「已连通」通知。若选择了全部事件或勾选了 **Issue comments**，用未被忽略的账号（自己的也行）在已有 Issue 下发一条评论。点「查看评论」应定位到这条评论，「查看议题」则打开整个 Issue。
 
 没收到？打开该 Webhook 的 **Recent Deliveries → Response**：`401` 核对 Secret；`200 skipped` 看 `data.skip_reason`；`202 accepted` 只表示已排队，仍要检查群主动消息和 Bot 权限。详见[订阅与排障](docs/end-to-end-setup.md#github-仓库通知)。
 
