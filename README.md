@@ -108,12 +108,16 @@ JSON
 
 ## 接入 Coding Agent
 
-先私聊 Bot，按接收位置选一条命令。群入口沿用[上面的群验证步骤](#快速开始)，私聊入口需开启私聊主动通知。
+先私聊 Bot，按通知来源和接收位置选一条命令。发到群里还需[完成群验证](#快速开始)；发到私聊需开启私聊主动通知。
 
-| 通知来源 | 发到私聊 | 发到 QQ 官方 Bot 所在群 | 发到 OneBot 所在群 |
-| --- | --- | --- | --- |
-| OMP | `whn private omp my-omp` | `whn group omp my-omp` | `whn group omp <数字群号> my-omp` |
-| OpenCode | `whn private opencode my-oc` | `whn group opencode my-oc` | `whn group opencode <数字群号> my-oc` |
+| 操作 | 命令 | 说明 |
+| --- | --- | --- |
+| OMP 发到私聊 | `whn private omp my-omp` | 两种 Bot 均可 |
+| OMP 发到群聊 | `whn group omp my-omp` | QQ 官方 Bot，在目标群验证 |
+| OMP 发到群聊 | `whn group omp <数字群号> my-omp` | OneBot，先填入目标群号 |
+| OpenCode 发到私聊 | `whn private opencode my-oc` | 两种 Bot 均可 |
+| OpenCode 发到群聊 | `whn group opencode my-oc` | QQ 官方 Bot，在目标群验证 |
+| OpenCode 发到群聊 | `whn group opencode <数字群号> my-oc` | OneBot，先填入目标群号 |
 
 ### Oh My Pi（OMP）
 
@@ -136,18 +140,70 @@ JSON
 
 ## 日常管理
 
-**私聊创建时用的 Bot**，只能管理自己在这个 Bot 下的入口。以下用 `repo` 举例，替换成你的入口名，区分大小写。
+私聊当初创建入口的 Bot，发送下列命令。你只能管理自己在这个 Bot 下创建的入口。把示例中的 `repo` 或 `my-omp` 换成自己的入口名，注意大小写。
 
-| 想做什么 | 私聊命令 |
-| --- | --- |
-| 按接收目标找入口，或复制名称 | `whn list` 或 `whn list --text` |
-| 查看最近投递、配置和地址 | `whn info repo` |
-| 实际发一条测试通知，不经过外部服务 | `whn test repo` |
-| 暂停或恢复，不改地址和凭据 | `whn pause repo`、`whn resume repo` |
-| 忽略自己的 GitHub 动态 | `whn token ignore repo add <GitHub用户名>`，填登录名，不填显示名 |
-| 更名，保留原地址和凭据 | `whn rename repo project` |
-| 重新生成凭据，旧值立即失效 | `whn token rotate repo`，随后同步更新发送端 |
-| 停用并保留记录，或永久删除并释放名称 | `whn token revoke repo` 或 `whn delete repo`，删除不再确认 |
+### 查询与测试
+
+| 操作 | 命令 | 说明 |
+| --- | --- | --- |
+| 查看入口列表 | `whn list` | 按接收目标查找入口 |
+| 查看文本列表 | `whn list --text` | 方便复制入口名 |
+| 查看入口详情 | `whn info repo` | 查看最近投递、配置和地址 |
+| 测试推送 | `whn test repo` | 向接收会话发送一条测试通知，不经过外部服务 |
+
+### 修改入口
+
+| 操作 | 命令 | 说明 |
+| --- | --- | --- |
+| 暂停通知 | `whn pause repo` | 保留地址和凭据 |
+| 恢复通知 | `whn resume repo` | 不补发暂停期间的消息 |
+| 修改名称 | `whn rename repo project` | 将 `repo` 改为 `project`，地址和凭据不变 |
+
+<details>
+<summary>GitHub：忽略自己或其他账号触发的通知</summary>
+
+仅对指定入口生效。将 `octocat` 换成 GitHub 登录名，不是个人资料里的显示名称。
+
+| 操作 | 命令 | 说明 |
+| --- | --- | --- |
+| 忽略账号 | `whn token ignore repo add octocat` | 多个登录名用空格分隔 |
+| 查看忽略名单 | `whn token ignore repo list` | 核对登录名和数字 ID |
+| 取消忽略 | `whn token ignore repo remove octocat` | 恢复该账号后续的通知 |
+
+</details>
+
+<details>
+<summary>OMP：切换卡片主题</summary>
+
+| 操作 | 命令 | 说明 |
+| --- | --- | --- |
+| 切换深色 | `whn token theme my-omp dark` | 仅修改这个入口的 OMP 卡片 |
+| 切换浅色 | `whn token theme my-omp light` | 不影响其他入口 |
+
+</details>
+
+<details>
+<summary>迁移接收目标：换群或迁回私聊</summary>
+
+迁移只能在同一个 Bot 内进行，地址和凭据不变。迁往群聊时，须在 10 分钟内[完成群验证](#快速开始)。验证通过前，通知仍发往原会话。
+
+| 操作 | 命令 | 说明 |
+| --- | --- | --- |
+| 迁到 QQ 官方 Bot 所在群 | `whn token move my-omp group current` | 在新群验证，由验证所在群接收 |
+| 迁到 OneBot 所在群 | `whn token move my-omp group <数字群号>` | 填入新群号，由本人以群主或管理员身份验证 |
+| 迁回本人私聊 | `whn token move my-omp private` | 立即切换，需开启私聊主动通知才能收到消息 |
+
+</details>
+
+### 凭据与删除
+
+| 操作 | 命令 | 说明 |
+| --- | --- | --- |
+| 轮换凭据 | `whn token rotate repo` | 旧凭据立即失效，请同步更新发送端 |
+| 撤销入口 | `whn token revoke repo` | 停用入口，保留记录并占用名称 |
+| 永久删除 | `whn delete repo` | 直接释放名称，**不再确认，无法恢复** |
+
+### 管理员操作
 
 **管理员**可在 Dashboard → Webhook Notifier → Endpoint 管理中按 Bot 和接收目标筛选、查看投递历史、迁移目标、调整 OMP 通知策略。网页创建的入口由 Dashboard 管理，接收人不会自动获得管理权。
 
