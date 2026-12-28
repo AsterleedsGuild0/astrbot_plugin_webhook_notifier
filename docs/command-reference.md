@@ -31,6 +31,7 @@
 | 按目标找入口 | `whn list`、`whn list --text` | `whn token list` 保留原文本格式 |
 | 查设置、最近投递和地址 | `whn info work` | — |
 | 向当前目标实际发送测试通知 | `whn test work` | 不变 |
+| 查看今天或昨天的 OMP 用量 | `whn daily work` 或 `whn daily work yesterday` | 需先[启用采集](omp-daily.md) |
 | 暂停、恢复 | `whn pause work`、`whn resume work` | `whn token pause work`、`whn token resume work` |
 | 改名 | `whn rename work team` | `whn token rename work team` |
 | 永久删除，不再确认 | `whn delete team` | `whn token delete team` |
@@ -58,6 +59,7 @@
 | `<唤醒词>whn token pause <名称>` | 原 Bot 私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 暂停通知和测试，保留凭据和设置 |
 | `<唤醒词>whn token resume <名称>` | 原 Bot 私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 恢复接收新通知，不补发 |
 | `<唤醒词>whn test <名称>` | 仅私聊 | Endpoint 所有者 | `aiocqhttp`、`qq_official` | 向已启用入口绑定的会话发送测试通知；QQ 官方仅限原 Bot 单聊（C2C） |
+| `<唤醒词>whn daily <名称> [today\|yesterday]` | 仅私聊 | OMP 入口所有者 | 原 Bot，QQ 官方仅限 C2C | 默认查询今天的已上报用量，不向目标群发送 |
 | `<唤醒词>whn token ignore <名称> <add\|remove\|list\|clear> [规则 ...]` | 原 Bot 单聊（C2C） | Endpoint owner | 仅 `qq_official` | [管理 GitHub 忽略名单](#github-忽略名单) |
 | `<唤醒词>whn token rename <原名称> <新名称>` | 仅私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 只改管理名称，URL 和凭据不变 |
 | `<唤醒词>whn token rotate <名称>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 生成新 Token，并立即使旧 Token 失效 |

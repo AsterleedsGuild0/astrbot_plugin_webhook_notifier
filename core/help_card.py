@@ -90,6 +90,10 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
                 "description": "查看目标、设置和最近投递。地址单独私聊发送，不要按名称拼接 URL",
             },
             {
+                "syntax": "daily <名称> [today|yesterday]",
+                "description": "查看 OMP 今日用量；加 yesterday 查昨天，需先在设备上启用采集",
+            },
+            {
                 "syntax": "test <名称>",
                 "description": "向已启用入口的当前接收会话发送测试通知，不验证外部 Webhook",
             },

@@ -138,6 +138,7 @@ JSON
 在启动 OMP 的环境中设置 `OMP_SESSION_WEBHOOK_URL`（完整 URL）和 `OMP_SESSION_WEBHOOK_TOKEN`（不含 `Bearer ` 的 Token）。重启 OMP，运行一个超过 15 秒的主任务，检查 QQ 是否收到结果。
 
 - **主动提醒（可选）**：设 `OMP_SESSION_WEBHOOK_ATTENTION=1` 并重启后，根会话可调用 `request_attention` 发待决策提醒；敏感项目建议加 `OMP_SESSION_WEBHOOK_ACTION_CONTENT=strict`。
+- **[用量日报](docs/omp-daily.md)（可选）**：在每台电脑上设置采集任务，指向同一个 OMP 入口。默认每天 09:00 推送昨天的合计和各设备用量。私聊原 Bot 发 `whn daily my-omp` 查今天，发 `whn daily my-omp yesterday` 查昨天。费用为估算值，不是账单。
 - **详细文档**：环境变量、手动安装、费用口径与排障见 [OMP 客户端集成](docs/client-integration.md)。
 
 ### OpenCode

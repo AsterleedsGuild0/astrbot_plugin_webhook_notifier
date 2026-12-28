@@ -29,6 +29,7 @@ _EVENTS = {
     "create", "delete", "release", "workflow_run", "discussion", "discussion_comment",
     "pull_request_review_thread", "commit_comment",
     "pull_request_review_comment", "markdown.message", "omp.session_stop", "omp.run_finished",
+    "omp.daily_report",
     "omp.action_required", "omp.attention_required", "omp.credential_disabled", "opencode.session_idle",
     "opencode.session_error", "opencode.permission_asked", "opencode.question_asked",
 }

@@ -33,6 +33,12 @@
     "min": 0,
     "max": 3600
   },
+  "omp_daily_time": {
+    "description": "OMP 昨日用量推送时间",
+    "type": "string",
+    "hint": "按通知展示时区填写 HH:MM，仅向已上报日报数据的 OMP 入口推送。留空关闭定时推送，仍可私聊查询。",
+    "default": "09:00"
+  },
   "display_timezone": {
     "description": "通知展示时区",
     "type": "string",

@@ -10,7 +10,9 @@ import time
 import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from hashlib import sha256
+from pathlib import Path
 from typing import Any, Awaitable, cast
 from urllib.parse import urlsplit
 
@@ -37,6 +39,7 @@ from .core.help_card import (
     build_help_text,
     render_help_card_html,
 )
+from .core.daily import DailyUsage
 from .core.display import DEFAULT_DISPLAY_TIMEZONE, create_display_context
 from .core.models import (
     CARD_THEMES,
@@ -75,6 +78,7 @@ from .core.registry import (
 )
 from .core.renderer import (
     render_preview,
+    render_text_default,
     trim_viewport_whitespace,
     validate_image_result,
 )
@@ -191,6 +195,7 @@ class WebhookNotifierPlugin(Star):
 
         # 运行时组件（在 initialize 中初始化）
         self._registry: EndpointRegistry | None = None
+        self._daily: DailyUsage | None = None
         self._template_registry: TemplateRegistry | None = None
         self._github_avatars: GitHubAvatarCache | None = None
         self._github_mentions: GitHubMentions | None = None
@@ -222,6 +227,7 @@ class WebhookNotifierPlugin(Star):
             self._init_default_provider_registry()
 
         self._registry = EndpointRegistry(data_dir)
+        self._daily = DailyUsage(Path(data_dir))
         self._registry.expire_stale_pending()
         try:
             self._template_registry = TemplateRegistry(data_dir)
@@ -884,11 +890,27 @@ class WebhookNotifierPlugin(Star):
             return await self._handle_token_command(
                 event, ["new", sub, *target, name, "--provider", parts[1]], commands
             )
-        if sub in {"list", "info"}:
+        if sub in {"list", "info", "daily"}:
             if not self._is_private(event) or event.get_sender_id() == DASHBOARD_OWNER:
                 return "请在原 Bot 私聊中查询自己的入口。"
             if self._get_adapter_kind(event) == "qq_official" and not self._is_qq_c2c(event):
                 return "请在 QQ 官方 Bot 单聊（C2C）中查询，不支持频道私信。"
+            if sub == "daily":
+                if len(parts) not in (2, 3) or (len(parts) == 3 and parts[2] not in {"today", "yesterday"}):
+                    return f"用法: {commands.short} daily <名称> [today|yesterday]"
+                if not self._registry or not self._daily:
+                    return "日报服务尚未就绪。"
+                record = self._registry.get_scoped(event.get_platform_id(), event.get_sender_id(), parts[1])
+                if not record or not visible_to_owner(record) or record.provider != "omp":
+                    return "此 Bot 下没有您名下的同名 OMP 入口。"
+                display = self._display_context
+                day = datetime.now(display.timezone).date()
+                if parts[2:] == ["yesterday"]:
+                    day -= timedelta(days=1)
+                report = await asyncio.to_thread(self._daily.report, record, day, display.timezone_name)
+                if not report:
+                    return f"{day} 暂无用量数据，请检查设备上的 OMP 日报采集任务。"
+                return render_text_default(report, display)
             if sub == "list" and parts[1:] not in ([], ["--text"]):
                 return f"用法: {commands.short} list [--text]"
             if sub == "info" and len(parts) != 2:
@@ -2301,6 +2323,7 @@ class WebhookNotifierPlugin(Star):
                 template_registry=self._template_registry,
                 provider_registry=self._provider_registry,
                 display_context=self._display_context,
+                daily=self._daily,
             )
             await self._server.start()
         except Exception as e:

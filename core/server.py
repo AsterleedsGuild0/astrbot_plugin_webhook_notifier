@@ -3,8 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import inspect
+import sqlite3
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any, Callable, NoReturn
 from weakref import WeakKeyDictionary
 
@@ -12,6 +13,7 @@ from aiohttp import web
 
 from astrbot.api import logger
 
+from .daily import DailyUsage
 from .delivery_status import DeliveryGuard, DeliverySlot, DeliveryStatus
 from .display import DEFAULT_DISPLAY_TIMEZONE, create_display_context
 from .endpoint_probe import sample_event
@@ -141,6 +143,7 @@ class WebhookServer:
         provider_registry: ProviderRegistry | None = None,
         display_context: DisplayContext | None = None,
         idempotency_store: IdempotencyStore | None = None,
+        daily: DailyUsage | None = None,
     ) -> None:
         self._config = config
         self._registry = registry
@@ -164,6 +167,9 @@ class WebhookServer:
             tuple[EndpointRecord, NormalizedEvent, ClaimResult, DeliveryStatus, DeliveryGuard]
         ] = asyncio.Queue(maxsize=GITHUB_QUEUE_CAPACITY)
         self._github_worker: asyncio.Task[None] | None = None
+        self._daily = daily
+        self._daily_worker: asyncio.Task[None] | None = None
+        self._daily_updated = asyncio.Event()
         self._closing = False
         self._app: web.Application | None = None
         self._runner: web.AppRunner | None = None
@@ -200,9 +206,67 @@ class WebhookServer:
             f"http://{self._config.host}:{self._config.port}{base}"
         )
 
+        schedule = self._plugin_config.get("omp_daily_time", "09:00")
+        if self._daily and schedule:
+            try:
+                at = datetime.strptime(str(schedule), "%H:%M").time()
+            except ValueError:
+                logger.warning("[WebhookNotifier] omp_daily_time 格式应为 HH:MM，已停用定时日报")
+            else:
+                self._daily_worker = asyncio.create_task(self._daily_loop(at))
+
+    async def _daily_loop(self, at: time) -> None:
+        while not self._closing:
+            self._daily_updated.clear()
+            now = datetime.now(self._display_context.timezone)
+            due = datetime.combine(now.date(), at, now.tzinfo)
+            if now >= due:
+                try:
+                    await self._send_daily(now, at)
+                except (OSError, sqlite3.Error) as exc:
+                    logger.error(f"[WebhookNotifier] 日报存储不可用: {type(exc).__name__}")
+                due += timedelta(days=1)
+            # 按下一次本地钟点重算等待时间，跨夏令时不能固定睡 24 小时。
+            delay = due.timestamp() - datetime.now(timezone.utc).timestamp()
+            try:
+                await asyncio.wait_for(self._daily_updated.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _send_daily(self, now: datetime, at: time) -> None:
+        daily = self._daily
+        if not daily or now.time() < at or not daily.path.is_file():
+            return
+        day = now.date() - timedelta(days=1)
+        zone = self._display_context.timezone_name
+        records = [
+            record for record in self._registry.list_all_for_admin()
+            if record.provider == "omp" and self._registry.matches_test_snapshot(record)
+        ]
+        for record in await asyncio.to_thread(daily.due_records, records, day, zone):
+            event = await asyncio.to_thread(daily.report, record, day, zone)
+            if self._closing:
+                return
+            if not event or not self._registry.matches_test_snapshot(record):
+                continue
+            if not await asyncio.to_thread(daily.claim, record, day, zone):
+                continue
+            if not self._registry.matches_test_snapshot(record):
+                continue
+            slot = self._registry.delivery_slot(record)
+            try:
+                await self._dispatch_event(event, record, None, f"daily-{day}", slot)
+            except Exception as exc:
+                # 发送可能已被平台受理，不自动重发，也不阻断其他入口。
+                logger.error(f"[WebhookNotifier] 日报投递异常: {type(exc).__name__}")
+
     async def stop(self) -> None:
         """停止 HTTP 服务。"""
         self._closing = True
+        if self._daily_worker:
+            self._daily_worker.cancel()
+            await asyncio.gather(self._daily_worker, return_exceptions=True)
+            self._daily_worker = None
         if self._site:
             await self._site.stop()
             self._site = None
@@ -419,6 +483,24 @@ class WebhookServer:
             if not isinstance(adapter, GitHubProviderAdapter):
                 return self._error_response(500, "provider_unavailable", "GitHub adapter 不可用", request_id)
             return self._accept_github(request, request_id, endpoint, adapter, body_bytes, auth.delivery_slot)
+
+        if endpoint.provider == "omp" and body.get("event") == "omp.daily_usage":
+            if self._daily is None:
+                return self._error_response(503, "daily_unavailable", "日报存储未就绪", request_id)
+            try:
+                await asyncio.to_thread(
+                    self._daily.save, endpoint, body, datetime.now(timezone.utc),
+                    self._display_context.timezone_name,
+                )
+            except ValueError:
+                return self._error_response(
+                    400, "invalid_daily_usage", "请核对日报格式、日期和展示时区", request_id
+                )
+            self._daily_updated.set()
+            return web.json_response({
+                "code": 0, "message": "stored",
+                "data": {"request_id": request_id, "event": "omp.daily_usage", "provider": "omp"},
+            })
 
         # 8. 通过 adapter 解析并标准化事件
         request_time = datetime.now(timezone.utc).isoformat()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -15,9 +16,36 @@ from .test_command_security import (
 from .test_github_http import event
 from astrbot_plugin_webhook_notifier import main
 from astrbot_plugin_webhook_notifier.core import registry
+from astrbot_plugin_webhook_notifier.core.daily import DailyUsage
 from astrbot_plugin_webhook_notifier.core.security import hash_token
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_daily_query_private_owner_and_date(plugin):
+    app, _, root = plugin
+    app._daily = DailyUsage(root)
+    record, _ = app._registry.create_private_endpoint("first", "person", "work", "first:FriendMessage:person", provider="omp")
+
+    async def query(args, **kwargs):
+        item = event("", **({"bot": "first", "user": "person"} | kwargs))
+        item.message_str = "whn daily " + args
+        (reply,) = await collect(app, item)
+        return reply.text
+
+    assert "暂无" in await query("work")
+    now = datetime.now(app._display_context.timezone)
+    yesterday = now.date() - timedelta(days=1)
+    app._daily.save(record, {
+        "event": "omp.daily_usage", "version": 1, "device": "Desktop", "timezone": "Asia/Shanghai",
+        "observedAt": now.isoformat(), "latestAt": now.isoformat(),
+        "days": [{"day": yesterday.isoformat(), "requests": 2, "totalTokens": 12, "costUsd": None}],
+    }, now, "Asia/Shanghai")
+    assert "Desktop" in await query("work yesterday")
+    assert now.date().isoformat() in await query("work")
+    assert "用法" in await query("work tomorrow")
+    for scope in ({"user": "other"}, {"bot": "second"}, {"group": True}):
+        assert "Desktop" not in await query("work yesterday", **scope)
 
 
 async def test_same_name_management_and_exact_arguments(plugin):

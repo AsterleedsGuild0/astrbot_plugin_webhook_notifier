@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import asyncio
 from collections.abc import Sequence
+from datetime import datetime, time, timedelta, timezone
 
 import pytest
 from astrbot.api.star import Context
 
+from core.daily import DailyUsage
 from core.idempotency import IdempotencyStore
 from core.models import EndpointRecord, NormalizedEvent, ServerConfig, TargetAlias
 from core.omp import OmpProviderAdapter
@@ -1804,6 +1806,60 @@ class _AuthRequest:
 
     async def read(self) -> bytes:
         return self._body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["text", "html_image"])
+async def test_daily_authenticated_collection_and_once_after_reload(tmp_path, mode):
+    registry = EndpointRegistry(tmp_path)
+    record, token = registry.create_private_endpoint("bot", "owner", "work", "bot:FriendMessage:owner", provider="omp")
+    sender = FakeSender()
+    rendered = []
+
+    async def unavailable(template, data, **kwargs):
+        rendered.append(data["rendered_html"])
+        raise RuntimeError("T2I offline")
+
+    def server():
+        return WebhookServer(
+            ServerConfig(), registry, sender, html_render=unavailable,
+            provider_registry=_make_provider_registry(), daily=DailyUsage(tmp_path),
+            plugin_config={"render_mode": mode, "display_timezone": "UTC", "fallback_to_text": True},
+        )
+
+    srv = server()
+    now = datetime.now(timezone.utc)
+    yesterday = (now.date() - timedelta(days=1)).isoformat()
+    body = {
+        "event": "omp.daily_usage", "version": 1, "device": "Laptop", "timezone": "UTC",
+        "observedAt": now.isoformat(), "latestAt": now.isoformat(),
+        "days": [{"day": yesterday, "requests": 4, "totalTokens": 9876, "costUsd": 1.25}],
+    }
+
+    async def post(secret, **changes):
+        request = _AuthRequest(f"/webhook/{record.path}", secret, json.dumps(body | changes).encode())
+        return await srv._process_request(request, "daily-test")
+
+    assert (await post("invalid")).status == 401
+    assert (await post(token, timezone="Asia/Tokyo")).status == 400
+    assert not srv._daily.path.exists()
+    receipt = await post(token)
+    assert receipt.status == 200 and json.loads(receipt.body)["message"] == "stored"
+    at = time(9)
+    due = now.replace(hour=9, minute=0, second=0)
+    await srv._send_daily(due - timedelta(minutes=1), at)
+    registry.set_paused("bot", "owner", "work", paused=True)
+    await srv._send_daily(due, at)
+    assert not sender.sent_texts and not rendered
+    registry.set_paused("bot", "owner", "work", paused=False)
+    await srv._send_daily(due, at)
+    await server()._send_daily(due, at)
+    (text,) = sender.sent_texts
+    assert yesterday in text and "Laptop" in text and "9,876 Token" in text
+    if mode == "html_image":
+        assert "Laptop" in rendered[0] and yesterday in rendered[0]
+    else:
+        assert not rendered
 
 
 def _make_auth_request(path: str, token: str) -> _AuthRequest:
