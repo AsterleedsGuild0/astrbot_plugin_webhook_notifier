@@ -67,7 +67,8 @@ it.skipIf(process.platform === "win32")("主会话最终结束才在后台刷新
       if ((await jobs[0])[0] !== 0) throw Error("report failed");
       console.log(process.env.TZ);
     `);
-    const child = Bun.spawn([process.execPath, driver], { cwd:f.home, stdin:"ignore", stdout:"pipe", stderr:"pipe",
+    // The isolated probe has no OMP host modules; never resolve optional imports over the network.
+    const child = Bun.spawn([process.execPath, "--no-install", driver], { cwd:f.home, stdin:"ignore", stdout:"pipe", stderr:"pipe",
       env:{ ...f.env, PATH:[f.home,dirname(process.execPath)].join(delimiter), OMP_SESSION_WEBHOOK_URL:`http://127.0.0.1:${server.port}/`, OMP_SESSION_WEBHOOK_TOKEN:"PRIVATE" } });
     expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
     expect((await new Response(child.stdout).text()).trim()).toBe("UTC");
