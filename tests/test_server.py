@@ -1858,6 +1858,7 @@ async def test_daily_authenticated_collection_and_once_after_reload(tmp_path, mo
     assert yesterday in text and "Laptop" in text and "9,876 Token" in text
     if mode == "html_image":
         assert "Laptop" in rendered[0] and yesterday in rendered[0]
+        assert "单次请求均耗" in rendered[0] and "9,876" in rendered[0]
     else:
         assert not rendered
 

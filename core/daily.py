@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .daily_card import DailyReport
 from .delivery_status import history_path
 from .display import DEFAULT_DISPLAY_TIMEZONE
 from .models import EndpointRecord, NormalizedEvent
@@ -189,8 +190,24 @@ def _report(record: EndpointRecord, day: date, zone: ZoneInfo, week: dict, devic
     current = week[day.isoformat()]
     previous = week[(day - timedelta(days=1)).isoformat()]
     missing = devices.keys() - current.keys()
-    provisional = any(pending(row) for row in current.values())
-    summary = _usage(*_total(current)) if current else "当日暂无数据"
+    totals = []
+    trend = []
+    for key, rows in week.items():
+        req, tokens, cost = _total(rows) if rows else (None, None, None)
+        partial = len(rows) < len(devices)
+        unsettled = any(pending(row) for row in rows.values())
+        totals.append(dict(date=key, requests=req, tokens=tokens, cost=cost,
+                           partial=partial, pending=unsettled))
+        value = _usage(req, tokens, cost) if rows else "无数据"
+        if rows and partial:
+            value += " · 部分设备缺报"
+        if unsettled:
+            value += " · 未结算"
+        trend.append(f"{key[5:]}  {value}")
+    yesterday, today = totals[-2:]
+    req, tokens, cost = today["requests"], today["tokens"], today["cost"]
+    provisional = today["pending"]
+    summary = _usage(req, tokens, cost) if current else "当日暂无数据"
     if current and missing:
         summary = "已报小计：" + summary
     if provisional:
@@ -204,15 +221,15 @@ def _report(record: EndpointRecord, day: date, zone: ZoneInfo, week: dict, devic
         field("缺报设备", "、".join(sorted(missing)) + "（不计为零）")
     comparison = "缺少可比数据"
     if current and not missing and previous.keys() == current.keys():
-        req, tokens, cost = _total(current)
-        old_req, old_tokens, old_cost = _total(previous)
+        old_req, old_tokens, old_cost = yesterday["requests"], yesterday["tokens"], yesterday["cost"]
         delta = "费用未知"
         if cost is not None and old_cost is not None:
             delta = ("+" if cost >= old_cost else "−") + _money(abs(cost - old_cost))
         comparison = f"请求 {req - old_req:+,} 次 · Token {tokens - old_tokens:+,} · {delta}"
-        if provisional or any(pending(row) for row in previous.values()):
+        if provisional or yesterday["pending"]:
             comparison += "（含未结算数据）"
     field("较前一天", comparison)
+    details = []
     for device in sorted(devices):
         row = devices[device]
         observed = local(row["observed"]).strftime("%m-%d %H:%M")
@@ -221,17 +238,17 @@ def _report(record: EndpointRecord, day: date, zone: ZoneInfo, week: dict, devic
         if device not in missing and pending(row):
             value += "（未结算）"
         field("设备", f"{device} · {value}\n采样 {observed} · 最近入库消息 {latest}")
-    trend = []
-    for key, rows in week.items():
-        value = _usage(*_total(rows)) if rows else "无数据"
-        if rows and len(rows) < len(devices):
-            value += " · 部分设备缺报"
-        if any(pending(row) for row in rows.values()):
-            value += " · 未结算"
-        trend.append(f"{key[5:]}  {value}")
+        details.append({
+            "name": device, "requests": row["requests"] if device in current else None,
+            "tokens": row["tokens"] if device in current else None,
+            "cost": row["cost"] if device in current else None,
+            "state": "缺报" if device in missing else "未结算" if pending(row) else "",
+            "observed": observed, "latest": latest,
+        })
     field("近七天趋势", "\n".join(trend))
     field("统计口径", f"{zone.key} · 仅含已索引消息 · OMP 估算费用，非实际扣费")
-    return NormalizedEvent(
+    return DailyReport(
+        week=totals, devices=details, zone=zone.key, show_caption=False,
         provider="omp", event="omp.daily_report", source={"name": record.name, "url": None},
         title=f"OMP 用量日报 · {day.isoformat()}", status="warning" if missing else "info",
         summary=summary, fields=fields, emitted_at=max(row["observed"] for row in devices.values()),

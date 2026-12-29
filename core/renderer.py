@@ -22,6 +22,8 @@ from .display import (
     format_duration_ms,
     format_timestamp,
 )
+from .daily_card import DailyReport, daily_card_view
+from .daily_template import DAILY_TEMPLATE
 from .github import GitHubEvent
 from .github_card import github_card_template, github_card_view
 from .markdown import render_markdown_html, render_markdown_text
@@ -4838,6 +4840,8 @@ def render_html_data(
         data["github"] = github_card_view(event, display_context)
         if not event.emitted_at:
             data["received_at"] = format_timestamp(event.received_at, display_context)
+    if isinstance(event, DailyReport):
+        data["daily"] = daily_card_view(event)
     data["theme"] = theme
     timeline_view = (
         prepared_timeline.view
@@ -4871,7 +4875,10 @@ def render_html(
         jinja2.exceptions.TemplateError: 模板渲染失败。
     """
     if template_str is None:
-        template_str = github_card_template() if isinstance(event, GitHubEvent) else DEFAULT_HTML_TEMPLATE
+        if isinstance(event, DailyReport):
+            template_str = DAILY_TEMPLATE
+        else:
+            template_str = github_card_template() if isinstance(event, GitHubEvent) else DEFAULT_HTML_TEMPLATE
 
     context = render_html_data(event, display_context)
     return render_html_template(template_str, context["event"])

@@ -14,6 +14,8 @@ from aiohttp import web
 from astrbot.api import logger
 
 from .daily import DailyUsage
+from .daily_card import DailyReport
+from .daily_template import DAILY_TEMPLATE
 from .delivery_status import DeliveryGuard, DeliverySlot, DeliveryStatus
 from .display import DEFAULT_DISPLAY_TIMEZONE, create_display_context
 from .endpoint_probe import sample_event
@@ -1423,7 +1425,8 @@ class WebhookServer:
             )["event"]
             builtin_omp = event.provider == "omp" and template.id == BUILT_IN_ID
             builtin_markdown = event.provider == "markdown" and template.id == BUILT_IN_ID
-            pages = main_pages(event_data, template.canvas_width) if builtin_omp else [event_data]
+            daily = builtin_omp and isinstance(event, DailyReport)
+            pages = main_pages(event_data, template.canvas_width) if builtin_omp and not daily else [event_data]
         except Exception as exc:
             _raise_render_failure("template_render_failed", "HTML 模板渲染失败", exc)
         render_options = self._get_render_options()
@@ -1452,7 +1455,7 @@ class WebhookServer:
         images = []
         for page in pages:
             try:
-                html = render_html_template(template.content, page)
+                html = render_html_template(DAILY_TEMPLATE if daily else template.content, page)
             except Exception as exc:
                 _raise_render_failure("template_render_failed", "HTML 模板渲染失败", exc)
             images.append(await self._capture_main(html, template, request_id, render_options, umo))
