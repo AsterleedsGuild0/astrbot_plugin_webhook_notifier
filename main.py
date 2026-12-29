@@ -179,7 +179,7 @@ class _QQGroupInteraction(filter.CustomFilter):
     "astrbot_plugin_webhook_notifier",
     "AsterleedsGuild0",
     "接收外部 Webhook 事件并推送到指定 AstrBot 会话",
-    "v2.11.0",
+    "v2.12.0",
 )
 class WebhookNotifierPlugin(Star):
     """接收 Webhook 事件并安全投递到 AstrBot 会话。"""
