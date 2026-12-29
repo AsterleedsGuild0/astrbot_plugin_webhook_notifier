@@ -42,6 +42,7 @@ OMP 自带 Bun/TypeScript 运行能力，客户端包没有运行依赖，不需
 | --- | --- |
 | `package.json` | `omp.extensions` 声明唯一入口 `./index.ts`；`version` 与插件版本一致 |
 | `index.ts` | 订阅公开事件，判定运行收束与待处理交互，按需注册主动提醒工具，组装 V2 事件 |
+| `daily.ts` | 可选的[日报采集器](omp-daily.md)，启用后由扩展在主会话运行结束时调用；需在 PATH 中提供 `bun` 和 `omp` |
 | `transport.ts` | 读取环境变量配置；有界队列、并发、重试和 HTTP／业务结果分类 |
 | `state.ts` | 运行、交互与会话绑定状态，最终状态映射，子代理父子关联 |
 | `timeline.ts` | 根运行收束时的子代理观察段与用户等待区间 |
@@ -189,6 +190,8 @@ export OMP_SESSION_WEBHOOK_TIMEOUT_MS='30000'
 | `OMP_SESSION_WEBHOOK_TOKEN` | `ONEBOT_WEBHOOK_TOKEN` | 创建 Endpoint 时单独返回的 Bearer Token；本插件鉴权必需 |
 | `OMP_SESSION_WEBHOOK_TIMEOUT_MS` | `ONEBOT_WEBHOOK_TIMEOUT_MS` | 100–30000 的整数毫秒，默认 30000 |
 | `OMP_SESSION_WEBHOOK_INSTANCE` | 无 | 显式实例别名，清洗控制字符并限制 96 字符 |
+| `OMP_SESSION_WEBHOOK_DAILY` | 无 | `1` 开启[运行结束时上报用量](omp-daily.md)，需填写唯一设备名 `OMP_SESSION_WEBHOOK_INSTANCE`（1–32 个汉字、字母、数字或 `._-`） |
+| `OMP_SESSION_WEBHOOK_DAILY_TIMEZONE` | `Asia/Shanghai` | 统计时区，与插件展示时区一致 |
 | `OMP_SESSION_WEBHOOK_ATTENTION` | 无 | 仅设为 `1` 且已配置有效的 Endpoint URL 与 Token 时，注册根会话主动提醒工具 `request_attention`。默认不注册 |
 | `OMP_SESSION_WEBHOOK_ACTION_CONTENT` | 无 | `summary`（默认）可发送 ask 题干与选项、计划标题、审批工具名、主动提醒的摘要和待决事项；`strict` 不发这些内容。无法识别的取值按 `strict` 处理并记录 `action_content_invalid` |
 

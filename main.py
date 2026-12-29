@@ -909,7 +909,7 @@ class WebhookNotifierPlugin(Star):
                     day -= timedelta(days=1)
                 report = await asyncio.to_thread(self._daily.report, record, day, display.timezone_name)
                 if not report:
-                    return f"{day} 暂无用量数据，请检查设备上的 OMP 日报采集任务。"
+                    return f"{day} 暂无用量数据，请检查 OMP 扩展是否已启用日报上报并完成过一次运行。"
                 return render_text_default(report, display)
             if sub == "list" and parts[1:] not in ([], ["--text"]):
                 return f"用法: {commands.short} list [--text]"

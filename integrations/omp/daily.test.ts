@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 
 function fixture() {
   const home = mkdtempSync(join(tmpdir(), "omp-daily-"));
@@ -24,6 +24,56 @@ function fixture() {
     [Symbol.dispose]() { db.close(); rmSync(home, { recursive: true, force: true }); },
   };
 }
+
+it.skipIf(process.platform === "win32")("主会话最终结束才在后台刷新并上报，保留普通通知和宿主时区", async () => {
+  using f = fixture();
+  const events: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const { event, days } = await req.json();
+    events.push(event);
+    if (event === "omp.daily_usage") expect(days[0].totalTokens).toBe(25);
+    return Response.json({ code: 0, message: event === "omp.daily_usage" ? "stored" : "ok", data: { event, delivered: true } });
+  } });
+  try {
+    f.db.run("INSERT INTO messages VALUES(?, 25, 0.5, 0, 'PRIVATE')", [Date.now()]);
+    writeFileSync(join(f.home, "omp"), '#!/bin/sh\n[ "$1 $2" = "stats --json" ] && [ -z "$OMP_SESSION_WEBHOOK_TOKEN" ]\n', { mode: 0o700 });
+    const driver = join(f.home, "probe.ts");
+    writeFileSync(driver, `
+      import { mock } from "bun:test";
+      import { spawn } from "node:child_process";
+      import { once } from "node:events";
+      const jobs = [];
+      const start = spawn;
+      mock.module("node:child_process", () => ({spawn(...args) {
+        const job = start(...args);
+        jobs.push(once(job, "close"));
+        return job;
+      }}));
+      // Load the extension only after installing the child-process observer.
+      const {default: register} = await import(${JSON.stringify(join(import.meta.dir, "index.ts"))});
+      function session(kind) {
+        const handlers = new Map();
+        register({on:(name, handler)=>handlers.set(name,handler), logger:{warn(){}}, getThinkingLevel:()=>"high"});
+        const ctx = {agent:{kind,id:kind,depth:kind==="sub"?1:0},cwd:"/tmp",model:{provider:"test",id:"test"},
+          sessionManager:{getSessionId:()=>kind,getSessionName:()=>kind,getCwd:()=>"/tmp"},getAsyncJobSnapshot:()=>({running:[],recent:[]})};
+        return (type,extra={})=>handlers.get(type)({type,messages:[{role:"assistant",stopReason:"stop"}],...extra},ctx);
+      }
+      const main=session("main"), child=session("sub");
+      main("agent_start"); child("agent_start"); child("agent_end");
+      main("agent_end",{willContinue:true});
+      if (jobs.length) throw Error("premature report");
+      main("agent_start"); main("agent_end"); main("agent_end");
+      if (jobs.length !== 1) throw Error("expected one report");
+      if ((await jobs[0])[0] !== 0) throw Error("report failed");
+      console.log(process.env.TZ);
+    `);
+    const child = Bun.spawn([process.execPath, driver], { cwd:f.home, stdin:"ignore", stdout:"pipe", stderr:"pipe",
+      env:{ ...f.env, PATH:[f.home,dirname(process.execPath)].join(delimiter), OMP_SESSION_WEBHOOK_URL:`http://127.0.0.1:${server.port}/`, OMP_SESSION_WEBHOOK_TOKEN:"PRIVATE" } });
+    expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
+    expect((await new Response(child.stdout).text()).trim()).toBe("UTC");
+    expect(events.sort()).toEqual(["omp.daily_usage", "omp.run_finished"]);
+  } finally { server.stop(true); }
+});
 
 it("上海午夜分日，含子代理，缺日报空缺、部分未定价整日未知，试跑不需要凭据", async () => {
   using f = fixture();

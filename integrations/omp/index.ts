@@ -2,13 +2,16 @@
  * OMP 公开事件观察器和可选的主动提醒工具。只发 V2；不读取会话正文或凭据文件。
  * 本文件负责事件订阅与运行收束判定；配置／传输、状态、时间线和清洗分别在同目录模块中。
  */
+import { spawn } from "node:child_process";
+import { homedir } from "node:os";
 import { basename } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, ExtensionEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import { anonymous, askDetail, attentionDetail, ref, text, validAttention } from "./sanitize.ts";
 import { MAX_COST_USD, assistant, context, costDelta, directCost, errorCategory, goal, lastAssistant, recordSpeed, speedFields, todo, usage, usageDelta, type Goal } from "./signals.ts";
 import { MAX_INTERACTIONS, MAX_SESSIONS, TTL, alertedProviders, bindings, linkRuns, snapshotJobs, type Binding, type Interaction, type Run, type Span } from "./state.ts";
 import { timelines } from "./timeline.ts";
-import { configuration, enqueue, schedulePump, type Log } from "./transport.ts";
+import { configuration, enqueue, schedulePump, type Config, type Log } from "./transport.ts";
 import type { Cycle, Envelope, InteractionDetail, Kind, Reason, Resolution, Signals, Status } from "./wire.ts";
 
 export type { Envelope } from "./wire.ts";
@@ -16,6 +19,40 @@ export type { Envelope } from "./wire.ts";
 const MAX_ALERTED_PROVIDERS = 64;
 // 会话可能长时间持续运行；容量用尽时保留已有键的去重语义，不驱逐旧事项。
 const MAX_ATTENTION_KEYS = 8192;
+
+// 采集器在独立进程刷新索引和切换时区，不能改变宿主 TZ 或阻塞普通通知。
+function dailyReporter(config: Config, log: Log) {
+  const device = process.env.OMP_SESSION_WEBHOOK_INSTANCE?.trim();
+  const zone = process.env.OMP_SESSION_WEBHOOK_DAILY_TIMEZONE;
+  if (!device || !/^[a-zA-Z0-9._\-\u4e00-\u9fff]{1,32}$/.test(device)) {
+    log("daily_device_invalid");
+    return;
+  }
+  let running = false;
+  let pending = false;
+  function report(): void {
+    if (running) { pending = true; return; }
+    try {
+      const script = fileURLToPath(new URL("./daily.ts", import.meta.url));
+      const job = spawn("bun", [script, "--refresh"], {
+        cwd: homedir(), windowsHide: true, stdio: "ignore",
+        env: {
+          ...process.env, OMP_SESSION_WEBHOOK_DAILY: "1", OMP_SESSION_WEBHOOK_INSTANCE: device,
+          OMP_SESSION_WEBHOOK_DAILY_TIMEZONE: zone, OMP_SESSION_WEBHOOK_URL: config.url,
+          OMP_SESSION_WEBHOOK_TOKEN: config.token, OMP_SESSION_WEBHOOK_TIMEOUT_MS: String(config.timeout),
+        },
+      });
+      running = true;
+      job.once("error", () => log("daily_start_failed"));
+      job.once("close", code => {
+        running = false;
+        if (code !== 0 && job.pid) log("daily_report_failed");
+        if (pending) { pending = false; report(); }
+      });
+    } catch { log("daily_start_failed"); }
+  }
+  return report;
+}
 
 /** 只读查询可能在会话收尾时抛错；失败按取不到处理。 */
 function read<T>(query: () => T): T | undefined {
@@ -35,6 +72,8 @@ export default (pi: ExtensionAPI): void => {
     try { pi.logger.warn("OMP webhook", { category, ...(id ? { ref: id } : {}), ...(status === undefined ? {} : { status }), ...(attempt ? { attempt } : {}) }); } catch { /* 日志故障不能传入 OMP。 */ }
   };
   const config = configuration(log);
+  const reportDaily = config && process.env.OMP_SESSION_WEBHOOK_DAILY?.trim() === "1"
+    ? dailyReporter(config, log) : undefined;
   function observe<K extends ExtensionEvent["type"]>(name: K, handler: (event: Extract<ExtensionEvent, { type: K }>, ctx: ExtensionContext) => void): void {
     // ExtensionAPI.on 是逐事件 overload；包装器不返回任何控制值。
     pi.on(name as never, ((event: Extract<ExtensionEvent, { type: K }>, ctx: ExtensionContext) => {
@@ -197,6 +236,7 @@ export default (pi: ExtensionAPI): void => {
     run.closed = true;
     // 常规子代理收束由主通知汇总；异常仍独立提醒，便于在 root 缺失时发现问题。
     if (!silent && (run.session.scope !== "subagent" || status !== "completed")) notify(run, status, undefined, binding.goal);
+    if (!silent && !reason && run.session.scope === "root") reportDaily?.();
   }
   function get(ctx: ExtensionContext): Binding | undefined {
     const now = Math.floor(performance.now());

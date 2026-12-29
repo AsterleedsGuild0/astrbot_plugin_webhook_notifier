@@ -7,6 +7,7 @@ import { hasHtmlForm } from "./sanitize.ts";
 type Event = Record<string, unknown>;
 type Handler = (event: Event, context: ExtensionContext) => unknown;
 const envKeys = ["OMP_SESSION_WEBHOOK_URL", "ONEBOT_WEBHOOK_URL", "OMP_SESSION_WEBHOOK_TOKEN", "ONEBOT_WEBHOOK_TOKEN", "OMP_SESSION_WEBHOOK_TIMEOUT_MS", "ONEBOT_WEBHOOK_TIMEOUT_MS", "OMP_SESSION_WEBHOOK_INSTANCE", "OMP_SESSION_WEBHOOK_ACTION_CONTENT", "OMP_SESSION_WEBHOOK_ATTENTION"];
+envKeys.push("OMP_SESSION_WEBHOOK_DAILY", "OMP_SESSION_WEBHOOK_DAILY_TIMEZONE");
 const saved = new Map<string, string | undefined>();
 const SENTINEL = "PRIVATE_SENTINEL";
 let now: number;

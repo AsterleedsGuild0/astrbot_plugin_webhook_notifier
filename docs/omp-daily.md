@@ -4,26 +4,27 @@
 
 内置日报卡片跟随入口的浅色或深色主题。上方显示报告日用量和相对前一天的变化，下方展示七日趋势。多台设备共用入口时会列出各自用量。只有七天数据齐全且已结算时才显示七日均值和排名。费用是估算值，不代表实际扣款。图片渲染失败时，启用文本降级的入口会收到文字日报。
 
-## 先在一台设备上试跑
+## 开启扩展上报
 
-用平时运行 OMP 的账号，在插件仓库根目录执行下面的命令。需要 Bun（示例使用 1.3.14）和本机 OMP 的 `~/.omp/stats.db`。也可以单独复制 `integrations/omp/daily.ts` 到设备上运行。
+使用 v2.12.0 或更新的服务端，安装[含自动上报功能的 OMP 扩展](client-integration.md)。如果原来用 v2.12.0 的独立脚本，请先更新整个扩展目录并移除旧的 cron 或 LaunchAgent。无需更换入口或凭据。
+
+在启动 OMP 的环境中确认 `bun` 和 `omp` 都在 `PATH` 中，保留原有 Webhook URL 和 Token，再设置：
 
 ```bash
 export OMP_SESSION_WEBHOOK_DAILY=1
 export OMP_SESSION_WEBHOOK_INSTANCE=Mac
 export OMP_SESSION_WEBHOOK_DAILY_TIMEZONE=Asia/Shanghai
-bun integrations/omp/daily.ts --dry-run
 ```
 
-`--dry-run` 不需要入口凭据，也不向入口提交数据。它在本机打印将要发送的 JSON，包括设备名、时区、采样时间 `observedAt`、最近一条已索引消息的时间 `latestAt` 和每天的汇总。两个时间戳以 UTC 表示，日期按指定时区划分。试跑输出含用量，分享前请脱敏。
+重新启动 OMP。每次主会话运行结束后，扩展在后台刷新统计并上报。子代理结束、等待后台工作和中途续跑不重复触发。上次上报还在运行时，后续触发合并为一次补报。上报失败不影响普通通知。
 
-- `OMP_SESSION_WEBHOOK_DAILY` 必须明确设为 `1`。只设变量不会启动定时任务。
-- `OMP_SESSION_WEBHOOK_INSTANCE` 是日报识别设备的依据。用 1–32 个汉字、英文字母、数字或 `._-`，不要写路径、账号或密钥。同一入口下每台设备取不同的固定名字。重名会互相覆盖，改名会被当作新设备。不要把同一份同步的统计库用两个名字重复上报。
-- `OMP_SESSION_WEBHOOK_DAILY_TIMEZONE` 默认 `Asia/Shanghai`，应与服务端 `display_timezone` 一致。不要用设备的本地时区猜测日期。
+- 每台电脑使用不同的固定设备名，限 1–32 个汉字、英文字母、数字或 `._-`。沿用之前的设备名可延续历史。不要用不同名称重复上报同一份统计库。
+- 时区默认 `Asia/Shanghai`，必须与插件的 `display_timezone` 一致。
+- **没有运行就没有新快照。** 如果午夜后到推送前没有完成过运行，昨天的用量可能标为未结算。下次运行会补报，已发送的日报不重发。
 
-### 索引是否够新？
+## 可选：在本机检查统计索引
 
-默认只读本机统计库。`latestAt` 是消息时间，不是同步成功时间；长时间没有请求也会让这个时间显得很早。如果刚跑完的请求还没入库，可以显式刷新后再试：
+在插件仓库根目录执行 `bun integrations/omp/daily.ts --dry-run`，只读本机统计库并输出每日汇总，不发送请求。`latestAt` 是消息时间，不是同步成功时间。如果刚跑完的请求还没入库，可以像扩展一样先刷新索引：
 
 ```bash
 bun integrations/omp/daily.ts --refresh --dry-run
@@ -43,17 +44,9 @@ bun integrations/omp/daily.ts
 
 每天的请求数包含错误请求；Token 按 `total_tokens` 求和。费用按 OMP 的美元估算值求和，不是实际账单。当天有未定价请求时，费用为未知，不能当成免费。普通通知的降噪规则不影响这些统计。上报正文不含会话内容、项目路径或凭据，Token 只用于请求头鉴权。
 
-## 采集和推送分开定时
+## 设置推送时间
 
-**设备负责上报。** 例如在每台设备上用 `crontab -e` 添加下面一行，每小时第 10 分钟上报一次。把 Bun 和脚本换成实际绝对路径。示例中的环境文件由当前用户维护，仅自己可读写（权限 `600`），内容为上面各变量的 `export` 语句，不要提交到仓库。
-
-```cron
-10 * * * * . "$HOME/.config/omp-daily.env" && /absolute/path/to/bun /absolute/path/to/daily.ts
-```
-
-如果设备没有其他索引同步任务，可在命令末尾加 `--refresh`，并在环境文件中设置包含 `omp` 的 `PATH`。休眠或关机期间不会采集。希望早上看到完整的昨日用量，应让每台设备在统计时区午夜之后、推送之前至少成功上报一次。
-
-**服务端负责推送。** 在插件配置中把 `omp_daily_time` 设为 `HH:MM`（默认 `09:00`），按 `display_timezone` 推送昨天的日报。设为空字符串只关闭定时推送，不会停掉设备上的采集。入口所有者也可以私聊创建该入口的原 Bot 查询，把 `demo` 换成入口名：
+在插件配置中把 `omp_daily_time` 设为 `HH:MM`（默认 `09:00`），按 `display_timezone` 推送昨天的日报。设为空字符串只关闭定时推送，不会停掉设备上的采集。入口所有者也可以私聊创建该入口的原 Bot 查询，把 `demo` 换成入口名：
 
 ```text
 whn daily demo
@@ -69,12 +62,13 @@ whn daily demo yesterday
 
 ## 停用和排错
 
-要停止上报，移除设备定时任务并取消 `OMP_SESSION_WEBHOOK_DAILY`。如果还要停止推送，将服务端 `omp_daily_time` 清空。无需卸载普通通知扩展。
+要停止上报，取消 `OMP_SESSION_WEBHOOK_DAILY` 并重新启动 OMP。如果还要停止推送，将服务端 `omp_daily_time` 清空。无需卸载普通通知扩展。
 
 | 提示 | 排查方法 |
 | --- | --- |
-| `daily_disabled`、`device_invalid`、`timezone_invalid` | 检查定时任务实际加载的开关、设备名和时区，而不是交互式终端里的变量。 |
+| `daily_start_failed`、`daily_report_failed` | 检查 OMP 进程能否找到 Bun 和完整扩展目录。手动运行上面的命令查看具体失败原因。 |
+| `daily_disabled`、`daily_device_invalid`、`device_invalid`、`timezone_invalid` | 检查启动 OMP 时的开关、设备名和时区。 |
 | `stats_unavailable`、`no_indexed_data` | 检查运行账号、主目录、统计库权限和 OMP 版本。前者表示无法读取有效汇总，后者表示八天内没有已索引记录；两者都不提交。 |
-| `refresh_failed` | 检查定时任务的 `PATH` 和 OMP 是否能正常同步。不要将完整统计输出贴到聊天或 Issue。 |
+| `refresh_failed` | 检查 OMP 进程的 `PATH` 和统计索引是否能正常同步。不要将完整统计输出贴到聊天或 Issue。 |
 | `configuration_invalid`、`http_…` | 检查 URL、Token、入口类型和状态、时区及服务端版本。使用最终地址，采集器不跟随重定向。 |
 | `transport_unknown`、`not_stored` | 没有拿到明确的入库确认。检查网络、超时和服务端日志，再重新上报；不要公开完整 URL 或凭据。 |

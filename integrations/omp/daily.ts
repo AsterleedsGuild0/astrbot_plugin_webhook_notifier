@@ -1,4 +1,4 @@
-/** 独立 Bun 命令；不注册 OMP 事件，也不从单次通知累计用量。 */
+/** 主会话收束后由扩展在后台启动；也支持手动试跑。 */
 import { Database } from "bun:sqlite";
 import { homedir } from "node:os";
 import { join } from "node:path";
