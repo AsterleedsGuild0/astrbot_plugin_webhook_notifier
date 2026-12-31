@@ -417,7 +417,10 @@ def test_reload_expires_only_undelivered_creations(tmp_path, provider, state):
     registry = EndpointRegistry(tmp_path)
     scope = ("bot", "owner", "old")
     mode, target = (PREBOUND_GROUP, "123") if state == "onebot" else (BIND_CURRENT_GROUP, None)
-    old, request, code, _ = registry.create_group_pending(*scope, mode, target, provider=provider)
+    adapter = "aiocqhttp" if provider == "github" and state == "onebot" else "qq_official"
+    old, request, code, _ = registry.create_group_pending(
+        *scope, mode, target, provider=provider, github_adapter=adapter,
+    )
     ready, ready_id, _ = delivered_group(registry, "bot", "owner", "ready", "123")
     active, token = registry.create_private_endpoint("bot", "owner", "active", "bot:FriendMessage:owner")
     registry.move_endpoint("bot", "owner", "active", "aiocqhttp", "456")
@@ -438,6 +441,31 @@ def test_reload_expires_only_undelivered_creations(tmp_path, provider, state):
         assert saved.authenticate_delivery(active.path, f"Bearer {token}").authorized
     assert saved.verify_group_endpoint("bot", request, code, None, "room", "owner")[0] == "error"
     assert not saved.authenticate_delivery(old.path, None).authorized
+
+
+@pytest.mark.parametrize("delivered", [False, True])
+def test_legacy_github_prebound_only_expires_if_undelivered(tmp_path, delivered):
+    registry = EndpointRegistry(tmp_path)
+    scope = ("bot", "owner", "old")
+    active, token = registry.create_private_endpoint("bot", "owner", "live", "bot:FriendMessage:owner")
+    registry.create_group_pending(*scope, BIND_CURRENT_GROUP, None, provider="github")
+    path = tmp_path / "webhook_tokens.json"
+    raw = json.loads(path.read_text())
+    assert raw["version"] == 3
+    info, = raw["pending"].values()
+    info.update(group_binding_mode=PREBOUND_GROUP, target_group_id="123")
+    if delivered:
+        record = next(r for r in raw["records"].values() if r["name"] == "old")
+        record["token_hash"] = active.token_hash
+    path.write_text(json.dumps(raw))
+    if delivered:
+        with pytest.raises(RegistryLoadError, match="群验证方式"):
+            EndpointRegistry(tmp_path)
+        return
+    upgraded = EndpointRegistry(tmp_path)
+    assert upgraded.get_scoped(*scope).status == "expired"
+    assert not json.loads(path.read_text())["pending"]
+    assert upgraded.authenticate_delivery(active.path, f"Bearer {token}").authorized
 
 
 class ActionFailed(Exception):

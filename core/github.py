@@ -60,6 +60,8 @@ class GitHubEvent(NormalizedEvent):
     workflow_key: bytes | None = None
     commit_count: int | None = None
     shown_commits: int = 0
+    onebot: bool = False
+    is_probe: bool = False
 
 
 class GitHubSkip(Exception):

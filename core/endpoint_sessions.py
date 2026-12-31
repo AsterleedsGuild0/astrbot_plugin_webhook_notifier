@@ -114,7 +114,7 @@ def _c2c_avatar(platform, event) -> str:
 class SessionDirectory:
     def __init__(self, context):
         self.context = context
-        self._observed: dict[str, tuple[str, dict[str, Session]]] = {}
+        self._observed: dict[str, tuple[tuple[str, str], dict[str, Session]]] = {}
 
     def remember(self, event) -> None:
         """Remember OneBot sessions and verified QQ C2C metadata for this adapter only."""
@@ -136,8 +136,9 @@ class SessionDirectory:
             if target != f"{bot}:FriendMessage:{event.get_sender_id()}":
                 return
             name = event.get_sender_name()
-        if bot not in self._observed or self._observed[bot][0] != platform.client_self_id:
-            self._observed[bot] = platform.client_self_id, {}
+        identity = (platform.meta().name, platform.client_self_id)
+        if bot not in self._observed or self._observed[bot][0] != identity:
+            self._observed[bot] = identity, {}
         contacts = self._observed[bot][1]
         previous = contacts.get(target)
         avatar = _c2c_avatar(platform, event) if platform.meta().name == "qq_official" else ""
@@ -147,7 +148,7 @@ class SessionDirectory:
 
     def _contacts(self, platform, bot: str) -> dict[str, Session]:
         cached = self._observed.get(bot)
-        return cached[1] if cached and cached[0] == platform.client_self_id else {}
+        return cached[1] if cached and cached[0] == (platform.meta().name, platform.client_self_id) else {}
 
     def bots(self) -> dict[str, str]:
         return {meta.id: meta.name for platform in self.context.platform_manager.platform_insts
@@ -308,16 +309,14 @@ class SessionDirectory:
             raise SessionError("Bot 已切换，请重新选择会话。")
         return sorted(profiles.values(), key=lambda s: (not s.name, s.name, s.umo))
 
-    async def resolve(self, bot: str, provider: str, key: str) -> str:
+    async def resolve(self, bot: str, provider: str, key: str) -> tuple[str, str]:
         platform = self._platform(bot)
-        official = platform.meta().name == "qq_official"
-        if provider == "github" and not official:
-            raise SessionError("GitHub 通知仅支持 QQ 官方 Bot（WebSocket）。")
+        adapter = platform.meta().name
         # Resolve again on write, without querying display names or sorting the directory.
         routes = await self._routes(platform, bot)
         for umo in set(routes.values()):
             if Session(umo, "").key == key:
-                if official and ambiguous_official_group(provider, umo):
+                if adapter == "qq_official" and ambiguous_official_group(provider, umo):
                     raise SessionError("当前 QQ 官方适配器无法按此群标识安全投递该 Provider。")
-                return umo
+                return umo, adapter
         raise SessionError("会话不属于当前 Bot 或已不可用，请刷新会话后重新选择。")

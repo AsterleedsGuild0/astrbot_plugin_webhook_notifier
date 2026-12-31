@@ -28,6 +28,7 @@
 | 私聊创建 | `whn private markdown work` | `whn token new private work --provider markdown` |
 | QQ 官方 Bot 单聊申请群通知 | `whn group github repo` | `whn token new group current repo --provider github` |
 | OneBot 私聊申请群通知 | `whn group omp <数字群号> work` | `whn token new group <数字群号> work --provider omp` |
+| OneBot 申请 GitHub 群通知 | `whn group github <数字群号> repo` | `whn token new group <数字群号> repo --provider github` |
 | 按目标找入口 | `whn list`、`whn list --text` | `whn token list` 保留原文本格式 |
 | 查设置、最近投递和地址 | `whn info work` | — |
 | 向当前目标实际发送测试通知 | `whn test work` | 不变 |
@@ -48,8 +49,8 @@
 | `<唤醒词>webhook_notifier` | 私聊、群聊 | 所有人 | `aiocqhttp`、`qq_official` | 查看完整状态 |
 | `<唤醒词>whn status` | 私聊、群聊 | 所有人 | `aiocqhttp`、`qq_official` | 查看状态 |
 | `<唤醒词>whn help` | 私聊、群聊 | 所有人 | `aiocqhttp`、`qq_official` | 查看图片或纯文本帮助 |
-| `<唤醒词>whn token new private [名称] [--provider <provider>] [--theme <主题>] [--ignore-sender <账号>]` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 绑定当前私聊；GitHub 仅限 QQ 官方 Bot 单聊（C2C），不支持频道私信 |
-| `<唤醒词>whn token new group <数字群号> [名称] [--provider <omp|opencode|markdown>] [--theme <light|dark>]` | 仅私聊 | 当前用户 | 仅 `aiocqhttp` | 发起预绑定数字群号的群验证 |
+| `<唤醒词>whn token new private [名称] [--provider <provider>] [--theme <主题>] [--ignore-sender <账号>]` | 仅私聊 | 当前用户 | `aiocqhttp`、`qq_official` | 绑定当前私聊；QQ 官方 Bot 仅限单聊（C2C），不支持频道私信 |
+| `<唤醒词>whn token new group <数字群号> [名称] [--provider <provider>] [--theme <主题>] [--ignore-sender <账号>]` | 仅私聊 | 当前用户 | 仅 `aiocqhttp` | 发起预绑定数字群号的群验证 |
 | `<唤醒词>whn token new group current [名称] [--provider <provider>] [--theme <主题>] [--ignore-sender <账号>]` | 仅单聊（C2C） | 当前用户 | 仅 `qq_official` | 发起“验证时绑定当前群”的群验证，不支持频道私信 |
 | `<唤醒词>whn token move <名称> group <数字群号>` | 仅私聊 | Endpoint owner | 仅 `aiocqhttp` | 申请迁往指定群 |
 | `<唤醒词>whn token move <名称> group current` | 仅单聊（C2C） | Endpoint owner | 仅 `qq_official` | 申请迁往执行验证的普通群 |
@@ -60,10 +61,10 @@
 | `<唤醒词>whn token resume <名称>` | 原 Bot 私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 恢复接收新通知，不补发 |
 | `<唤醒词>whn test <名称>` | 仅私聊 | Endpoint 所有者 | `aiocqhttp`、`qq_official` | 向已启用入口绑定的会话发送测试通知；QQ 官方仅限原 Bot 单聊（C2C） |
 | `<唤醒词>whn daily <名称> [today\|yesterday]` | 仅私聊 | OMP 入口所有者 | 原 Bot，QQ 官方仅限 C2C | 默认查询今天的已上报用量，不向目标群发送 |
-| `<唤醒词>whn token ignore <名称> <add\|remove\|list\|clear> [规则 ...]` | 原 Bot 单聊（C2C） | Endpoint owner | 仅 `qq_official` | [管理 GitHub 忽略名单](#github-忽略名单) |
+| `<唤醒词>whn token ignore <名称> <add\|remove\|list\|clear> [规则 ...]` | 原 Bot 私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | [管理 GitHub 忽略名单](#github-忽略名单) |
 | `<唤醒词>whn token rename <原名称> <新名称>` | 仅私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 只改管理名称，URL 和凭据不变 |
 | `<唤醒词>whn token rotate <名称>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 生成新 Token，并立即使旧 Token 失效 |
-| `<唤醒词>whn token theme <名称> <light|dark>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 切换 OMP Endpoint 的通知卡片主题 |
+| `<唤醒词>whn token theme <名称> <light|dark>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 切换 OMP 或 OneBot GitHub 入口的通知卡片主题 |
 | `<唤醒词>whn token revoke <名称>` | 仅私聊 | Endpoint owner | `aiocqhttp`、`qq_official` | 软撤销并保留审计记录 |
 | `<唤醒词>whn token delete <名称>` | 仅私聊（QQ 官方限 C2C） | Endpoint owner | `aiocqhttp`、`qq_official` | 直接永久删除并释放名称，不再确认 |
 | `<唤醒词>whn admin token list` | 仅私聊 | 全局超级管理员 | `aiocqhttp`、`qq_official` | 查看 managed Endpoint 的最小管理元数据 |
@@ -96,7 +97,7 @@
 ```
 
 - 运行时支持集合以 `ProviderRegistry` 为权威；当前注册 `github`、`markdown`、`omp` 与 `opencode`。后三者使用 Bearer Token。
-- `github` 仅限 QQ 官方 Bot（WebSocket）。`new private` 和 `new group current` 都必须在 Bot 单聊（C2C）中发起；频道私信不能创建 Endpoint 或发起待验证申请。私聊申请时，凭据单独显示为 `GitHub Secret: <SECRET>`。普通群还需 `bot_state` 接口白名单；私聊主动通知需开启 `enable_private_notifications`。
+- `github` 支持 OneBot 和 QQ 官方 Bot（WebSocket）。私聊发起申请，OneBot 用 `new group <数字群号>`，官方 Bot 在单聊（C2C）用 `new group current`，不支持频道私信。凭据单独显示为 `GitHub Secret: <SECRET>`。官方 Bot 的普通群还需 `bot_state` 接口白名单；私聊主动通知需开启 `enable_private_notifications`。
 - 创建 GitHub Endpoint 时可重复加 `--ignore-sender`，每次填一个用户名或 `id:数字`。与 [`token ignore add`](#github-忽略名单) 一样，用户名会先解析为数字 ID；查询失败时不创建 Endpoint 或群验证申请。事件、按钮、私仓隐私和投递限制见[GitHub 配置](end-to-end-setup.md#github-仓库通知)。
 - 自 `v2.0.0` 起，未提供 `--provider` 时默认 `markdown`。成功创建私聊 Endpoint 或两种平台的群待验证申请后，公开说明会提醒默认 `markdown`、`event=markdown.message`，以及 OMP/OpenCode 需显式 `--provider`；该提醒不进入独立 Token 消息，创建失败也不会提示成功。历史 `v1.3.0` 的默认行为不同，迁移边界见[公共契约](public-contract.md)。
 - 只要出现 `--provider`，就必须紧跟一个独立的非 flag 值；不支持的值、缺值、重复指定、`--provider=value` 或值以 `--` 开头都会明确拒绝，不会静默回退到默认值。
@@ -111,7 +112,7 @@
 
 ## GitHub 忽略名单
 
-在创建 Endpoint 的 QQ 官方 Bot 单聊中操作。只有所有者能管理已激活的 GitHub Endpoint。私聊和群各有一个 Endpoint 时，分别设置。改名单不需要重建 Webhook，URL、Secret 和接收会话不变。
+在创建 Endpoint 的 Bot 私聊中操作，QQ 官方仅限 C2C。只有所有者能管理已激活的 GitHub Endpoint。私聊和群各有一个 Endpoint 时，分别设置。改名单不需要重建 Webhook，URL、Secret 和接收会话不变。
 
 用户名是 GitHub 主页地址中 `github.com/` 后面的 `login`，不是可重名的显示名 `name`。不要带 `@`。添加时，插件通过 [GitHub 公开用户接口](https://docs.github.com/en/rest/users/users#get-a-user) 查询用户名，保存数字 ID 和当时的登录名，不需要 GitHub Token。每批最多查询 10 个不同的用户名，不区分大小写。
 
@@ -136,10 +137,11 @@
 
 ## 卡片主题
 
-OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。创建时指定：
+OMP 和 OneBot GitHub 入口可以选择浅色（`light`）或深色（`dark`）通知卡片。创建时指定：
 
 ```text
 <唤醒词>whn token new private <名称> --provider omp --theme dark
+<唤醒词>whn token new group <数字群号> <名称> --provider github --theme dark
 ```
 
 创建后切换：
@@ -151,10 +153,10 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 
 - 主题按 Endpoint 保存，没有全局主题配置。不写 `--theme` 时为 `light`；`v2.3.0` 之前创建的 Endpoint 没有主题字段，按 `light` 处理，无需迁移。
 - 只有 `light` 和 `dark` 两个值，按原样小写书写。图片是静态的，不提供跟随接收端系统主题的 `auto`。
-- 只开放给 `provider=omp` 的 Endpoint：OpenCode、Markdown Endpoint 使用 `--theme`（包括 `--theme light`）或 `token theme` 都会被拒绝，不写入 Registry。`--theme` 的书写规则与 `--provider` 相同：缺值、重复、`--theme=dark` 或以 `--` 开头的值都会拒绝。
-- `token theme` 只能由 owner 在私聊中对 `active` 或 `pending_verification` 的 Endpoint 执行；其他平台或其他 owner 的同名记录按不存在处理。非法取值、非 OMP、终态记录均拒绝且不修改 Registry。切换不影响 Token、Path 与目标。
-- 主题同时作用于主卡和时间线附图；纯文本模式与文本降级不受影响。自定义模板通过 `event.theme` 读取主题，是否提供深色由模板自行决定，见 [HTML 模板变量](template-variables.md)。
-- `token list` 对 OMP Endpoint 显示“卡片主题”；状态命令显示 active OMP Endpoint 按主题的数量，不显示具体 Endpoint。
+- QQ 官方 GitHub、OpenCode、Markdown 入口使用 `--theme`（包括 `--theme light`）或 `token theme` 都会被拒绝，不写入 Registry。`--theme` 的书写规则与 `--provider` 相同：缺值、重复、`--theme=dark` 或以 `--` 开头的值都会拒绝。
+- `token theme` 只能由 owner 在私聊中对 `active` 或 `pending_verification` 的 Endpoint 执行；其他平台或其他 owner 的同名记录按不存在处理。非法取值、不支持主题的入口和终态记录均拒绝且不修改 Registry。切换不影响 Token、Path 与目标。
+- OneBot GitHub 使用内置卡片。OMP 主题同时作用于主卡和时间线附图；纯文本模式与文本降级不受影响。自定义模板通过 `event.theme` 读取主题，是否提供深色由模板自行决定，见 [HTML 模板变量](template-variables.md)。
+- `token list` 对支持主题的入口显示“卡片主题”；状态命令显示 active OMP Endpoint 按主题的数量，不显示具体 Endpoint。
 
 ---
 
@@ -272,7 +274,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 
 验证前、验证失败或申请过期时，仍绑定原会话。验证通过后，新通知只发往新群。迁回本人私聊只需私聊发送 `<唤醒词>whn token move omp private`，立即生效，不能指定其他人。同一 Endpoint 再次迁移或撤销后，旧验证命令失效。迁移不会恢复已暂停的通知。
 
-迁移不改变主动消息权限。未开启 `enable_private_notifications` 时，迁回私聊后通知会跳过。GitHub 仍只支持 QQ 官方 Bot WebSocket，群投递仍需 `bot_state` 接口权限；转群前请确认群成员可以查看仓库内容。
+迁移不改变主动消息权限。未开启 `enable_private_notifications` 时，迁回私聊后通知会跳过。GitHub 只允许同一 Bot 内迁移，QQ 官方群投递仍需 `bot_state` 接口权限；转群前请确认群成员可以查看仓库内容。
 
 ---
 
@@ -344,7 +346,7 @@ OMP Endpoint 可以选择浅色（`light`）或深色（`dark`）通知卡片。
 <唤醒词>whn token theme <ENDPOINT_NAME> <light|dark>
 ```
 
-仅适用于 OMP Endpoint，规则见[卡片主题](#卡片主题)。
+仅适用于 OMP 和 OneBot GitHub 入口，规则见[卡片主题](#卡片主题)。
 
 ### 撤销
 

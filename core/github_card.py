@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from .display import default_display_context, parse_aware_timestamp
 from .github import GitHubEvent
+from .github_comment import comment_text
 from .models import DisplayContext
 
 
@@ -15,6 +17,77 @@ from .models import DisplayContext
 def github_card_template() -> str:
     path = Path(__file__).resolve().parents[1] / "templates" / "github_card.html"
     return path.read_text(encoding="utf-8")
+
+
+_REVIEW_HEADLINES = {
+    "approved": "PR 审查通过",
+    "changes_requested": "PR 要求修改",
+    "commented": "PR 审查意见",
+}
+
+
+def _onebot_headline(event: GitHubEvent, headline: str) -> str:
+    if event.event == "workflow_run" and event.action == "timed_out":
+        return "CI 超时"
+    if event.event == "pull_request_review":
+        return _REVIEW_HEADLINES.get(event.action, headline)
+    return headline
+
+
+def _short_name(value: str) -> str:
+    name = " ".join(value.split())
+    return name if len(name) <= 48 else name[:47] + "…"
+
+
+def github_onebot_caption(event: GitHubEvent) -> str:
+    """OneBot 消息首行；链接和真正的群提及由投递层单独构造。"""
+    if event.is_probe:
+        return "测试通知 · GitHub 议题示例"
+    headline = _onebot_headline(event, _headline(event)[0])
+    if event.event == "workflow_run":
+        return f"{_short_name(event.subject)} {headline.removeprefix('CI ')}"
+    if event.event == "push":
+        return f"{_short_name(event.branch)} 推送了 {event.commit_count} 条提交"
+    if event.event == "release":
+        return f"{headline} {_short_name(event.tag)}"
+    if event.event in ("create", "delete"):
+        return f"{headline} {_short_name(event.summary)}"
+    if event.event == "commit_comment":
+        return f"提交 {event.summary} 有新评论"
+    if not event.number:
+        return headline
+    target = f"{event.subject} #{event.number}"
+    if event.event in ("issue_comment", "discussion_comment"):
+        return f"{target} 有新评论"
+    if event.event == "pull_request_review_comment":
+        return f"{target} 有新文件评论" if event.file_comment else f"{target} 有新代码评论"
+    if event.event == "pull_request_review_thread":
+        return f"{target} {headline}"
+    if event.event == "pull_request_review" and event.action not in _REVIEW_HEADLINES:
+        return f"{target} 有新审查"
+    if event.action in ("opened", "created"):
+        return f"新建 {target}"
+    if event.action == "reopened":
+        return f"{target} 已重新打开"
+    return f"{target} {headline.removeprefix(event.subject).lstrip()}"
+
+
+def _comment_parts(event: GitHubEvent) -> list[tuple[str, bool]]:
+    """只展示当前评论的短文本；不把 Markdown、图片或提及解释为消息组件。"""
+    body = re.sub(r"<!--.*?(?:-->|\Z)", "", event.comment_body[:4096], flags=re.S)
+    text = " ".join(comment_text(body, plain=True, truncate=False).split())
+    if len(text) > 240:
+        text = text[:239].rstrip() + "…"
+    parts = []
+    start = 0
+    for match in re.finditer(r"(?<![a-z0-9_@/\\])@([a-z0-9_-]+)", text, re.I | re.ASCII):
+        if match[1].lower() in event.mention_logins:
+            parts.append((text[start:match.start()], False))
+            parts.append((match[0], True))
+            start = match.end()
+    if start < len(text):
+        parts.append((text[start:], False))
+    return parts
 
 
 def _headline(event: GitHubEvent) -> tuple[str, str, str]:
@@ -104,7 +177,15 @@ def github_card_view(
         }.get(event.close_reason, event.close_reason)
     else:
         detail = event.excerpt
+    if event.onebot:
+        headline = _onebot_headline(event, headline)
+        if event.event == "pull_request_review":
+            detail = ""
+        elif event.event == "release" and detail:
+            detail = event.tag
     return {
+        "onebot": event.onebot,
+        "comment": _comment_parts(event) if event.onebot and event.comment_body else (),
         "headline": headline,
         "tone": tone,
         "icon": icon,

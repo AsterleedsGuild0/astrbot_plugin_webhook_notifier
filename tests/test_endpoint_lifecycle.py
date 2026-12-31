@@ -355,6 +355,39 @@ def onebot_sessions(whn, monkeypatch):
     return platform, db, umos
 
 
+async def test_onebot_github_dashboard_create_move_and_adapter_replacement(whn, page, onebot_sessions):
+    platform, _, umos = onebot_sessions
+    bot = platform.meta().id
+    umos.update({f"{bot}:GroupMessage:10001_222", f"{bot}:FriendMessage:10001"})
+    choices = await keys(page, bot)
+    params = dict(bot=bot, provider="github", name="repo", theme="dark", ignored=["me"], target=choices["222"])
+    await page("create", **params, github_adapter="qq_official", status=409)
+    await page("create", bot=bot, provider="github", target=choices["222"], status=409)
+    assert not (await page())["endpoints"]
+    created = await page("create", **params, github_adapter="aiocqhttp")
+    row, = created["endpoints"]
+    assert row["github_adapter"] == "aiocqhttp" and row["targets"][0]["id"] == "222"
+    assert row["ignored"] == [{"login": "Me", "id": "102"}]
+    assert row["theme"] == "dark" and "theme" in row["actions"]
+    assert "policy" not in row["actions"]
+    row, = (await page("theme", row, value="light"))["endpoints"]
+    row, = (await page("move", row, value=choices["10001"]))["endpoints"]
+    assert row["theme"] == "light" and row["targets"][0]["kind"] == "private"
+    replacement = replace_adapter(whn, platform)
+    replacement.meta = lambda: SimpleNamespace(id=bot, name="qq_official")
+    replacement._session_scene = {"222": "group"}
+    replacement.config = {}
+    whn.context.get_db().get_umo_aliases.return_value = [
+        SimpleNamespace(umo=f"{bot}:FriendMessage:10001", user_alias="其他账号", auto_name=None),
+    ]
+    listed, = (await page())["endpoints"]
+    assert not listed["targets"][0]["name"]
+    await page("move", row, value=choices["222"], status=409)
+    result = (await page("test", row))["test"]
+    assert result["state"] == "skipped" and "变更" in result["message"]
+    assert not whn.http.calls and not whn.context._sent_messages
+
+
 async def test_onebot_isolated_groups_share_one_route_and_keep_real_alias(page, onebot_sessions):
     _, db, umos = onebot_sessions
     bot = "aiocqhttp"
@@ -392,6 +425,21 @@ async def test_onebot_isolated_groups_share_one_route_and_keep_real_alias(page, 
     assert not target["name"] and target["avatar"] == "https://q1.qlogo.cn/g?b=qq&nk=222&s=100"
     moved, = (await page("move", changed, value=first))["endpoints"]
     assert moved["targets"][0]["key"] == first
+
+
+async def test_onebot_observation_does_not_unlock_c2c_on_reused_bot_id(whn, page, onebot_sessions):
+    platform, _, _ = onebot_sessions
+    message = onebot("status")
+    message.bot = platform.get_client()
+    message.get_sender_name = lambda: "OneBot 联系人"
+    await whn.plugin.remember_session(message)
+    assert "10001" in await keys(page, "aiocqhttp")
+    replacement = replace_adapter(whn, platform)
+    replacement.client_self_id = platform.client_self_id
+    replacement.meta = lambda: SimpleNamespace(id="aiocqhttp", name="qq_official")
+    replacement._session_scene = {"10001": "friend"}
+    replacement.config = {"enable_guild_direct_message": True}
+    assert not await keys(page, "aiocqhttp")
 
 
 async def test_onebot_status_without_history_or_group_name_is_instance_scoped(whn, page, onebot_sessions):

@@ -21,11 +21,11 @@ from uuid import uuid4
 from astrbot.api import logger
 
 from .delivery_status import DeliverySlot, history_path, load_history
+from .endpoint_sessions import _onebot_target
 from .github_ignore import is_id_rule, is_login, removal_keys
 from .models import (
     CARD_THEMES,
     DEFAULT_CARD_THEME,
-    THEMED_PROVIDER,
     DeliveryAuthentication,
     EndpointRecord,
     EndpointStatus,
@@ -48,6 +48,7 @@ REGISTRY_FILENAME = "webhook_tokens.json"
 REGISTRY_VERSION = 2
 GITHUB_REGISTRY_VERSION = 3
 OPTIONAL_SETTINGS_VERSION = 4
+GITHUB_ADAPTER_VERSION = 5
 PENDING_EXPIRY_SECONDS = 600
 MANAGED = "managed"
 # Reserved outside the numeric OneBot and QQ OpenID namespaces.
@@ -115,6 +116,16 @@ def _record_key(platform_id: str, owner_user_id: str, name: str) -> str:
     return json.dumps(
         [platform_id, owner_user_id, name], ensure_ascii=False, separators=(",", ":")
     )
+
+
+def _scoped_record(
+    records: dict[str, EndpointRecord], key: str, adapter: str | None,
+) -> EndpointRecord | None:
+    """聊天请求须匹配原适配器；Dashboard 管理和内部查询使用完整管理键。"""
+    record = records.get(key)
+    if record and adapter is not None and not record.matches_adapter(adapter):
+        return None
+    return record
 
 
 def _pending_key(platform_id: str, request_id: str) -> str:
@@ -221,6 +232,8 @@ T = TypeVar("T")
 
 def _snapshot_version(records: dict[str, EndpointRecord]) -> int:
     # 旧版初始化时即会重写快照、丢弃不认识的字段。待验证和终态记录也须保护。
+    if any(record.github_adapter == "aiocqhttp" for record in records.values()):
+        return GITHUB_ADAPTER_VERSION
     if any(record.paused or record.policy for record in records.values()):
         return OPTIONAL_SETTINGS_VERSION
     if any(record.provider == "github" for record in records.values()):
@@ -265,7 +278,9 @@ class EndpointRegistry:
                     self._atomic_write_bytes(payload, rollback_bytes=original)
                 else:
                     records, quarantine, pending = self._parse_snapshot(raw)
-                    self._validate_snapshot(records, quarantine, pending)
+                    self._validate_snapshot(
+                        records, quarantine, pending, upgrading=raw["version"] < GITHUB_ADAPTER_VERSION,
+                    )
                     # 旧版申请（含已批准待领取）及中断的私聊发送都没有交付哈希。
                     before = len(pending)
                     for key, info in list(pending.items()):
@@ -333,7 +348,9 @@ class EndpointRegistry:
     def _parse_snapshot(
         self, raw: dict[str, Any]
     ) -> tuple[dict[str, EndpointRecord], dict[str, EndpointRecord], dict[str, Any]]:
-        if raw.get("version") not in (REGISTRY_VERSION, GITHUB_REGISTRY_VERSION, OPTIONAL_SETTINGS_VERSION):
+        if raw.get("version") not in (
+            REGISTRY_VERSION, GITHUB_REGISTRY_VERSION, OPTIONAL_SETTINGS_VERSION, GITHUB_ADAPTER_VERSION,
+        ):
             raise RegistryLoadError(f"不支持的 Registry version: {raw.get('version')!r}")
         if set(raw) != {"version", "records", "quarantine", "pending"}:
             raise RegistryLoadError("Registry 顶层字段非法")
@@ -349,7 +366,7 @@ class EndpointRegistry:
         quarantine: dict[str, EndpointRecord] = {}
         for key, data in records_raw.items():
             platform_id, owner_id, name = _decode_key(key, 3, "record")
-            record = self._parse_record(data)
+            record = self._parse_record(data, explicit_adapter=raw["version"] == GITHUB_ADAPTER_VERSION)
             if (
                 record.owner_platform_id != platform_id
                 or record.owner_user_id != owner_id
@@ -380,7 +397,9 @@ class EndpointRegistry:
             pending[key] = deepcopy(info)
         return records, quarantine, pending
 
-    def _parse_record(self, data: Any, legacy_key: str | None = None) -> EndpointRecord:
+    def _parse_record(
+        self, data: Any, legacy_key: str | None = None, *, explicit_adapter: bool = False,
+    ) -> EndpointRecord:
         if not isinstance(data, dict):
             raise RegistryLoadError("record 必须是 object")
         targets_raw = data.get("targets", [])
@@ -393,6 +412,8 @@ class EndpointRegistry:
             targets.append(TargetAlias(name=target["name"], umo=target["umo"]))
         if data.get("provider") == "github" and "ignore_senders" not in data:
             raise RegistryLoadError("GitHub endpoint 缺少过滤名单")
+        if ("github_adapter" in data) != (explicit_adapter and data.get("provider") == "github"):
+            raise RegistryLoadError("GitHub 适配器字段与 Registry 版本或 Provider 不匹配")
         if "provider" not in data:
             logger.warning(
                 f"[WebhookNotifier] 旧 Endpoint 记录缺少 provider，按默认 {DEFAULT_PROVIDER} 读取；"
@@ -419,6 +440,7 @@ class EndpointRegistry:
             # 旧记录没有 theme，按浅色读取，无需迁移。
             theme=data.get("theme", DEFAULT_CARD_THEME),
             github_instance=data.get("github_instance", ""),
+            github_adapter=data.get("github_adapter", "qq_official"),
             ignore_senders=data.get("ignore_senders", []),
             ignore_sender_logins=data.get("ignore_sender_logins", {}),
             paused=data.get("paused", False),
@@ -430,6 +452,8 @@ class EndpointRegistry:
         records: dict[str, EndpointRecord],
         quarantine: dict[str, EndpointRecord],
         pending: dict[str, dict[str, Any]],
+        *,
+        upgrading: bool = False,
     ) -> None:
         paths: set[str] = set()
         for key, record in records.items():
@@ -526,6 +550,15 @@ class EndpointRegistry:
                 or record.pending_expires_at != info["expires_at"]
             ):
                 raise RegistryLoadError("pending 未绑定对应 record")
+            # Before v5 the Registry API allowed undelivered prebound GitHub
+            # requests. They expire immediately on load, never acquire a route.
+            expires_on_upgrade = upgrading and phase == AWAITING_GROUP_ADMIN and not record.token_hash
+            if record.provider == "github" and not expires_on_upgrade:
+                onebot = record.github_adapter == "aiocqhttp"
+                if onebot != (binding_mode == PREBOUND_GROUP) or (
+                    onebot and not re.fullmatch(r"[1-9][0-9]*", target_group_id)
+                ):
+                    raise RegistryLoadError("GitHub 群验证方式或群号与适配器不匹配")
             pending_records.add(record_key)
         for key, record in records.items():
             if key in pending_records:
@@ -598,6 +631,7 @@ class EndpointRegistry:
         if record.provider == "github":
             if (
                 expected_management_state != MANAGED
+                or record.github_adapter not in ("qq_official", "aiocqhttp")
                 or not isinstance(record.github_instance, str)
                 or not record.github_instance
                 or not isinstance(record.ignore_senders, list)
@@ -607,7 +641,12 @@ class EndpointRegistry:
                 or (record.targets and _platform_from_targets(record.targets) != record.owner_platform_id)
             ):
                 raise RegistryLoadError("GitHub endpoint 实例、过滤名单或目标 scope 非法")
-        elif record.github_instance or record.ignore_senders or labels:
+            if record.github_adapter == "aiocqhttp" and any(
+                _onebot_target(record.owner_platform_id, target.umo) != target.umo
+                for target in record.targets
+            ):
+                raise RegistryLoadError("OneBot GitHub 目标必须使用数字群号或私聊 QQ 号")
+        elif record.github_adapter != "qq_official" or record.github_instance or record.ignore_senders or labels:
             raise RegistryLoadError("只有 GitHub endpoint 可以设置 GitHub 专属字段")
         try:
             validate_omp_policy(record.policy)
@@ -617,8 +656,8 @@ class EndpointRegistry:
             raise RegistryLoadError("只有已激活的受管 OMP 入口可以设置通知策略。")
         if record.theme not in CARD_THEMES:
             raise RegistryLoadError("record theme 非法")
-        if record.provider != THEMED_PROVIDER and record.theme != DEFAULT_CARD_THEME:
-            raise RegistryLoadError("只有 OMP endpoint 可以设置非默认卡片主题")
+        if not record.supports_theme and record.theme != DEFAULT_CARD_THEME:
+            raise RegistryLoadError("只有 OMP 和 OneBot GitHub 入口可以设置非默认卡片主题")
 
         if expected_management_state == MANAGED:
             scope = (record.owner_platform_id, record.owner_user_id, record.name)
@@ -640,6 +679,8 @@ class EndpointRegistry:
         quarantine: dict[str, EndpointRecord],
         pending: dict[str, dict[str, Any]],
     ) -> bytes:
+        version = _snapshot_version(records)
+
         def record_dict(record: EndpointRecord) -> dict[str, Any]:
             data = asdict(record)
             if not record.paused:
@@ -648,12 +689,14 @@ class EndpointRegistry:
                 del data["policy"]
             if not record.ignore_sender_logins:
                 del data["ignore_sender_logins"]
+            if version != GITHUB_ADAPTER_VERSION or record.provider != "github":
+                del data["github_adapter"]
             if record.provider != "github":
                 del data["github_instance"], data["ignore_senders"]
             return data
 
         raw = {
-            "version": _snapshot_version(records),
+            "version": version,
             "records": {key: record_dict(value) for key, value in records.items()},
             "quarantine": {
                 key: record_dict(value) for key, value in quarantine.items()
@@ -829,6 +872,7 @@ class EndpointRegistry:
         theme: str = DEFAULT_CARD_THEME,
         ignore_senders: tuple[str, ...] = (),
         ignore_sender_logins: dict[str, str] | None = None,
+        github_adapter: str = "qq_official",
     ) -> tuple[EndpointRecord, str]:
         def mutate(records, quarantine, pending):
             key = _record_key(owner_platform_id, owner_user_id, name)
@@ -842,6 +886,7 @@ class EndpointRegistry:
                 provider=provider,
                 token_hash="",
                 github_instance=generate_request_id() if provider == "github" else "",
+                github_adapter=github_adapter,
                 ignore_senders=list(ignore_senders),
                 ignore_sender_logins=ignore_sender_logins.copy() if ignore_sender_logins else {},
                 token_hash_algorithm=TOKEN_HASH_ALGORITHM,
@@ -870,6 +915,7 @@ class EndpointRegistry:
         theme: str = DEFAULT_CARD_THEME,
         ignore_senders: tuple[str, ...] = (),
         ignore_sender_logins: dict[str, str] | None = None,
+        github_adapter: str = "qq_official",
     ) -> tuple[EndpointRecord, str, str, str]:
         def mutate(records, quarantine, pending):
             key = _record_key(owner_platform_id, owner_user_id, name)
@@ -889,6 +935,7 @@ class EndpointRegistry:
                 created_at=datetime.now(timezone.utc).isoformat(),
                 description=description or f"群聊 endpoint for {owner_user_id}",
                 github_instance=generate_request_id() if provider == "github" else "",
+                github_adapter=github_adapter,
                 ignore_senders=list(ignore_senders),
                 ignore_sender_logins=ignore_sender_logins.copy() if ignore_sender_logins else {},
                 owner_platform_id=owner_platform_id,
@@ -961,7 +1008,8 @@ class EndpointRegistry:
         return request_id, code
 
     def rename_endpoint(
-        self, owner_platform_id: str, owner_user_id: str, name: str, new_name: str
+        self, owner_platform_id: str, owner_user_id: str, name: str, new_name: str, *,
+        adapter: str | None = None,
     ) -> None:
         """同步更换管理键和待验证申请的名称，不触碰投递身份。"""
         if any(value != normalize_endpoint_name(value) for value in (name, new_name)):
@@ -971,7 +1019,7 @@ class EndpointRegistry:
 
         def mutate(records, quarantine, pending):
             key = _record_key(owner_platform_id, owner_user_id, name)
-            record = records.get(key)
+            record = _scoped_record(records, key, adapter)
             if record is None:
                 raise RegistryConflictError("Endpoint 不存在。")
             if record.status not in VISIBLE_STATUSES:
@@ -1044,10 +1092,11 @@ class EndpointRegistry:
                 raise RegistryConflictError(
                     "只能迁移已激活且已领取凭据的单目标 Endpoint。"
                 )
-            if record.provider == "github" and adapter_kind != "qq_official":
-                raise RegistryConflictError(
-                    "GitHub 通知仅支持 QQ 官方 Bot（WebSocket）。"
-                )
+            if not record.matches_adapter(adapter_kind):
+                raise RegistryConflictError("当前 Bot 的适配器与创建 GitHub 入口时不一致，无法迁移。")
+            if record.provider == "github" and mode == PREBOUND_GROUP and group is not None:
+                if not re.fullmatch(r"[1-9][0-9]*", group):
+                    raise RegistryConflictError("OneBot 请指定数字群号。")
 
             # 同一 Endpoint 只保留最后一次申请，包括直接迁回私聊的决定。
             self._clear_pending(record, pending)
@@ -1066,13 +1115,16 @@ class EndpointRegistry:
             return self._transaction(mutate)
 
     def move_known_target(
-        self, owner_platform_id: str, owner_user_id: str, name: str, target_umo: str,
+        self, owner_platform_id: str, owner_user_id: str, name: str, target_umo: str, *,
+        adapter: str = "qq_official",
     ) -> None:
         """An administrator has selected a known session; supersede any chat challenge."""
         def mutate(records, quarantine, pending):
             record = records.get(_record_key(owner_platform_id, owner_user_id, name))
             if not record or not _can_move(record):
                 raise RegistryConflictError("只能迁移已激活且已领取凭据的单目标 Endpoint。")
+            if not record.matches_adapter(adapter):
+                raise RegistryConflictError("当前 Bot 的适配器与创建 GitHub 入口时不一致，无法迁移。")
             bot, kind, identifier = target_umo.split(":", 2)
             if bot != owner_platform_id or kind not in ("FriendMessage", "GroupMessage") or not identifier:
                 raise RegistryConflictError("只能迁移到同一 Bot 下的私聊或群聊。")
@@ -1207,12 +1259,11 @@ class EndpointRegistry:
             pending.pop(key, None)
 
     def get_scoped(
-        self, owner_platform_id: str, owner_user_id: str, name: str
+        self, owner_platform_id: str, owner_user_id: str, name: str, *, adapter: str | None = None,
     ) -> EndpointRecord | None:
         with self._lock:
-            return deepcopy(
-                self._records.get(_record_key(owner_platform_id, owner_user_id, name))
-            )
+            key = _record_key(owner_platform_id, owner_user_id, name)
+            return deepcopy(_scoped_record(self._records, key, adapter))
 
     def get_by_owner_name(
         self, owner_platform_id: str, owner_user_id: str, name: str
@@ -1233,13 +1284,14 @@ class EndpointRegistry:
             )
 
     def list_visible_by_owner(
-        self, owner_platform_id: str, owner_user_id: str
+        self, owner_platform_id: str, owner_user_id: str, *, adapter: str | None = None,
     ) -> list[EndpointRecord]:
-        return [
-            record
-            for record in self.list_by_owner(owner_platform_id, owner_user_id)
-            if visible_to_owner(record)
-        ]
+        with self._lock:
+            return [
+                deepcopy(record) for record in self._records.values()
+                if record.owner_platform_id == owner_platform_id and record.owner_user_id == owner_user_id
+                and (adapter is None or record.matches_adapter(adapter)) and visible_to_owner(record)
+            ]
 
     @staticmethod
     def _management_copy(record: EndpointRecord) -> EndpointRecord:
@@ -1271,10 +1323,11 @@ class EndpointRegistry:
                 ),
             )
 
-    def has_github_target(self, umo: str) -> bool:
+    def has_github_target(self, umo: str, adapter: str) -> bool:
         with self._lock:
             return any(
-                active_github(record) and any(target.umo == umo for target in record.targets)
+                active_github(record) and record.github_adapter == adapter
+                and any(target.umo == umo for target in record.targets)
                 for record in self._records.values()
             )
 
@@ -1301,7 +1354,7 @@ class EndpointRegistry:
         with self._lock:
             for record in self._records.values():
                 if (
-                    record.provider == THEMED_PROVIDER
+                    record.provider == "omp"
                     and record.status == EndpointStatus.ACTIVE.value
                 ):
                     counts[record.theme] += 1
@@ -1309,12 +1362,13 @@ class EndpointRegistry:
 
     def set_paused(
         self, owner_platform_id: str, owner_user_id: str, name: str, *, paused: bool,
+        adapter: str | None = None,
     ) -> str:
         """Change delivery only. Invalidate unfinished sends after the durable write."""
         key = _record_key(owner_platform_id, owner_user_id, name)
 
         def mutate(records, quarantine, pending):
-            record = records.get(key)
+            record = _scoped_record(records, key, adapter)
             if not record:
                 raise RegistryConflictError("Endpoint 不存在。")
             if record.status != EndpointStatus.ACTIVE.value or record.revoked_at is not None or not record.token_hash:
@@ -1332,9 +1386,10 @@ class EndpointRegistry:
 
     def rotate_token(
         self, owner_platform_id: str, owner_user_id: str, name: str, *, cancel_move: bool = False,
+        adapter: str | None = None,
     ) -> tuple[bool, str]:
         def mutate(records, quarantine, pending):
-            record = records.get(_record_key(owner_platform_id, owner_user_id, name))
+            record = _scoped_record(records, _record_key(owner_platform_id, owner_user_id, name), adapter)
             if not record:
                 return (False, "endpoint 不存在")
             if record.status != EndpointStatus.ACTIVE.value:
@@ -1346,9 +1401,9 @@ class EndpointRegistry:
         return self._transaction(mutate)
 
     def github_ignore_target(
-        self, owner_platform_id: str, owner_user_id: str, name: str
+        self, owner_platform_id: str, owner_user_id: str, name: str, *, adapter: str | None = None,
     ) -> EndpointRecord:
-        record = self.get_scoped(owner_platform_id, owner_user_id, name)
+        record = self.get_scoped(owner_platform_id, owner_user_id, name, adapter=adapter)
         if record is None:
             raise RegistryConflictError("Endpoint 不存在。")
         if record.provider != "github":
@@ -1371,6 +1426,7 @@ class EndpointRegistry:
             if (
                 not record
                 or record.github_instance != target.github_instance
+                or record.github_adapter != target.github_adapter
                 or record.status != EndpointStatus.ACTIVE.value
             ):
                 raise RegistryConflictError("Endpoint 已变更，忽略名单未修改，请重新查看。")
@@ -1418,18 +1474,19 @@ class EndpointRegistry:
             self._transaction(mutate)
 
     def set_endpoint_theme(
-        self, owner_platform_id: str, owner_user_id: str, name: str, theme: str
+        self, owner_platform_id: str, owner_user_id: str, name: str, theme: str, *,
+        adapter: str | None = None,
     ) -> tuple[bool, str]:
-        """切换当前 scope 中 OMP endpoint 的卡片主题；拒绝时不写 Registry。"""
+        """切换当前 scope 中入口的卡片主题；拒绝时不写 Registry。"""
         if theme not in CARD_THEMES:
             return (False, f"不支持的主题：{theme}，可选 {' / '.join(CARD_THEMES)}")
         key = _record_key(owner_platform_id, owner_user_id, name)
         with self._lock:
-            record = self._records.get(key)
+            record = _scoped_record(self._records, key, adapter)
             if not record:
                 return (False, "endpoint 不存在")
-            if record.provider != THEMED_PROVIDER:
-                return (False, f"卡片主题只适用于 {THEMED_PROVIDER} endpoint")
+            if not record.supports_theme:
+                return (False, "卡片主题只适用于 OMP 和 OneBot GitHub 入口")
             if record.status not in VISIBLE_STATUSES:
                 return (False, "该 endpoint 已是终态，无法切换主题")
             if record.theme == theme:
@@ -1442,12 +1499,12 @@ class EndpointRegistry:
         return (True, f"卡片主题已切换为 {theme}")
 
     def revoke_endpoint(
-        self, owner_platform_id: str, owner_user_id: str, name: str
+        self, owner_platform_id: str, owner_user_id: str, name: str, *, adapter: str | None = None,
     ) -> tuple[bool, str]:
-        return self._revoke_managed(owner_platform_id, owner_user_id, name)
+        return self._revoke_managed(owner_platform_id, owner_user_id, name, adapter=adapter)
 
     def delete_endpoint(
-        self, owner_platform_id: str, owner_user_id: str, name: str
+        self, owner_platform_id: str, owner_user_id: str, name: str, *, adapter: str | None = None,
     ) -> tuple[str, str | None]:
         """原子删除所有者的 managed Endpoint 和关联的创建或迁移申请。"""
         key = _record_key(owner_platform_id, owner_user_id, name)
@@ -1458,9 +1515,10 @@ class EndpointRegistry:
             return ("deleted", record.status)
 
         with self._lock:
-            if key not in self._records:
+            record = _scoped_record(self._records, key, adapter)
+            if not record:
                 return ("not_found", None)
-            path = self._records[key].path
+            path = record.path
             result = self._transaction(mutate)
             self._detach_deliveries(path)
             return result
@@ -1471,11 +1529,11 @@ class EndpointRegistry:
         return self._revoke_managed(owner_platform_id, owner_user_id, name, admin=True)
 
     def _revoke_managed(
-        self, platform_id: str, owner_id: str, name: str, admin: bool = False
+        self, platform_id: str, owner_id: str, name: str, *, admin: bool = False, adapter: str | None = None,
     ) -> tuple[bool, str]:
         def mutate(records, quarantine, pending):
             key = _record_key(platform_id, owner_id, name)
-            record = records.get(key)
+            record = _scoped_record(records, key, adapter)
             if not record:
                 return (
                     False,
@@ -1577,6 +1635,7 @@ class EndpointRegistry:
                 and record.token_hash and record.token_hash == snapshot.token_hash
                 and record.provider == snapshot.provider and record.targets == snapshot.targets
                 and record.theme == snapshot.theme and record.github_instance == snapshot.github_instance
+                and record.github_adapter == snapshot.github_adapter
                 and record.policy == snapshot.policy
                 and record.ignore_senders == snapshot.ignore_senders
             )
@@ -1590,6 +1649,7 @@ class EndpointRegistry:
                 and record.owner_platform_id == snapshot.owner_platform_id
                 and record.owner_user_id == snapshot.owner_user_id
                 and record.github_instance == snapshot.github_instance
+                and record.github_adapter == snapshot.github_adapter
                 and record.targets == snapshot.targets
                 and record.status == EndpointStatus.ACTIVE.value
                 and record.revoked_at is None and record.token_hash

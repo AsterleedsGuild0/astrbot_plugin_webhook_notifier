@@ -8,7 +8,7 @@ import pytest
 from core.github import GitHubProviderAdapter, GitHubSkip
 from core.providers import ProviderError
 from core.display import create_display_context
-from core.github_card import github_card_template
+from core.github_card import github_card_template, github_onebot_caption
 from core.renderer import render_html_data, render_html_default, render_html_template
 from core.qq_delivery import _message
 
@@ -298,6 +298,141 @@ def test_github_card_leads_with_specific_action(
             assert "测试" not in html and "保留结尾" not in html
             if kind == "pull_request_review_comment":
                 assert "src/hello.py" in text
+
+
+ONEBOT_CARDS = [
+    ("issues", "opened", "新建 Issue"),
+    ("issues", "reopened", "重新打开 Issue"),
+    ("issues", "completed", "已标记为完成"),
+    ("issues", "duplicate", "重复议题"),
+    ("issues", "not_planned", "不计划处理"),
+    ("issue_comment", "created", "Issue 新评论"),
+    ("issue_comment", "pr", "PR 新评论"),
+    ("pull_request", "opened", "新建 PR"),
+    ("pull_request", "merged", "PR 已合并"),
+    ("pull_request", "closed", "PR 关闭未合并"),
+    ("pull_request", "reopened", "重新打开 PR"),
+    ("push", "", "分支推送"),
+    ("pull_request_review", "approved", "PR 审查通过"),
+    ("pull_request_review", "changes_requested", "PR 要求修改"),
+    ("pull_request_review", "commented", "PR 审查意见"),
+    ("pull_request_review_comment", "line", "代码行评论"),
+    ("pull_request_review_comment", "file", "文件评论"),
+    ("commit_comment", "created", "提交新评论"),
+    ("discussion", "created", "新建讨论"),
+    ("discussion_comment", "created", "讨论新评论"),
+    ("discussion", "closed", "讨论已关闭"),
+    ("discussion", "reopened", "重新打开讨论"),
+    ("pull_request_review_thread", "resolved", "审查讨论已解决"),
+    ("pull_request_review_thread", "unresolved", "重新打开审查讨论"),
+    ("workflow_run", "failure", "CI 失败"),
+    ("workflow_run", "timed_out", "CI 超时"),
+    ("workflow_run", "success", "CI 恢复"),
+    ("release", "release", "正式版发布"),
+    ("release", "prerelease", "预发布版"),
+    ("ping", "", "签名验证通过"),
+    ("create", "branch", "创建分支"),
+    ("delete", "branch", "删除分支"),
+    ("create", "tag", "创建标签"),
+    ("delete", "tag", "删除标签"),
+]
+
+
+def onebot_event(kind, state):
+    payload = payload_for(kind, action=state, pr_comment=state == "pr")
+    if kind == "issues":
+        if state == "opened":
+            payload["issue"]["body"] = "公开摘要"
+        elif state != "reopened":
+            payload.update(action="closed")
+            payload["issue"]["state_reason"] = state
+    elif kind == "pull_request" and state == "opened":
+        payload["pull_request"].update(commits=4, changed_files=8, additions=218, deletions=46)
+    elif kind == "pull_request" and state == "merged":
+        payload.update(action="closed")
+        payload["pull_request"].update(merged=True, head={"ref": "topic"}, base={"ref": "main"})
+    elif kind == "pull_request_review":
+        payload.update(action="submitted")
+        payload["review"].update(state=state, body="当前审查内容")
+    elif kind == "pull_request_review_comment":
+        payload.update(action="created")
+        payload["comment"].update(subject_type=state, start_line=248, line=256)
+    elif kind == "issue_comment":
+        payload.update(action="created")
+        payload["issue"]["body"] = "父级内容"
+    elif kind == "pull_request_review_thread":
+        payload["thread"]["comments"][0]["body"] = "父级内容"
+    elif kind == "workflow_run":
+        payload.update(action="completed")
+        payload["workflow_run"]["conclusion"] = state
+    elif kind == "release":
+        payload.update(action="published")
+        payload["release"]["prerelease"] = state == "prerelease"
+    elif kind in ("create", "delete"):
+        payload.update(ref_type=state)
+    event = parse(kind, payload)
+    event.onebot = True
+    return event
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+@pytest.mark.parametrize("kind,state,expected", ONEBOT_CARDS)
+def test_onebot_github_card(kind, state, expected, theme):
+    event = onebot_event(kind, state)
+    data = render_html_data(event, theme=theme)["event"]
+    html = render_html_template(github_card_template(), data)
+    assert f'<html lang="zh-CN" data-theme="{theme}">' in html
+    body = html.split("<body>")[1]
+    assert expected in body and "父级内容" not in body
+    assert ('class="avatar"' in body.split("<footer>")[1]) == bool(event.author)
+    assert 'class="avatar"' not in body.split("<footer>")[0]
+    assert ("<blockquote>" in body) == bool(event.comment_body)
+    assert body.count("<time>") == 1
+    caption = github_onebot_caption(event)
+    assert "\n" not in caption and "https://" not in caption
+    if event.number:
+        assert "#43" in caption
+    if kind == "pull_request_review_comment":
+        assert (":248–256" in body) == (state == "line")
+        assert caption == ("PR #43 有新代码评论" if state == "line" else "PR #43 有新文件评论")
+    elif kind == "workflow_run":
+        assert caption == f"Build {expected[3:]}"
+    elif kind == "pull_request_review":
+        assert "当前审查内容" in body
+    elif state == "merged":
+        assert caption == "PR #43 已合并"
+        assert "topic" in body and "main" in body
+    elif kind == "pull_request" and state == "opened":
+        assert "8 个文件" in body and "+218" in body and "−46" in body
+
+
+def test_onebot_comment_is_bounded_literal_text_and_does_not_change_official_card():
+    payload = payload_for("issue_comment")
+    payload["comment"]["body"] = (
+        "@Lin-Zhou 复现了 <!--不可见--> <script>alert(1)</script> {{ event.id }} "
+        "![示意图](https://example.invalid/image) url(foo) @import "
+        + "长" * 500 + "隐藏尾部"
+    )
+    event = parse("issue_comment", payload)
+    event.onebot = True
+    html = render_html_default(event)
+    assert github_onebot_caption(event) == "Issue #43 有新评论"
+    assert "<b>@Lin-Zhou</b>" in unescape(html)
+    assert "{{ event.id }}" in html and "url(foo)" in unescape(html)
+    assert "示意图" in html and "example.invalid" not in html
+    assert "<script" not in html and "<img" not in html
+    assert "不可见" not in html and "隐藏尾部" not in html
+    event.onebot = False
+    official = render_html_default(event)
+    assert "复现了" not in official and "<blockquote>" not in official
+    assert 'class="avatar"' in official.split("<footer>")[0]
+
+
+def test_onebot_timeout_does_not_relabel_official_ci():
+    event = onebot_event("workflow_run", "timed_out")
+    event.onebot = False
+    html = render_html_default(event)
+    assert "CI 失败" in html and "CI 超时" not in html
 
 
 def test_card_preserves_long_untrusted_text_without_echoing_links_or_payload():

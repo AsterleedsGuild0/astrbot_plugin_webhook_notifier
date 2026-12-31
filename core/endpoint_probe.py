@@ -33,6 +33,7 @@ def sample_event(endpoint: EndpointRecord, providers: ProviderRegistry) -> Norma
             },
             received_at=now, ignore_senders=endpoint.ignore_senders,
         )
+        event.is_probe = True
         event.links[0]["label"] = "GitHub 文档库"
         return event
     if provider == "markdown":

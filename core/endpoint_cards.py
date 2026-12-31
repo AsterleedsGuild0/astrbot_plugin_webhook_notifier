@@ -94,7 +94,7 @@ def _card_name(name: str, onebot: bool) -> str:
 
 def _settings(record: EndpointRecord, defaults: dict) -> list[tuple[str, str]]:
     fields = []
-    if record.provider == "omp":
+    if record.supports_theme:
         fields.append(("卡片主题", "深色" if record.theme == "dark" else "浅色"))
     if record.provider in ("omp", "opencode"):
         policy = defaults | record.policy

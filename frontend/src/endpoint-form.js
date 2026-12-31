@@ -14,7 +14,7 @@ function textNode(tag, value, cls = '') {
 export function endpointEditor({ providers, label, sessions, request, copyText }) {
   const editor = $('editor'), form = $('form'), issued = $('issued')
   const instance = $('instance'), protocol = $('protocol'), find = $('find'), targets = $('targets')
-  let source, choices, selected, generation = 0
+  let source, choices, selected, adapter, generation = 0
 
   function error(message) {
     $('problem').textContent = message
@@ -49,7 +49,7 @@ export function endpointEditor({ providers, label, sessions, request, copyText }
 
   function setProvider() {
     $('ignore-field').hidden = protocol.value !== 'github'
-    $('theme-field').hidden = protocol.value !== 'omp'
+    $('theme-field').hidden = protocol.value !== 'omp' && !(protocol.value === 'github' && adapter === 'aiocqhttp')
   }
 
   async function load(bot) {
@@ -63,27 +63,32 @@ export function endpointEditor({ providers, label, sessions, request, copyText }
     try {
       const result = await sessions(bot)
       if (current !== generation || !editor.open) return
-      choices = result
-      if (source) {
-        const old = source.targets[0]
-        const current = result.sessions.find(item => item.key === old.key)
-        describeSource(current ? { ...source, targets: [{ ...current, alias: old.alias }] } : source)
-      }
+      if (source) describeSource(source)
       instance.replaceChildren(...result.bots.map(b => new Option(`${b.id} · ${b.adapter === 'aiocqhttp' ? 'OneBot' : 'QQ 官方'}`, b.id)))
       instance.value = result.bot
       if (!result.bot) {
         targets.textContent = '请先在 AstrBot 启用 QQ 官方 WebSocket 或 OneBot 实例。'
         return
       }
-      const official = result.bots.find(b => b.id === result.bot).adapter === 'qq_official'
-      const previous = protocol.value
-      protocol.replaceChildren(...Object.entries(providers).filter(([id]) => id !== 'github' || official).map(([id, title]) => new Option(title, id)))
+      adapter = result.bots.find(b => b.id === result.bot).adapter
+      if (source?.github_adapter && source.github_adapter !== adapter) {
+        targets.textContent = 'Bot 适配器已变更。请恢复原适配器后再迁移 GitHub 入口。'
+        return
+      }
+      choices = result
+      if (source) {
+        const old = source.targets[0]
+        const profile = result.sessions.find(item => item.key === old.key)
+        if (profile) describeSource({ ...source, targets: [{ ...profile, alias: old.alias }] })
+      }
+      const previous = protocol.value || (adapter === 'aiocqhttp' ? 'omp' : 'github')
+      protocol.replaceChildren(...Object.entries(providers).map(([id, title]) => new Option(title, id)))
       if ([...protocol.options].some(o => o.value === previous)) protocol.value = previous
       setProvider()
       find.disabled = false
-      $('guidance').textContent = official
+      $('guidance').textContent = adapter === 'qq_official'
         ? '找不到会话？请在目标私聊或普通群里唤醒此 Bot，等它回复后刷新会话。不支持频道和频道私信。'
-        : '找不到会话？请在目标私聊或群聊里唤醒此 Bot，再刷新会话。OneBot 不支持 GitHub。'
+        : '找不到会话？请在目标私聊或群聊里唤醒此 Bot，再刷新会话。'
       filter()
     } catch (e) {
       if (current !== generation) return
@@ -135,8 +140,11 @@ export function endpointEditor({ providers, label, sessions, request, copyText }
         await request('move', { path: source.path, revision: source.revision, value: selected.key }, '接收目标已更新，原 URL 和凭据不变', selected)
       } else {
         const params = { bot: instance.value, provider: protocol.value, name: $('name').value.trim(), target: selected.key }
-        if (protocol.value === 'omp') params.theme = $('theme').value
-        if (protocol.value === 'github') params.ignored = $('logins').value.split(/[\s,，]+/).filter(Boolean)
+        if (!$('theme-field').hidden) params.theme = $('theme').value
+        if (protocol.value === 'github') {
+          params.github_adapter = adapter
+          params.ignored = $('logins').value.split(/[\s,，]+/).filter(Boolean)
+        }
         await request('create', params, '', selected)
       }
     } finally {

@@ -13,10 +13,12 @@ from astrbot.api.event import MessageChain
 from astrbot.api.message_components import Image, Plain
 from astrbot.api.star import Context
 
+from .github import GitHubEvent
 from .github_avatar import GitHubAvatarCache
 from .github_mentions import GitHubMentions
 from .markdown import markdown_text_parts
 from .models import EndpointRecord, NormalizedEvent, TargetAlias
+from .onebot_delivery import OneBotDelivery
 from .qq_delivery import QQDelivery, QQPreparationFailed, QQRejected, RenderCard, Skipped
 
 DeliveryAttemptCallback = Callable[[], None]
@@ -245,6 +247,16 @@ class Sender:
     ) -> list[dict[str, Any]]:
         """按 Endpoint 所属平台实例投递，不根据请求内容或 adapter 类型挑选 Bot。"""
         platform_id = endpoint.owner_platform_id
+        if endpoint.github_adapter == "aiocqhttp":
+            if not isinstance(event, GitHubEvent):
+                raise ValueError("Expected a GitHub event")
+            event.onebot = True
+            return await OneBotDelivery(
+                self._context, platform_id, is_current, self._enable_private_notifications,
+            ).deliver(
+                endpoint.targets, event, render, fallback_to_text,
+                self._github_avatars, self._github_mentions, on_attempt,
+            )
 
         def resolve_http() -> Any:
             platform = self._context.get_platform_inst(platform_id)

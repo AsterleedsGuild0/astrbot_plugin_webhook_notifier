@@ -60,11 +60,11 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
             },
             {
                 "syntax": "token new private [名称] [--provider <{providers}>]",
-                "description": f"创建私聊 Endpoint；默认 {DEFAULT_PROVIDER}，OMP/OpenCode 需显式指定；omp 可加 --theme dark",
+                "description": f"创建私聊 Endpoint；默认 {DEFAULT_PROVIDER}，OMP/OpenCode 需显式指定。OMP 和 OneBot GitHub 可加 --theme dark",
             },
             {
                 "syntax": "token new group <数字群号> [名称] [--provider <{providers}>]",
-                "description": "aiocqhttp：私聊申请并预绑定数字群号；不支持 GitHub",
+                "description": "aiocqhttp：私聊申请并预绑定数字群号。GitHub 私聊或群通知可重复加 --ignore-sender <用户名或 id:数字>",
             },
             {
                 "syntax": "token new group current [名称] [--provider <{providers}>]",
@@ -135,7 +135,7 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
             },
             {
                 "syntax": "token theme <名称> <light|dark>",
-                "description": "切换 OMP Endpoint 的通知卡片主题（浅色/深色）",
+                "description": "切换 OMP 或 OneBot GitHub 入口的通知卡片主题（浅色/深色）",
             },
             {
                 "syntax": "token revoke <名称>",

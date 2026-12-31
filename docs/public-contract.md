@@ -22,9 +22,9 @@
 
 ## GitHub 仓库 Webhook
 
-`github` 只适配 `qq_official` WebSocket 私聊和普通群。一个仓库 Webhook 使用一个 Endpoint，不绑定仓库 ID，接收事件不需要 GitHub 访问令牌。忽略名单、群提及映射和提醒时的账号核对可查询 GitHub 公开用户 API。公私仓共用以下规则。请求体中的 `provider`、`target`、`target_alias` 不参与路由。
+`github` 支持 `aiocqhttp`（OneBot v11 反向 WebSocket）和 `qq_official` WebSocket 私聊和普通群。一个仓库 Webhook 使用一个 Endpoint，不绑定仓库 ID，接收事件不需要 GitHub 访问令牌。忽略名单、群提及映射和提醒时的账号核对可查询 GitHub 公开用户 API。公私仓共用以下规则。请求体中的 `provider`、`target`、`target_alias` 不参与路由。
 
-群内原生提及只使用当前 Bot、应用和群的已核实映射，以 GitHub 数字 ID 匹配。Webhook 不接受指定 QQ 成员的参数。无法核实身份时不点名，普通通知不因此取消。未确认平台是否已受理时，不自动重发。
+群内原生提及只使用当前 Bot 实例、账号（OneBot 的 QQ 号或官方 Bot 的应用 ID）和群的已核实映射，以 GitHub 数字 ID 匹配。Webhook 不接受指定 QQ 成员的参数。无法核实身份时不点名，普通通知不因此取消。未确认平台是否已受理时，不自动重发。
 
 | `X-GitHub-Event` | 投递条件与内容 | 跳转 |
 | --- | --- | --- |
@@ -33,7 +33,7 @@
 | `issues` | `opened`、`closed`、`reopened`；编号、标题、动作、操作者 | 议题 |
 | `issue_comment` | `created`；Issue 或 PR 编号、标题、评论人、评论正文 | 评论、议题或 PR |
 | `pull_request` | `opened`、`closed`、`reopened`；编号、标题、动作、操作者。合并关闭只发一条「已合并」，另收到默认分支推送时单独通知 | PR |
-| `pull_request_review` | `submitted`；审查人和结论。图片及 Markdown 降级消息另附审查意见（如有），纯文本不附正文 | 审查、PR |
+| `pull_request_review` | `submitted`；审查人和结论。图片及图片失败后的降级消息另附审查意见（如有），显式纯文本模式不附正文 | 审查、PR |
 | `pull_request_review_comment` | `created`；文件路径、评论人、评论正文。区分文件评论与代码行评论，有行号时尽量保留 | 评论、PR |
 | `release` | `published` 且非草稿；正式版或预发布版、版本名、标签、发布人。无版本名时显示标签 | 发布页 |
 | `workflow_run` | `completed`；工作流、来源分支、失败或恢复 | 本次运行 |
@@ -53,13 +53,14 @@
 - 忽略账号、不支持的动作或事件、非默认分支的 `push`、无需通知的 CI 结果、仅私聊且开关关闭均返回 `200 skipped`。Secret 通过创建者私聊或 Dashboard 管理员的创建、轮换结果一次性交付，不单独保存明文；轮换立即作废旧 Secret，删除后同名重建须同时更新 URL 和 Secret。
 - `202 accepted` 仅表示进入进程内队列（最多等待 64 条），不等待渲染、关系查询和 QQ 投递。满队列 `503`，不占用本次去重记录，可手工重投。按 Endpoint 实例和 `X-GitHub-Delivery` 去重；并发重复与缓存命中返回 `200 skipped`，不等待首条。完成后缓存 10 分钟，最多 2048 项，满时淘汰最久未使用的已完成项。轮换不改变实例。撤销或删除后不再向 QQ 提交旧任务，即使同名重建也不会转投。
 - 进程重启会丢失队列和去重记录；不持久化、不自动补发。[GitHub 不自动重投失败请求](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)。投递失败或策略跳过不改变已返回的 `202`。
-- GitHub 白底横卡顶部显示仓库与动作，底部显示操作者和时间。新建 Issue 显示正文摘录，关闭时按实际原因说明；新建 PR 显示提交、文件和增删行统计，合并时显示分支和合并人。缺少的字段省略，过长的标题、分支和提交首行会折叠。审查通过、要求修改、提出意见分别用绿、红、蓝色。
+- GitHub 卡片顶部显示仓库与动作，底部显示操作者和时间。新建 Issue 显示正文摘录，关闭时按实际原因说明；新建 PR 显示提交、文件和增删行统计，合并时显示分支和合并人。缺少的字段省略，过长的标题、分支和提交首行会折叠。审查通过、要求修改、提出意见分别用绿、红、蓝色。
 - 图片模式从 `avatars.githubusercontent.com` 获取操作者头像。插件把校验后的 PNG 缩略图保存在数据目录的 `github_avatars/` 下，最多 500 张，优先淘汰最久未使用的图片。不同仓库和 Endpoint 共用同一完整地址的头像，重载后仍可使用；版本参数改变时重新下载。
 - 头像下载后 7 天内直接复用。过期后的通知先用旧图，插件在后台刷新，失败仍保留旧图。没有缓存且下载失败时，卡片显示账号首字符；1 分钟后再收到同一地址的通知才会重试。
-- 评论和审查意见在同一条消息里依次显示标题图、QQ Markdown 正文和一排跳转按钮。正文保留换行、加粗、列表和引用，行内代码用「」标出。HTTP(S) 文内链接保留文件行号等定位信息；评论图片只显示说明，不加载原图。不支持的格式可能按文字显示。转换后的 Markdown 正文超过 1800 字符时截断并提示，可通过按钮查看原文。纯文本模式不作此截断；讨论评论和提交评论在图片渲染或上传失败时也保留完整正文，消息能否送达仍以 QQ 受理为准。
+- OneBot 只向已确认的好友或 Bot 所在的群发送；当前实例必须只有一个可识别的账号。`html_image` 在同一条消息中发送简短摘要、浅色或深色卡片和首个原文链接。评论和审查意见截取最多 240 字交给 T2I，卡片最多显示三行。渲染失败时按 `fallback_to_text` 改发文字和链接或不发送。`text` 不渲染。群提及单独使用 OneBot 原生 `at` 消息段，其他文字不解析为 CQ 码。发送没有明确回执时不补发。
+- QQ 官方 Bot 的评论和审查意见在同一条消息里依次显示标题图、QQ Markdown 正文和一排跳转按钮。正文保留换行、加粗、列表和引用，行内代码用「」标出。HTTP(S) 文内链接保留文件行号等定位信息；评论图片只显示说明，不加载原图。不支持的格式可能按文字显示。转换后的 Markdown 正文超过 1800 字符时截断并提示，可通过按钮查看原文。纯文本模式不作此截断；讨论评论和提交评论在图片渲染或上传失败时也保留完整正文，消息能否送达仍以 QQ 受理为准。
 - 时间按 `display_timezone` 显示到分钟，取自版本发布、评论创建、审查提交、讨论或 Issue/PR 的创建、关闭及 PR 合并时间。重投历史评论仍显示原评论时间。`ping`、`push`、重开及缺少可靠时间的载荷标注「接收时间」，不用提交时间或最后更新时间推断。
-- `html_image` 使用内置卡片，只嵌入插件生成的 PNG，不加载评论图片。按获准会话的 T2I 配置渲染，同一 Bot 同次投递共用一份 QQ 素材，最后一个目标处理完再删除，部分失败也会清理。清理失败不重发；渲染地址不一致、旧版无法使用目标地址、渲染或上传失败时 `fallback_to_text=true` 降级为带按钮的 QQ Markdown，关闭则不发送。QQ 发送失败不重试。`text` 是带链接的纯文本，不渲染、不上传。私仓隐私、群接口白名单与操作步骤见[配置教程](end-to-end-setup.md#github-仓库通知)。
-- 含 GitHub 记录的 Registry 至少使用 v3。暂停或使用独立通知策略时使用 v4。旧版无法识别时会拒绝整库加载。首次申请（包括群验证）前请阅读[备份与回装限制](security-and-operations.md#github-secret-与备份)。
+- `html_image` 使用内置卡片，只嵌入插件生成的 PNG，不加载评论图片。按获准会话的 T2I 配置渲染。仅 QQ 官方 Bot 使用素材库，同一 Bot 同次投递共用一份 QQ 素材，最后一个目标处理完再删除，部分失败也会清理。清理失败不重发；渲染地址不一致、旧版无法使用目标地址、渲染或上传失败时 `fallback_to_text=true` 降级为带按钮的 QQ Markdown，关闭则不发送。QQ 发送失败不重试。`text` 是带链接的纯文本，不渲染、不上传。私仓隐私、群接口白名单与操作步骤见[配置教程](end-to-end-setup.md#github-仓库通知)。
+- 含 GitHub 记录的 Registry 至少使用 v3。暂停或使用独立通知策略时至少使用 v4。存在 OneBot GitHub 入口时使用 v5。旧版无法识别时会拒绝整库加载。首次申请（包括群验证）前请阅读[备份与回装限制](security-and-operations.md#github-secret-与备份)。
 
 ## v2.6.0：默认渲染模式改为 `html_image`
 
@@ -93,8 +94,8 @@
 ## v2.3.0：OMP Endpoint 卡片主题
 
 - Registry 记录新增可选字段 `theme`，取值只有 `light`、`dark`。缺少该字段的旧记录按 `light` 读取，无需迁移；主题设置本身不改变格式版本。新服务端写回时为每条记录保存 `theme`；仅在 v2 快照回退到不支持主题的旧服务端时，旧版本忽略该字段，深色设置随下一次写回丢失，卡片恢复浅色。
-- 只有 `provider=omp` 的记录可以是 `dark`。其他 Provider 的记录若出现非 `light` 主题，或任何记录出现其他取值，Registry 加载按损坏处理（fail-closed），不静默改写。
-- 主题只能通过 `token new … --provider omp --theme <light|dark>` 创建时指定，或由 owner 用 `token theme <名称> <light|dark>` 切换；非 OMP、非 owner、非法取值、终态记录一律拒绝且不写 Registry。没有全局主题配置项，不复用已移除的 `render_mode`／`template` Endpoint 字段名，不提供 `auto`。
+- OMP 和 OneBot GitHub 记录可以使用 `dark`。其他入口若出现非 `light` 主题，或任何记录出现其他取值，Registry 加载按损坏处理，不静默改写。
+- 创建时可指定 `--theme <light|dark>`，之后由所有者用 `token theme <名称> <light|dark>` 切换。Dashboard 管理员也可以在入口管理中调整。没有全局主题配置项，不提供 `auto`。
 - 内置主卡与时间线附图按 Endpoint 主题渲染同一套颜色变量；页面外层背景随主题取色，截图裁切只去掉多余背景，深色卡片外不留浅色边。`light` 与此前版本逐像素一致。纯文本模式与文本降级不受主题影响。
 - 模板上下文新增 `event.theme`（`light` 或 `dark`），内置模板和自定义模板都能读取；不使用该变量的自定义模板输出不变。WebUI 预览不自动注入，需要时在预览 JSON 中提供 `theme`。
 - Webhook 请求、响应与 OMP 客户端协议不变；主题只由服务端 Registry 决定，调用方无法在请求中指定。

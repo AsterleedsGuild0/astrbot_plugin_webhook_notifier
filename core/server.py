@@ -6,6 +6,7 @@ import inspect
 import sqlite3
 from collections import OrderedDict
 from datetime import datetime, time, timedelta, timezone
+from functools import partial
 from typing import Any, Callable, NoReturn
 from weakref import WeakKeyDictionary
 
@@ -711,7 +712,8 @@ class WebhookServer:
         try:
             results = await self._sender.send_github(
                 endpoint, event,
-                render=self._github_image if self._get_render_mode() == "html_image" else None,
+                render=partial(self._github_image, theme=endpoint.theme)
+                if self._get_render_mode() == "html_image" else None,
                 fallback_to_text=self._get_fallback_to_text(),
                 is_current=is_current, on_attempt=on_attempt,
             )
@@ -740,7 +742,7 @@ class WebhookServer:
                 self._github_queue.task_done()
 
     async def _github_image(
-        self, event: NormalizedEvent, umos: tuple[str, ...]
+        self, event: GitHubEvent, umos: tuple[str, ...], *, theme: str = DEFAULT_CARD_THEME,
     ) -> str | bytes:
         if not self._html_render:
             _raise_render_failure("html_render_not_available", "HTML 渲染不可用")
@@ -749,7 +751,7 @@ class WebhookServer:
             umos, supports_umo="umo" in inspect.signature(self._html_render).parameters
         )
         template = ActiveTemplate(BUILT_IN_ID, "Built-in", github_card_template(), 780, 0, "")
-        [image] = await self._render_image_attempt(event, template, "github", umo=umo)
+        [image] = await self._render_image_attempt(event, template, "github", theme=theme, umo=umo)
         return image
 
     async def _dispatch_event(

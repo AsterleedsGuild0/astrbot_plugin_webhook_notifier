@@ -66,7 +66,8 @@ async def apply(app, item):
 
 async def reload_plugin(app):
     # Keep the entire original URL, even though the first startup used port 0.
-    app.config["server"]["port"] = app.plugin._server._runner.addresses[0][1]
+    if app.plugin._server is not None:
+        app.config["server"]["port"] = app.plugin._server._runner.addresses[0][1]
     await app.plugin.terminate()
     await app.start()
 
@@ -137,6 +138,73 @@ async def test_bearer_moves_with_same_client_and_reload(whn, make_event, provide
     await reload_plugin(whn)
     await send(9, private)
     assert whn.plugin._registry.get_scoped(*scope) == original
+
+
+@pytest.mark.asyncio
+async def test_onebot_github_group_verification_move_theme_and_ignore_survive_reload(whn):
+    create = onebot("new group 20002 repo --provider github --theme dark --ignore-sender Me")
+    verify = await apply(whn, create)
+    assert sent_credential(create).startswith("GitHub Secret: ")
+    scope = ("aiocqhttp", "10001", "repo")
+    await reload_plugin(whn)
+    pending = whn.plugin._registry.get_scoped(*scope)
+    assert pending.github_adapter == "aiocqhttp" and pending.status == "pending_verification"
+    assert pending.theme == "dark" and pending.ignore_senders == ["id:102"]
+    member = onebot(verify, group="20002")
+    member.get_group = AsyncMock(return_value=SimpleNamespace(group_owner="10002"))
+    for item in (
+        onebot(verify, group="20002", user="10002"), onebot(verify, group="30003"),
+        member, event(verify, group=True, bot="aiocqhttp", user="10001"),
+    ):
+        assert "验证成功" not in await reply(whn, item)
+        assert whn.plugin._registry.get_scoped(*scope) == pending
+    assert "验证成功" in await reply(whn, onebot(verify, group="20002"))
+    original = whn.plugin._registry.get_scoped(*scope)
+    assert original.targets[0].umo == "aiocqhttp:GroupMessage:20002"
+    assert "id:102" in await reply(whn, onebot("ignore repo list"))
+    assert "id:103" in await reply(whn, onebot("ignore repo add id:103"))
+    assert "id:102" not in await reply(whn, onebot("ignore repo remove Me"))
+    assert "light" in await reply(whn, onebot("theme repo light"))
+    assert "本人私聊" in await reply(whn, onebot("move repo private"))
+    verify = await apply(whn, onebot("move repo group 30003"))
+    await reload_plugin(whn)
+    assert whn.plugin._registry.get_scoped(*scope).targets[0].umo == create.unified_msg_origin
+    assert "迁移成功" in await reply(whn, onebot(verify, group="30003"))
+    assert whn.plugin._registry.get_scoped(*scope) == replace(
+        original, targets=[TargetAlias("default", "aiocqhttp:GroupMessage:30003")],
+        theme="light", ignore_senders=["id:103"], ignore_sender_logins={},
+    )
+    listing = await reply(whn, onebot("list"))
+    assert "id:103" in listing and "light" in listing
+    await reply(whn, onebot("ignore repo clear"))
+    assert not whn.plugin._registry.get_scoped(*scope).ignore_senders
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("official_first", [True, False])
+async def test_reused_bot_id_cannot_manage_other_github_adapter(whn, official_first):
+    def qq(command):
+        return event(command, bot="aiocqhttp", user="10001")
+
+    owner, other = (qq, onebot) if official_first else (onebot, qq)
+    create = owner("new private repo --provider github --ignore-sender id:42")
+    await collect(whn.plugin, create)
+    assert sent_credential(create).startswith("GitHub Secret: ")
+    scope = ("aiocqhttp", "10001", "repo")
+    original = whn.plugin._registry.get_scoped(*scope)
+    for command in (
+        "list", "pause repo", "rename repo renamed", "move repo private", "rotate repo",
+        "theme repo dark", "ignore repo add Me", "ignore repo list", "revoke repo", "delete repo",
+    ):
+        text = await reply(whn, other(command))
+        assert original.path not in text and "id:42" not in text
+        assert whn.plugin._registry.get_scoped(*scope) == original
+    for command in ("list --text", "info repo", "test repo"):
+        item = other("")
+        item.message_str = f"whn {command}"
+        text = await reply(whn, item)
+        assert not item.direct_summaries and original.path not in text and "id:42" not in text
+    assert not whn.lookups and not whn.http.calls and not whn.context._sent_messages
 
 
 @pytest.mark.asyncio

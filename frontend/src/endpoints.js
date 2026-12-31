@@ -162,10 +162,11 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
       else {
         // Reuse only presentation data, never the old route or owner. Refresh replaces it all.
         const profiles = new Map()
-        for (const row of data.endpoints) for (const item of row.targets) profiles.set(item.key, item)
-        if (chosen) profiles.set(chosen.key, chosen)
+        const profileKey = (row, item) => `${row.github_adapter ?? ''}:${item.key}`
+        for (const row of data.endpoints) for (const item of row.targets) profiles.set(profileKey(row, item), item)
         for (const row of snapshot.endpoints) for (const item of row.targets) {
-          const saved = profiles.get(item.key)
+          const isChosen = chosen && row.path === (issued?.path ?? params.path) && chosen.key === item.key
+          const saved = isChosen ? chosen : profiles.get(profileKey(row, item))
           if (saved) Object.assign(item, { name: saved.name, avatar: saved.avatar, group_number: saved.group_number })
         }
       }
@@ -385,7 +386,7 @@ export function mountEndpoints({ copyText, confirmAction, showNotice, setTheme }
         choice.setAttribute('aria-pressed', String(row.theme === key))
         themes.append(choice)
       }
-      detail.append(element('section', '', element('h3', '', 'OMP 卡片主题'), themes))
+      detail.append(element('section', '', element('h3', '', `${providers[row.provider]} 卡片主题`), themes))
     }
     const manage = element('div', 'ep-buttons')
     if (can('move')) manage.append(button('迁移目标', () => editor.show(row), 'button button-secondary'))

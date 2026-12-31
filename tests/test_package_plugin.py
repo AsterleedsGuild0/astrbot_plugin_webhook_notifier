@@ -162,6 +162,7 @@ def test_builtin_card_templates_are_in_package_file_list() -> None:
     assert "core/endpoint_cards.py" in files
     assert not any(path.startswith("templates/preview/") for path in files)
     assert "templates/github_card.html" in files
+    assert "core/onebot_delivery.py" in files
 
 
 def test_rebind_cli_is_explicitly_in_package_file_list() -> None:

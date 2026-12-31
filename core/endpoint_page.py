@@ -16,8 +16,8 @@ from astrbot.api.web import request
 from .delivery_status import HISTORY_LIMIT
 from .endpoint_sessions import Session, SessionDirectory
 from .github_ignore import IgnoreError, is_id_rule, is_login, resolve_people
-from .github_mentions import GitHubMentions, official_group, profile
-from .models import CARD_THEMES, DEFAULT_CARD_THEME, EndpointRecord, EndpointStatus, THEMED_PROVIDER
+from .github_mentions import GitHubMentions, mention_group, profile
+from .models import CARD_THEMES, DEFAULT_CARD_THEME, EndpointRecord, EndpointStatus, supports_theme
 from .registry import (
     DASHBOARD_OWNER, EndpointRegistry, RegistryConflictError, VISIBLE_STATUSES,
     active_github, normalize_endpoint_name, supports_omp_policy,
@@ -79,7 +79,7 @@ def _actions(record: EndpointRecord) -> list[str]:
     actions = ["delete"]
     if record.status in VISIBLE_STATUSES:
         actions.extend(("revoke", "rename"))
-        if record.provider == THEMED_PROVIDER:
+        if record.supports_theme:
             actions.append("theme")
         if supports_omp_policy(record):
             actions.append("policy")
@@ -100,7 +100,7 @@ def _revision(record: EndpointRecord) -> str:
     # A confirmation must refer to this instance, owner, name, lifecycle and route after chat edits.
     snapshot = [record.path, record.created_at, record.owner_platform_id, record.owner_user_id,
                 record.name, record.status, record.paused, record.token_hash, record.pending_request_id,
-                [(t.name, t.umo) for t in record.targets], record.policy]
+                [(t.name, t.umo) for t in record.targets], record.policy, record.github_adapter]
     return sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
 
 
@@ -125,12 +125,13 @@ async def list_endpoints(
             row["move_pending"] = True
         if record.status == EndpointStatus.ACTIVE.value and not record.token_hash:
             row["credential_unclaimed"] = True
-        if record.provider == THEMED_PROVIDER:
+        if record.supports_theme:
             row["theme"] = record.theme
         if "policy" in row["actions"]:
             row["policy"] = record.policy
             row["effective_policy"] = omp_defaults | record.policy
         if record.provider == "github":
+            row["github_adapter"] = record.github_adapter
             row["ignored"] = [
                 {"login": record.ignore_sender_logins.get(rule), "id": rule[3:]}
                 if is_id_rule(rule) else {"login": rule, "id": None}
@@ -140,13 +141,25 @@ async def list_endpoints(
 
     # Snapshot the delivery and route together before yielding. Writes must not depend
     # on a display lookup after credentials have been issued.
-    profiles = await directory.recipients({t.umo for r in records for t in r.targets}) if include_profiles else {}
+    # 同一实例名切换适配器后，数字 OpenID 也不能当作 OneBot 的 QQ 号查询或展示。
+    profiles = {}
+    mismatched = set()
+    if include_profiles:
+        for record in records:
+            if record.provider == "github":
+                platform = directory.context.get_platform_inst(record.owner_platform_id)
+                if platform is not None and not record.matches_adapter(platform.meta().name):
+                    mismatched.add(record.path)
+        profiles = await directory.recipients({
+            target.umo for record in records if record.path not in mismatched for target in record.targets
+        })
     for record, row in zip(records, rows, strict=True):
         row["targets"] = []
         for target in record.targets:
-            info = (profiles.get(target.umo) or Session(target.umo, "")).public()
+            session = profiles.get(target.umo) if record.path not in mismatched else None
+            info = (session or Session(target.umo, "")).public()
             info["alias"] = "" if target.name == "default" else target.name
-            if active_github(record) and official_group(directory.context, target.umo):
+            if active_github(record) and mention_group(directory.context, target.umo, record.github_adapter):
                 info["mentions"] = True
             row["targets"].append(info)
     return rows
@@ -165,10 +178,10 @@ async def mention_action(registry: EndpointRegistry, mentions: GitHubMentions,
         if active_github(record):
             for target in record.targets:
                 if Session(target.umo, "").key == body.get("target"):
-                    scope = official_group(mentions.context, target.umo)
+                    scope = mention_group(mentions.context, target.umo, record.github_adapter)
                     if scope:
                         return scope
-        raise PageError("请选择已绑定到当前 GitHub Endpoint 的 QQ 官方 Bot 普通群。")
+        raise PageError("请选择当前 GitHub Endpoint 已绑定的普通群，并确认 Bot 在线且只连接一个账号。")
 
     action = body["action"]
     path = body.get("path")
@@ -190,7 +203,7 @@ async def mention_action(registry: EndpointRegistry, mentions: GitHubMentions,
         login = body.get("login")
         if not is_login(login) or len(login) > 39 or login.endswith("[bot]"):
             raise PageError("请输入 GitHub 个人用户名（不含 @）。")
-        if action == "mention_save" and not isinstance(body.get("member_openid"), str):
+        if action == "mention_save" and not isinstance(body.get(scope.member_field), str):
             raise PageError("请选择互动过的群成员。")
         people = await resolve_people((login,))
         reauthorize()
@@ -252,20 +265,26 @@ async def create_endpoint(registry: EndpointRegistry, directory: SessionDirector
         raise PageError("名称只能用英文字母、数字、点、下划线和短横线，首尾须为字母或数字。")
     name = name or f"{provider}-{uuid4().hex[:8]}"
     theme = body.get("theme", DEFAULT_CARD_THEME)
-    if theme not in CARD_THEMES or ("theme" in body and provider != THEMED_PROVIDER):
-        raise PageError("只有 OMP 支持浅色或深色卡片主题。")
     ignored = body.get("ignored", [])
     if (not isinstance(ignored, list) or not all(isinstance(v, str) for v in ignored)
             or (ignored and provider != "github")):
         raise PageError("只有 GitHub 支持忽略名单，请填写用户名或 id:数字。")
     scope = (bot, DASHBOARD_OWNER, name)
-    umo = await directory.resolve(bot, provider, target)
+    umo, adapter = await directory.resolve(bot, provider, target)
+    # Older pages only offered GitHub for official Bots.
+    if provider == "github" and body.get("github_adapter", "qq_official") != adapter:
+        raise PageError("Bot 适配器已变更，请刷新后重新选择会话。", 409)
+    if theme not in CARD_THEMES or ("theme" in body and not supports_theme(provider, adapter)):
+        raise PageError("只有 OMP 和 OneBot GitHub 入口支持浅色或深色卡片主题。")
     rules, logins = await resolve(registry, tuple(ignored), creating=scope)
     if ignored:
-        umo = await directory.resolve(bot, provider, target)
+        umo, current_adapter = await directory.resolve(bot, provider, target)
+        if current_adapter != adapter:
+            raise PageError("Bot 适配器已变更，请刷新后重新选择会话。", 409)
     reauthorize()
     return registry.create_private_endpoint(
         *scope, umo, description="Dashboard", provider=provider, theme=theme,
+        github_adapter=adapter if provider == "github" else "qq_official",
         ignore_senders=rules, ignore_sender_logins=logins,
     )
 
@@ -282,7 +301,7 @@ async def change_endpoint(registry: EndpointRegistry, directory: SessionDirector
         with registry.locked_managed(path) as current:
             snapshot = _check_action(current, body)
         if action == "move":
-            target = await directory.resolve(snapshot.owner_platform_id, snapshot.provider, value)
+            target, adapter = await directory.resolve(snapshot.owner_platform_id, snapshot.provider, value)
         else:
             if not (is_login(value) or is_id_rule(value)):
                 raise IgnoreError("请填写 GitHub 用户名（不含 @）或 id:数字。")
@@ -292,7 +311,7 @@ async def change_endpoint(registry: EndpointRegistry, directory: SessionDirector
         record = _check_action(current, body)
         scope = (record.owner_platform_id, record.owner_user_id, record.name)
         if action == "move":
-            registry.move_known_target(*scope, target)
+            registry.move_known_target(*scope, target, adapter=adapter)
         elif action in ("pause", "resume"):
             if body.keys() != {"action", "path", "revision"}:
                 raise PageError("暂停和恢复不接受其他参数。")

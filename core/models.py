@@ -18,10 +18,12 @@ class EndpointStatus(str, enum.Enum):
     REVOKED = "revoked"
 
 
-# 通知卡片主题：Endpoint 级设置，只开放给 OMP Endpoint；缺省为浅色。
 CARD_THEMES = ("light", "dark")
 DEFAULT_CARD_THEME = "light"
-THEMED_PROVIDER = "omp"
+
+
+def supports_theme(provider: str, adapter: str) -> bool:
+    return provider == "omp" or (provider == "github" and adapter == "aiocqhttp")
 
 
 @dataclass
@@ -38,7 +40,7 @@ class EndpointRecord:
 
     每条记录对应一个独立 endpoint/token 绑定关系。
     渲染模式（render_mode）属于插件全局配置，不在 endpoint 级保存；
-    卡片主题（theme）是 endpoint 级设置，只有 OMP endpoint 可以不是浅色。
+    OMP 和 OneBot GitHub 的卡片主题（theme）按 endpoint 保存。
     token_hash 保存随机凭据的摘要；GitHub 用它作为轮换材料，另行派生 Secret。
     """
 
@@ -67,6 +69,15 @@ class EndpointRecord:
     paused: bool = False
     # 仅保存 OMP 入口的显式选择，缺失项在投递时继承。
     policy: dict[str, Any] = field(default_factory=dict)
+    # v3/v4 的 GitHub 入口只支持官方 Bot；不能根据实例名或目标 ID 猜测适配器。
+    github_adapter: str = "qq_official"
+
+    def matches_adapter(self, adapter: str) -> bool:
+        return self.provider != "github" or self.github_adapter == adapter
+
+    @property
+    def supports_theme(self) -> bool:
+        return supports_theme(self.provider, self.github_adapter)
 
 
 @dataclass(frozen=True)

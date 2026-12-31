@@ -9,13 +9,17 @@ function account(user) {
 }
 
 function openMappings(row, target, post, hideEndpoints) {
+  const onebot = row.github_adapter === 'aiocqhttp'
+  const field = onebot ? 'member_qq' : 'member_openid'
+  const identifier = id => onebot ? `QQ ${id}` : `OpenID ${id}`
+  const scope = element('strong', '', `${row.bot} · ${recipientLabel(target)}`)
   const title = element('h2', '', 'GitHub 用户映射')
   const message = element('p', '')
   message.setAttribute('role', 'status')
   const list = element('div', 'ep-mappings')
   const form = element('form', 'ep-mapping-editor')
   const content = element('div', 'ep-form-content',
-    element('strong', '', `${row.bot} · ${recipientLabel(target)}`),
+    scope,
     element('p', '', '此 Bot 在本群的所有 GitHub 入口共用映射。评论中提到该账号时，Bot 会在群里 @ 对应成员。'),
     list, form, message)
   const close = button('关闭', () => dialog.close(), 'button button-secondary')
@@ -55,14 +59,15 @@ function openMappings(row, target, post, hideEndpoints) {
     const result = await call(action, params)
     if (!result) return
     state = result
-    const members = new Map(state.members.map(item => [item.member_openid, item.name]))
+    if (onebot) scope.textContent = `${row.bot} · Bot QQ ${state.bot_qq} · ${recipientLabel(target)}`
+    const members = new Map(state.members.map(item => [item[field], item.name]))
     list.replaceChildren()
     for (const mapping of state.mappings) {
-      const name = members.get(mapping.member_openid)
+      const name = members.get(mapping[field])
       const edit = button('修改', () => editMapping(mapping))
       const remove = button('移除', () => refresh('mention_delete', { id: mapping.id, mapping_revision: state.mapping_revision }), 'ep-danger')
       list.append(element('div', 'ep-mapping', element('div', '', account(mapping),
-        element('small', '', `群成员：${name ? name + ' · ' : ''}${mapping.member_openid}`)), edit, remove))
+        element('small', '', `群成员：${name ? name + ' · ' : ''}${identifier(mapping[field])}`)), edit, remove))
     }
     if (!state.mappings.length) list.append(element('p', '', '本群尚未添加映射。'))
     editMapping()
@@ -94,17 +99,23 @@ function openMappings(row, target, post, hideEndpoints) {
     function populate(members, selected) {
       select.replaceChildren(new Option('选择与 Bot 互动过的成员', ''))
       for (const item of members) {
-        const label = item.name || item.member_openid
-        const suffix = item.name ? ` · ${item.member_openid.slice(-8)}` : ''
-        select.add(new Option(label + suffix, item.member_openid))
+        const id = item[field]
+        const label = item.name && !onebot ? `${item.name} · ${id.slice(-8)}`
+          : [identifier(id), item.name].filter(Boolean).join(' · ')
+        select.add(new Option(label, id))
       }
       select.value = selected
       if (select.selectedIndex < 0) select.selectedIndex = 0
     }
-    populate(state.members, previous?.member_openid ?? '')
+    populate(state.members, previous?.[field] ?? '')
     const reload = button('刷新成员', async () => {
       const latest = await call('mention_list')
       if (!latest) return
+      if (latest.mapping_revision !== state.mapping_revision) {
+        message.className = 'ep-danger'
+        message.textContent = 'Bot 账号或映射已变更，请关闭窗口并重新打开。'
+        return
+      }
       state.members = latest.members
       populate(state.members, select.value)
       update()
@@ -120,7 +131,7 @@ function openMappings(row, target, post, hideEndpoints) {
       verified.replaceChildren(...(user ? [account(user)] : []))
       submit.disabled = !user || !select.value
       const selected = state.members[select.selectedIndex - 1]
-      member.textContent = selected ? `${selected.name ? selected.member_openid + ' · ' : ''}最近互动 ${date.format(selected.last_seen * 1000)}` : ''
+      member.textContent = selected ? `${identifier(selected[field])} · 最近互动 ${date.format(selected.last_seen * 1000)}` : ''
     }
     form.oninput = () => { message.textContent = '' }
     login.oninput = () => { user = undefined; update() }
@@ -132,7 +143,7 @@ function openMappings(row, target, post, hideEndpoints) {
       event.preventDefault()
       if (!user || !select.value || content.inert) return
       refresh('mention_save', {
-        login: user.login, id: user.id, member_openid: select.value, mapping_revision: state.mapping_revision,
+        login: user.login, id: user.id, [field]: select.value, mapping_revision: state.mapping_revision,
         ...(previous && { previous_id: previous.id }),
       })
     }

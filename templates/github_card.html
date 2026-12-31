@@ -1,5 +1,10 @@
 <!doctype html>
+{% set onebot = event.github.onebot %}
+{% if onebot %}
+<html lang="zh-CN" data-theme="{{ event.theme|e }}">
+{% else %}
 <html lang="zh-CN">
+{% endif %}
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -79,6 +84,56 @@
     footer strong { font-size: 20px; }
     footer span, time { flex: none; }
     .source { margin-left: auto; }
+    {% if onebot %}
+    :root {
+      --paper: #fff; --ink: #19212a; --muted: #556271; --quote: #f3f6f8;
+      --green: #127740; --red: #c52539; --blue: #0969b7; --purple: #8045bd;
+    }
+    :root[data-theme="dark"] {
+      --paper: #151a22; --ink: #f1f6fa; --muted: #b4bfcb; --quote: #212b37;
+      --green: #62d692; --red: #ff8090; --blue: #75baff; --purple: #c7a0ff;
+    }
+    [data-tone="blue"] { --accent: var(--blue); }
+    [data-tone="purple"] { --accent: var(--purple); }
+    html, body { background: var(--paper); color: var(--ink); }
+    body { font-size: 23px; }
+    main { padding: 31px 38px 27px; border-bottom-width: 7px; }
+    header, footer { gap: 12px; }
+    header div, footer strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+    strong { color: var(--ink); }
+    .title, .push .title { margin-top: 26px; }
+    h2 { font-size: 36px; letter-spacing: -.02em; }
+    .number, .count, .path b { color: var(--muted); }
+    .branches strong { color: var(--accent); }
+    .branches, .stats, .path, .detail, ol { margin-top: 20px; }
+    .branches, .detail { gap: 12px; }
+    .path svg { margin-right: 12px; }
+    .path b { font-weight: 400; }
+    .path b, code { font: 22px/1.5 "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+    .detail { display: flex; align-items: center; }
+    .detail code, .detail span { overflow: hidden; text-overflow: ellipsis; }
+    li { font-size: 23px; line-height: 1.85; gap: 20px; }
+    .excerpt, blockquote p {
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+      overflow: hidden; font-size: 25px; line-height: 1.56;
+    }
+    .excerpt, blockquote { margin-top: 20px; }
+    blockquote { background: var(--quote); padding: 18px 22px; border-radius: 14px; }
+    blockquote b { color: var(--blue); }
+    footer { margin-top: 26px; font-size: 21px; }
+    footer strong { font-size: 22px; }
+    time { margin-left: auto; font-variant-numeric: tabular-nums; }
+    .avatar, .push .avatar { width: 48px; height: 48px; font-size: 24px; background: var(--quote); }
+    @media (max-width: 580px) {
+      main { padding: 22px 20px; }
+      header, footer { flex-wrap: wrap; }
+      header div { max-width: calc(100% - 40px); }
+      h1 { max-width: 100%; }
+      h2 { font-size: 30px; }
+      footer strong { max-width: calc(100% - 60px); }
+      time { font-size: 18px; }
+    }
+    {% endif %}
   </style>
 </head>
 <body>
@@ -87,36 +142,45 @@
     {{ value|e|replace('(', '&#40;'|safe)|replace('@', '&#64;'|safe) }}
   {%- endmacro %}
   {% set card = event.github %}
-  <main data-tone="{{ card.tone|e }}"{% if event.event == 'push' %} class="push"{% endif %}>
-    <header>
-      <div>{% if card.owner %}{{ text(card.owner) }} / {% endif %}<strong>{{ text(card.repo) }}</strong></div>
-      <h1>
-        <svg width="27" height="27" viewBox="0 0 24 24" aria-hidden="true">
-          {% if card.icon == 'comment' %}
+  {% macro icon(name, size=22) -%}
+        <svg width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" aria-hidden="true">
+          {% if name == 'repo' %}
+          <path d="M19 21V3H6a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h13M4 19a2 2 0 0 0 2 2h1M9 7h6M10 17v5l2-1.5 2 1.5v-5M17 21h2"/>
+          {% elif name == 'comment' %}
           <path d="M6 3.5h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-8l-5.5 4v-4.4A3 3 0 0 1 3 14.5v-8a3 3 0 0 1 3-3Z M7.5 8.5h9 M7.5 12.5h6"/>
-          {% elif card.icon == 'code' %}
+          {% elif name == 'code' %}
           <path d="m7 6-5 6 5 6m10-12 5 6-5 6M14 4 10 20"/>
-          {% elif card.icon == 'tag' %}
+          {% elif name == 'tag' %}
           <path d="M3 3h9l9 9-9 9-9-9Z"/><circle cx="8" cy="8" r="1.5"/>
-          {% elif card.icon == 'branch' %}
+          {% elif name == 'branch' %}
           <circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 8v8m12-8c0 6-12 2-12 8"/>
-          {% elif card.icon == 'push' %}
+          {% elif name == 'push' %}
           <path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>
-          {% elif card.icon == 'review' %}
+          {% elif name == 'review' %}
           <path d="M5 3h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-5 4v-4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M12 7v3.5m0 3v.2"/>
-          {% elif card.icon == 'merge' or card.icon == 'pr' %}
+          {% elif name == 'merge' or name == 'pr' %}
           <circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M6 7.5v9"/>
-          {% if card.icon == 'merge' %}<circle cx="18" cy="15" r="2.5"/><path d="M6 8c1 5 4 7 9.5 7"/>
+          {% if name == 'merge' %}<circle cx="18" cy="15" r="2.5"/><path d="M6 8c1 5 4 7 9.5 7"/>
           {% else %}<circle cx="18" cy="19" r="2.5"/><path d="M18 16.5V9a4 4 0 0 0-4-4h-2m3-3-3 3 3 3"/>{% endif %}
-          {% elif card.icon == 'reopen' %}
+          {% elif name == 'reopen' %}
           <path d="M3 4v6h6M3.5 10a9 9 0 1 1 1 7"/><circle cx="12" cy="12" r="1.5"/>
           {% else %}
           <circle cx="12" cy="12" r="9.25"/>
-          {% if card.icon == 'check' %}<path d="m7.5 12 3 3 6-6"/>
-          {% elif card.icon == 'closed' %}<path d="m9 9 6 6m0-6-6 6"/>
+          {% if name == 'check' %}<path d="m7.5 12 3 3 6-6"/>
+          {% elif name == 'closed' %}<path d="m9 9 6 6m0-6-6 6"/>
           {% else %}<circle cx="12" cy="12" r="1.6" fill="currentColor"/>{% endif %}
           {% endif %}
         </svg>
+  {%- endmacro %}
+  {% macro avatar() -%}
+    <div class="avatar">{% if card.avatar %}<img src="{{ card.avatar|e }}" alt="">{% else %}{{ card.initial|e }}{% endif %}</div>
+  {%- endmacro %}
+  <main data-tone="{{ card.tone|e }}"{% if event.event == 'push' %} class="push"{% endif %}>
+    <header>
+      {% if onebot %}{{ icon('repo', 24) }}{% endif %}
+      <div>{% if card.owner %}{{ text(card.owner) }} / {% endif %}<strong>{{ text(card.repo) }}</strong></div>
+      <h1>
+        {{ icon(card.icon, 27) }}
         {{ text(card.headline) }}
       </h1>
     </header>
@@ -130,9 +194,7 @@
       {% else %}
       <h2>{{ text(card.title) }}</h2>
       {% endif %}
-      {% if card.author %}
-      <div class="avatar">{% if card.avatar %}<img src="{{ card.avatar|e }}" alt="">{% else %}{{ card.initial|e }}{% endif %}</div>
-      {% endif %}
+      {% if card.author and not onebot %}{{ avatar() }}{% endif %}
     </div>
     {% if card.commits is not none or card.files is not none or card.additions is not none or card.deletions is not none %}
     <div class="stats">
@@ -149,15 +211,23 @@
     </div>
     {% elif card.head or card.base %}
     <p class="branches">
-      <svg width="22" height="22" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 8v8m12-8c0 6-12 2-12 8"/></svg>
+      {{ icon('branch') }}
       {% if card.head %}<code>{{ text(card.head) }}</code>{% endif %}
       {% if card.head and card.base %}<span>→</span>{% elif card.base %}<span>目标分支</span>{% else %}<span>源分支</span>{% endif %}
       {% if card.base %}<strong>{{ text(card.base) }}</strong>{% endif %}
     </p>
     {% elif card.detail %}
+    {% if onebot and card.icon == 'issue' %}
+    <p class="excerpt">{{ text(card.detail) }}</p>
+    {% elif onebot and event.event in ('workflow_run', 'release') %}
+    <p class="detail">{{ icon('tag' if event.event == 'release' else 'branch') }}<code>{{ text(card.detail) }}</code></p>
+    {% elif onebot %}
+    <p class="detail"><span>{{ text(card.detail) }}</span></p>
+    {% else %}
     <p class="detail">{{ text(card.detail) }}</p>
+    {% endif %}
     {% elif card.file_path %}
-    <p class="path"><code>{{ text(card.file_path) }}</code>{% if card.line %}<b>:{{ card.line|e }}</b>{% endif %}</p>
+    <p class="path">{% if onebot %}{{ icon('code') }}{% endif %}<code>{{ text(card.file_path) }}</code>{% if card.line %}<b>:{{ card.line|e }}</b>{% endif %}</p>
     {% elif event.event == 'push' %}
     {% if card.shown %}
     <ol>
@@ -166,14 +236,20 @@
     {% endif %}
     {% if card.remaining %}<p class="more">另有 {{ card.remaining }} 条</p>{% endif %}
     {% endif %}
+    {% if onebot and card.comment %}
+    <blockquote><p>{% for part, mentioned in card.comment %}{% if mentioned %}<b>{{ text(part) }}</b>{% else %}{{ text(part) }}{% endif %}{% endfor %}</p></blockquote>
+    {% endif %}
     <footer>
       {% if card.author %}
+      {% if onebot %}{{ avatar() }}{% endif %}
       <strong>{{ text(card.author) }}</strong>
       {% if event.event == 'push' %}<span>推送人</span>{% elif card.icon == 'merge' %}<span>合并人</span>{% elif event.event == 'release' %}<span>发布人</span>{% endif %}
-      {% if card.time %}<span>·</span>{% endif %}
+      {% if card.time and not onebot %}<span>·</span>{% endif %}
+      {% elif onebot %}
+      <strong>GitHub</strong>
       {% endif %}
       {% if card.time %}<time>{% if card.received %}接收时间 {% endif %}{{ card.time|e }}</time>{% endif %}
-      <span class="source">GitHub</span>
+      {% if not onebot %}<span class="source">GitHub</span>{% endif %}
     </footer>
   </main>
 </body>

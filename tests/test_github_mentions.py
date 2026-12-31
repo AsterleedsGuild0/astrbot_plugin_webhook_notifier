@@ -1,9 +1,11 @@
-"""Synthetic official Bots, registered Dashboard API and signed loopback GitHub deliveries."""
+"""Synthetic QQ Bots, registered Dashboard API and signed loopback GitHub deliveries."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import sys
+from types import SimpleNamespace
 
 import pytest
 from astrbot.api.web import request
@@ -12,7 +14,8 @@ from astrbot_plugin_webhook_notifier.core import endpoint_page
 from astrbot_plugin_webhook_notifier.core.github_comment import added_mentions
 from astrbot_plugin_webhook_notifier.core.models import TargetAlias
 from core.qq_delivery import _message
-from .test_endpoint_move import reload_plugin
+from .test_endpoint_lifecycle import onebot_sessions as onebot_sessions
+from .test_endpoint_move import onebot, reload_plugin
 from .test_endpoint_page import page as page
 from .test_github import ISSUE, parse, payload_for
 from .test_github_http import BOT, event, local_upload as local_upload, whn as whn
@@ -223,7 +226,7 @@ async def test_write_snapshot_recomputes_mapping_access_without_contact_lookup(b
 
 
 @pytest.mark.asyncio
-async def test_private_revoked_and_non_official_targets_are_not_mapping_scopes(bots, page):
+async def test_private_revoked_and_channel_targets_are_not_mapping_scopes(bots, page):
     await bots.create()
     row, = (await page())["endpoints"]
     target, = row["targets"]
@@ -239,6 +242,117 @@ async def test_private_revoked_and_non_official_targets_are_not_mapping_scopes(b
     revoked = next(r for r in (await page())["endpoints"] if r["name"] == "group")
     await page("mention_list", revoked, target=key, status=400)
     assert not bots.lookups
+
+
+class _OneBotEvent(dict):
+    """The native aiocqhttp.Event is a dict subclass, not an object with raw_data."""
+
+
+@pytest.fixture
+def onebot_group(whn, onebot_sessions, monkeypatch):
+    monkeypatch.setitem(sys.modules, "aiocqhttp", SimpleNamespace(Event=_OneBotEvent))
+    platform, _, umos = onebot_sessions
+    platform.get_client()._wsr_api_clients = {"10002": object()}
+    umos.update(("aiocqhttp:GroupMessage:20002", "aiocqhttp:GroupMessage:20003"))
+    whn.users["me"]["type"] = whn.users["author"]["type"] = "User"
+    return platform
+
+
+async def _observe_onebot(app, *, member="10001", group="20002", awake=True, client=None,
+                         raw_type=_OneBotEvent, **changes):
+    item = onebot("status", group=group, user=member)
+    item.bot = client or app.context.get_platform_inst("aiocqhttp").get_client()
+    item.is_at_or_wake_command = awake
+    item.unified_msg_origin = f"aiocqhttp:GroupMessage:{member}_{group}"
+    raw = raw_type(post_type="message", message_type="group", sub_type="normal", group_id=int(group),
+                   self_id=10002, user_id=member, sender={"user_id": member, "card": "群名片", "nickname": "昵称"})
+    raw.update(changes)
+    item.message_obj = SimpleNamespace(raw_message=raw, self_id="10002")
+    observer = app.plugin.remember_github_member
+    if observer._custom_filter.filter(item, app.config):
+        await observer(item)
+
+
+async def _onebot_endpoint(page, group="20002"):
+    sessions = (await page("sessions", bot="aiocqhttp"))["sessions"]
+    key = next(item["key"] for item in sessions if item["id"] == group)
+    result = await page("create", bot="aiocqhttp", provider="github", github_adapter="aiocqhttp",
+                        target=key, name="repo" + group)
+    row = next(row for row in result["endpoints"] if row["targets"][0]["key"] == key)
+    assert row["targets"][0]["mentions"]
+    return row, key
+
+
+@pytest.mark.asyncio
+async def test_onebot_only_native_addressed_group_authors_can_be_mapped(whn, page, onebot_group):
+    await _observe_onebot(whn)
+    row, key = await _onebot_endpoint(page)
+    other, other_key = await _onebot_endpoint(page, "20003")
+    for changes in (
+        {"awake": False}, {"client": object()}, {"raw_type": dict}, {"post_type": "notice"},
+        {"message_type": "private"}, {"sub_type": "anonymous"}, {"anonymous": {"id": 42}},
+        {"group_id": 20003}, {"self_id": 10003}, {"user_id": 10004}, {"sender": {"user_id": 10004}},
+        {"member": "10002"}, {"member": "all"}, {"member": "0"}, {"member": "010001"}, {"member": "１２３"},
+    ):
+        await _observe_onebot(whn, **changes)
+    assert not (await page("mention_list", row, target=key))["members"]
+    await _observe_onebot(whn, user_id=10001, sender={"user_id": 10001, "card": "群名片", "nickname": "昵称"})
+    snapshot = await page("mention_list", row, target=key)
+    member, = snapshot["members"]
+    assert snapshot["bot_qq"] == "10002" and member["member_qq"] == "10001" and member["name"] == "群名片"
+    assert "member_openid" not in member
+    empty = await page("mention_list", other, target=other_key)
+    assert not empty["members"]
+    params = dict(login="me", id="102", mapping_revision=snapshot["mapping_revision"])
+    await page("mention_save", row, target=key, **params, member_openid="10001", status=400)
+    await page("mention_save", row, target=key, **params, member_qq="10004", status=409)
+    await page("mention_save", other, target=other_key, login="me", id="102", member_qq="10001",
+               mapping_revision=empty["mapping_revision"], status=409)
+    saved = await page("mention_save", row, target=key, **params, member_qq="10001")
+    assert saved["mappings"][0]["member_qq"] == "10001"
+    await _observe_onebot(whn, member="10004", sender={"user_id": 10004, "nickname": "昵称"})
+    updated = await page("mention_save", row, target=key, login="me", id="102", previous_id="102",
+                         member_qq="10004", mapping_revision=saved["mapping_revision"])
+    assert updated["mappings"][0]["member_qq"] == "10004"
+    result = await page("mention_delete", row, target=key, id="102", mapping_revision=updated["mapping_revision"])
+    assert not result["mappings"]
+
+
+@pytest.mark.asyncio
+async def test_onebot_account_switch_and_replay_do_not_reuse_mentions(whn, page, onebot_group):
+    row, key = await _onebot_endpoint(page)
+    await _observe_onebot(whn)
+    snapshot = await page("mention_list", row, target=key)
+    for login, user_id in (("me", "102"), ("author", "101")):
+        snapshot = await page("mention_save", row, target=key, login=login, id=user_id, member_qq="10001",
+                              mapping_revision=snapshot["mapping_revision"])
+    mentions = whn.plugin._github_mentions
+    umo = "aiocqhttp:GroupMessage:20002"
+    targets = [TargetAlias("default", umo)]
+    notification = parse("issue_comment", json.loads(comment("@me @author", 42)))
+    resolved = await mentions.resolve(notification, targets, native=True)
+    client = onebot_group.get_client()
+    client._wsr_api_clients = {"10003": object()}
+    assert not mentions.claim_onebot(umo, resolved)
+    current = await page("mention_list", row, target=key)
+    assert current["bot_qq"] == "10003" and not current["members"] and not current["mappings"]
+    await page("mention_delete", row, target=key, id="102", mapping_revision=snapshot["mapping_revision"], status=409)
+    for invalid in (None, {}, ["10002"], {"*": object()}, {10002: object()}, {"10002": object(), "10003": object()}):
+        client._wsr_api_clients = invalid
+        await page("mention_list", row, target=key, status=400)
+        assert not mentions.claim_onebot(umo, resolved)
+    client._wsr_api_clients = {"10002": object()}
+    assert not mentions.claim(umo, resolved)
+    assert mentions.claim_onebot(umo, resolved) == ("10001",)
+    assert not mentions.claim_onebot(umo, resolved)
+    await reload_plugin(whn)
+    whn.lookups.clear()
+    assert not await whn.plugin._github_mentions.resolve(notification, targets, native=True)
+    assert not whn.lookups
+    onebot_group.meta = lambda: SimpleNamespace(name="qq_official", id="aiocqhttp")
+    onebot_group.appid = "10002"
+    onebot_group._session_scene = {"20002": "group"}
+    await page("mention_list", row, target=key, status=400)
 
 
 @pytest.mark.asyncio

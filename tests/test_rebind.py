@@ -63,6 +63,25 @@ def test_rebind_in_mixed_snapshot_preserves_unrelated_github_identity(tmp_path):
     assert rebound.get_scoped("new-bot", "owner", "plain").path == plain.path
 
 
+def test_rebind_cli_preserves_onebot_github_binding_on_execute_and_rollback(tmp_path):
+    registry = EndpointRegistry(tmp_path)
+    record, _ = registry.create_private_endpoint(
+        "old-bot", "10001", "repo", "old-bot:GroupMessage:42",
+        provider="github", github_adapter="aiocqhttp", theme="dark", ignore_senders=("id:55",),
+    )
+    path = _registry_path(tmp_path)
+    manifest = tmp_path / "audit.json"
+    cli = ["--registry", str(path), "--confirm-offline"]
+    assert rebind_main([*cli, "--execute", "--source-platform-id", "old-bot",
+                        "--destination-platform-id", "new-bot", "--manifest", str(manifest)]) == 0
+    moved = EndpointRegistry(tmp_path).get_scoped("new-bot", "10001", "repo")
+    assert moved.targets[0].umo == "new-bot:GroupMessage:42"
+    assert moved.github_adapter == "aiocqhttp" and moved.github_instance == record.github_instance
+    assert moved.theme == "dark" and moved.ignore_senders == ["id:55"]
+    assert rebind_main([*cli, "--rollback-manifest", str(manifest)]) == 0
+    assert EndpointRegistry(tmp_path).get_scoped("old-bot", "10001", "repo") == record
+
+
 def test_rebind_keeps_paused_route_and_omp_filter_together(tmp_path):
     registry = EndpointRegistry(tmp_path)
     record, token = registry.create_private_endpoint(

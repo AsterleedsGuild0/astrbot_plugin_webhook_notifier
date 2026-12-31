@@ -219,8 +219,8 @@ async def test_fallback_multiple_targets_and_untrusted_address(
     app.config["server"]["public_base_url"] = "https://unsafe.invalid/?key=private"
     record, _ = create(app, "multi", provider="omp")
     record.targets.append(TargetAlias("备用", f"{BOT}:FriendMessage:987654321"))
-    monkeypatch.setattr(app._registry, "list_visible_by_owner", lambda *_: [record])
-    monkeypatch.setattr(app._registry, "get_scoped", lambda *_: record)
+    monkeypatch.setattr(app._registry, "list_visible_by_owner", lambda *_, adapter: [record])
+    monkeypatch.setattr(app._registry, "get_scoped", lambda *_, adapter: record)
     if mode == "text":
         app.config["render_mode"] = "text"
     elif mode == "invalid":
@@ -328,6 +328,19 @@ def onebot(command):
     item = CommandEvent("whn " + command, private=True)
     item.chain_result = MessageChain
     return item
+
+
+async def test_onebot_github_info_shows_card_theme_and_ignore_rules(cards):
+    app, _, _ = cards
+    bot = "aiocqhttp"
+    app.context.get_platform_inst(bot).meta = lambda: SimpleNamespace(name=bot)
+    record, _ = create(
+        app, "repo", bot=bot, user="10001", target=f"{bot}:GroupMessage:20002",
+        provider="github", github_adapter=bot, theme="dark", ignore_senders=("id:42",),
+    )
+    (detail,) = await images(app, onebot("info repo"))
+    assert "深色" in detail and "id:42" in detail
+    assert "降噪" not in detail and "通知类型" not in detail and record.path not in detail
 
 
 async def test_onebot_no_isolated_alias_and_mask_only_legacy_card_name(

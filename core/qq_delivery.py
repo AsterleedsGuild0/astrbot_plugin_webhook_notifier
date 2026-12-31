@@ -70,7 +70,7 @@ def _omp_image_name(encoded: str, *, timeline: bool) -> str:
     raise QQError()
 
 
-def _png(image: str | bytes) -> tuple[bytes, int, int]:
+def verified_png(image: str | bytes) -> tuple[bytes, int, int]:
     from PIL import Image
 
     if isinstance(image, str):
@@ -283,7 +283,7 @@ class QQDelivery:
                 on_page_accepted()
 
     async def _upload(self, image: str | bytes) -> str:
-        data, width, height = await asyncio.to_thread(_png, image)
+        data, width, height = await asyncio.to_thread(verified_png, image)
         md5 = hashlib.md5(data, usedforsecurity=False).hexdigest()
         prepared = await self._request(
             "POST",

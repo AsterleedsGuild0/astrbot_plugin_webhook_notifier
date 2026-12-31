@@ -214,7 +214,7 @@ async def test_ignore_rejects_wrong_identity_and_invalid_batches_without_writes(
         (guild, "频道私信"),
         (mismatched, "C2C"),
         (wrong_origin, "C2C"),
-        (onebot(command), "QQ 官方"),
+        (onebot(command), "不存在"),
         (event(command, group=True), "私聊"),
         (event("ignore repo list", group=True), "私聊"),
         (event(command, user="other"), "不存在"),

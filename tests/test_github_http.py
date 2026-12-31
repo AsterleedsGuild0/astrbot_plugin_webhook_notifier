@@ -417,8 +417,11 @@ async def test_official_group_verification_and_owner_only_secret(whn):
 
 @pytest.mark.asyncio
 async def test_unsupported_commands_and_private_switch(whn):
+    unsupported = CommandEvent("whn token new private bad --provider github", private=True)
+    unsupported.get_platform_name = lambda: "qq_official_webhook"
+    (result,) = await collect(whn.plugin, unsupported)
+    assert "OneBot 或 QQ 官方 Bot" in result.text and not unsupported.sent_chains
     for target in [
-        CommandEvent("whn token new private bad --provider github", private=True),
         event("new private bad --ignore-sender author"),
         event("new private bad --provider github --ignore-sender"),
         event("new private bad --provider github --ignore-sender=me"),

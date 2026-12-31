@@ -11,6 +11,7 @@ from .test_command_security import (
     CommandEvent,
     collect,
     plugin as plugin,
+    sent_credential,
     verification_code,
 )
 from .test_github_http import event
@@ -46,6 +47,26 @@ async def test_daily_query_private_owner_and_date(plugin):
     assert "用法" in await query("work tomorrow")
     for scope in ({"user": "other"}, {"bot": "second"}, {"group": True}):
         assert "Desktop" not in await query("work yesterday", **scope)
+
+
+@pytest.mark.parametrize("kind", ["private", "group"])
+async def test_short_github_binds_numeric_onebot_session(plugin, kind):
+    app, _, _ = plugin
+    command = "private github repo" if kind == "private" else "group github 20002 repo"
+    item = CommandEvent("whn " + command, private=True)
+    (summary,) = await collect(app, item)
+    assert sent_credential(item).startswith("GitHub Secret: ")
+    assert "light" in summary.text
+    if kind == "group":
+        code = verification_code(summary.text)
+        verify = CommandEvent("whn verify " + code, private=False, group_id="20002")
+        (reply,) = await collect(app, verify)
+        assert "验证成功" in reply.text
+    else:
+        assert "enable_private_notifications" in summary.text
+    record = app._registry.get_scoped("aiocqhttp", "10001", "repo")
+    assert record.github_adapter == "aiocqhttp"
+    assert record.targets[0].umo == (item.unified_msg_origin if kind == "private" else verify.unified_msg_origin)
 
 
 async def test_same_name_management_and_exact_arguments(plugin):

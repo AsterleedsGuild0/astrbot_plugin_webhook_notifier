@@ -8,7 +8,7 @@
 
 | 我想收到什么？ | 从这里开始 | 支持的 Bot |
 | --- | --- | --- |
-| 仓库的提交、Issue、PR、评论、发布和 CI 结果 | [接入 GitHub](#接入-github)，需要仓库 Webhook 管理权限 | QQ 官方 WebSocket |
+| 仓库的提交、Issue、PR、评论、发布和 CI 结果 | [接入 GitHub](#接入-github)，需要仓库 Webhook 管理权限 | QQ 官方、OneBot |
 | 只看自己参与或被提及的 Issue、PR | 在个人设备运行 [GitHub 收件箱](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/tree/main/integrations/github_inbox)，无需配置仓库 Webhook | QQ 官方、OneBot |
 | 编程任务结束、出错或等我做决定 | [接入 Coding Agent](#接入-coding-agent)：OMP 或 OpenCode | QQ 官方、OneBot |
 | 自己的脚本发来的构建报告、更新日志 | [用 curl 发一条 Markdown 群通知](#快速开始) | QQ 官方、OneBot |
@@ -36,16 +36,18 @@
 
 ## 接入 GitHub
 
-以把一个仓库的动态发到 QQ 群为例。**不需要 GitHub 访问令牌**，也不必先跑 curl。请确认 QQ 官方 Bot 有 [`bot_state` 接口权限](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html)。私仓的标题、评论和提交摘要也会发给群成员，首次接入前请[备份注册表文件与密钥](docs/security-and-operations.md#github-secret-与备份)。
+以把一个仓库的动态发到 QQ 群为例。**不需要 GitHub 访问令牌**，也不必先跑 curl。使用 QQ 官方 Bot 时，请确认它有 [`bot_state` 接口权限](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html)。私仓的标题、评论和提交摘要也会发给群成员，首次接入前请[备份注册表文件与密钥](docs/security-and-operations.md#github-secret-与备份)。
 
 ### 1. 绑定 QQ 群
 
-1. **私聊官方 Bot** 发送 `whn group github repo`。`repo` 是自定名称，不是仓库地址。保存返回的地址、8 位短码和另一条消息中的 **GitHub Secret**。
-2. **10 分钟内**，由群主或管理员在目标群用 QQ 的 @ 功能选中同一个 Bot，发送 `whn verify <短码>`。把 `<短码>` 整体替换为收到的值。在哪个群验证就绑定哪个群，成功后不用回私聊确认。
+1. 私聊接收通知的 Bot。**OneBot** 发送 `whn group github <数字群号> repo`，**QQ 官方 Bot** 发送 `whn group github repo`。`repo` 是自定名称，不是仓库地址。保存返回的地址、8 位短码和另一条消息中的 **GitHub Secret**。
+2. **10 分钟内**，在目标群用 QQ 的 @ 功能选中同一个 Bot，发送 `whn verify <短码>`。OneBot 要求申请人本人在指定群以群主或管理员身份验证；官方 Bot 由目标群的群主或管理员验证，在哪个群验证就绑定哪个群。
 
 只想发到私聊？改发 `whn private github repo`，无需群验证。群聊和私聊都要收时，分别创建两个不同名称的入口，在 GitHub 添加两个 Webhook。
 
-管理员也可以在 **Webhook Notifier → Endpoint 管理 → 新建** 中选官方 Bot、GitHub 和目标会话，保存 URL 与 Secret 后直接进行下一步。
+管理员也可以在 **Webhook Notifier → Endpoint 管理 → 新建** 中选 Bot、GitHub 和目标会话，保存 URL 与 Secret 后直接进行下一步。
+
+OneBot 每个平台实例只接一个账号。首次创建会写入 [Registry v5](docs/security-and-operations.md#github-secret-与备份)，旧版插件不能读取。图片模式将评论摘要交给 T2I 渲染，私仓请先确认渲染服务可信。私聊 `whn token theme repo dark` 可以切换深色卡片。
 
 ### 2. 添加仓库 Webhook
 
@@ -86,7 +88,7 @@
 
 ### 3. 确认收到了什么
 
-保存后 GitHub 会发送 `ping`，目标群或私聊应收到带仓库名的「已连通」通知。若选择了全部事件或勾选了 **Issue comments**，用未被忽略的账号（自己的也行）在已有 Issue 下发一条评论。点「查看评论」应定位到这条评论，「查看议题」则打开整个 Issue。
+保存后 GitHub 会发送 `ping`，目标群或私聊应收到带仓库名的「已连通」通知。若选择了全部事件或勾选了 **Issue comments**，用未被忽略的账号（自己的也行）在已有 Issue 下发一条评论。OneBot 在同一条消息里发送摘要、卡片和原文链接，评论链接直达对应楼层；官方 Bot 则提供「查看评论」和「查看议题」按钮。
 
 没收到？打开该 Webhook 的 **Recent Deliveries → Response**：`401` 核对 Secret；`200 skipped` 看 `data.skip_reason`；`202 accepted` 只表示已排队，仍要检查群主动消息和 Bot 权限。详见[订阅与排障](docs/end-to-end-setup.md#github-仓库通知)。
 
@@ -181,11 +183,12 @@ JSON
 </details>
 
 <details>
-<summary>OMP：切换卡片主题</summary>
+<summary>OMP 和 OneBot GitHub：切换卡片主题</summary>
 
 | 操作 | 命令 | 说明 |
 | --- | --- | --- |
 | 切换深色 | `whn token theme my-omp dark` | 仅修改这个入口的 OMP 卡片 |
+| 切换深色 | `whn token theme repo dark` | 仅修改这个入口的 OneBot GitHub 卡片 |
 | 切换浅色 | `whn token theme my-omp light` | 不影响其他入口 |
 
 </details>
@@ -215,7 +218,7 @@ JSON
 
 **管理员**可在 Dashboard → Webhook Notifier → Endpoint 管理中按 Bot 和接收目标筛选、查看投递历史、迁移目标、调整 OMP 通知策略。网页创建的入口由 Dashboard 管理，接收人不会自动获得管理权。
 
-要把 GitHub 的个人提及变成群内 @，在对应群入口的「GitHub 用户映射」中核对登录名，再选择群成员。找不到人时，请对方先在群里原生 @ 同一官方 Bot，再刷新成员。无需私聊配对。
+要把 GitHub 的个人提及变成群内 @，在对应群入口的「GitHub 用户映射」中核对登录名，再选择群成员。找不到人时，请对方先在群里原生 @ 同一 Bot，再刷新成员。OneBot 按群内 QQ 号区分成员。无需私聊配对。
 
 ## 常见问题
 

@@ -4,6 +4,7 @@ import json
 import inspect
 import os
 import logging
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -280,6 +281,70 @@ def test_only_snapshots_with_github_records_require_new_reader(tmp_path):
     assert EndpointRegistry(tmp_path).authenticate_delivery(
         old.path, f"Bearer {token}"
     ).authorized
+
+
+def test_onebot_github_pins_adapter_until_last_terminal_record_is_deleted(tmp_path):
+    registry = EndpointRegistry(tmp_path)
+    path = tmp_path / REGISTRY_FILENAME
+    scope = ("bot", "10001")
+    target = "bot:FriendMessage:10001"
+    official, _ = registry.create_private_endpoint(*scope, "official", target, provider="github")
+    assert "github_adapter" not in next(iter(json.loads(path.read_bytes())["records"].values()))
+    registry = EndpointRegistry(tmp_path)
+    assert registry.get_scoped(*scope, "official").github_adapter == "qq_official"
+    registry.set_paused(*scope, "official", paused=True)
+    onebot, _ = registry.create_private_endpoint(
+        *scope, "repo", target, provider="github", github_adapter="aiocqhttp",
+    )
+    snapshot = json.loads(path.read_bytes())
+    assert snapshot["version"] == 5
+    assert {r["name"]: r["github_adapter"] for r in snapshot["records"].values()} == {
+        "official": "qq_official", "repo": "aiocqhttp",
+    }
+    registry = EndpointRegistry(tmp_path)
+    assert registry.get_scoped(*scope, "repo") == onebot
+    assert registry.get_scoped(*scope, "official") == replace(official, paused=True)
+    mismatch = replace(onebot, github_adapter="qq_official")
+    assert not registry.matches_test_snapshot(mismatch) and not registry.is_current_github(mismatch)
+    with pytest.raises(RegistryConflictError):
+        registry.move_endpoint(*scope, "repo", "qq_official", "current")
+    with pytest.raises(RegistryConflictError):
+        registry.move_endpoint(*scope, "official", "aiocqhttp", "42")
+    registry.revoke_endpoint(*scope, "repo")
+    assert json.loads(path.read_bytes())["version"] == 5
+    EndpointRegistry(tmp_path).delete_endpoint(*scope, "repo")
+    assert json.loads(path.read_bytes())["version"] == 4
+    assert EndpointRegistry(tmp_path).get_scoped(*scope, "official") == replace(official, paused=True)
+
+
+@pytest.mark.parametrize("damage", ["missing", "unknown", "version", "target", "mode"])
+def test_corrupt_onebot_github_binding_never_falls_back_to_official(tmp_path, damage):
+    registry = EndpointRegistry(tmp_path)
+    scope = ("bot", "10001")
+    for name in ("first", "second"):
+        registry.create_private_endpoint(
+            *scope, name, "bot:FriendMessage:10001", provider="github", github_adapter="aiocqhttp",
+        )
+    registry.move_endpoint(*scope, "first", "aiocqhttp", "42")
+    path = tmp_path / REGISTRY_FILENAME
+    snapshot = json.loads(path.read_bytes())
+    first = next(iter(snapshot["records"].values()))
+    if damage == "missing":
+        del first["github_adapter"]
+    elif damage == "unknown":
+        first["github_adapter"] = "other"
+    elif damage == "version":
+        snapshot["version"] = 3
+    elif damage == "target":
+        first["targets"][0]["umo"] = "bot:GroupMessage:1_42"
+    else:
+        info = next(iter(snapshot["pending"].values()))
+        info.update(group_binding_mode="bind_current_group", target_group_id=None)
+    damaged = json.dumps(snapshot).encode()
+    path.write_bytes(damaged)
+    with pytest.raises(RegistryLoadError):
+        EndpointRegistry(tmp_path)
+    assert path.read_bytes() == damaged
 
 
 @pytest.mark.parametrize("target_umo", [None, 123, ""])

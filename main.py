@@ -44,10 +44,10 @@ from .core.display import DEFAULT_DISPLAY_TIMEZONE, create_display_context
 from .core.models import (
     CARD_THEMES,
     DEFAULT_CARD_THEME,
-    THEMED_PROVIDER,
     EndpointRecord,
     EndpointStatus,
     ServerConfig,
+    supports_theme,
 )
 from .core.notification_policy import (
     MIN_COMPLETION_DURATION_DEFAULT,
@@ -171,7 +171,7 @@ def _command_positional_args_compat(handler: Any) -> Any:
 class _QQGroupInteraction(filter.CustomFilter):
     def filter(self, event: AstrMessageEvent, cfg: AstrBotConfig) -> bool:
         # Never wake a sleeping group just to observe a member.
-        return (event.is_at_or_wake_command and event.get_platform_name() == "qq_official"
+        return (event.is_at_or_wake_command and event.get_platform_name() in ("qq_official", "aiocqhttp")
                 and event.session.message_type == MessageType.GROUP_MESSAGE)
 
 
@@ -592,7 +592,7 @@ class WebhookNotifierPlugin(Star):
 
     @filter.custom_filter(_QQGroupInteraction, False, priority=100)
     async def remember_github_member(self, event: AstrMessageEvent) -> None:
-        """Observe an already-addressed official group, even if no reply will be sent."""
+        """Observe an already-addressed QQ group, even if no reply will be sent."""
         if self._registry and self._github_mentions:
             try:
                 self._github_mentions.remember(event, self._registry)
@@ -937,10 +937,11 @@ class WebhookNotifierPlugin(Star):
             yield self._plain_text_result(event, "Endpoint 管理尚未就绪。")
             return
         bot, owner = event.get_platform_id(), event.get_sender_id()
+        adapter = self._github_chat_adapter(event)
         if name is None:
-            records = registry.list_visible_by_owner(bot, owner)
+            records = registry.list_visible_by_owner(bot, owner, adapter=adapter)
         else:
-            record = registry.get_scoped(bot, owner, name)
+            record = registry.get_scoped(bot, owner, name, adapter=adapter)
             if not record or not visible_to_owner(record):
                 yield self._plain_text_result(event, "此 Bot 下没有您名下的同名入口，请核对名称。")
                 return
@@ -1251,7 +1252,7 @@ class WebhookNotifierPlugin(Star):
             lines.append(
                 f"{index}. owner={rec.owner_user_id} | name={rec.name} | "
                 f"provider={rec.provider} | "
-                + (f"theme={rec.theme} | " if rec.provider == THEMED_PROVIDER else "")
+                + (f"theme={rec.theme} | " if rec.supports_theme else "")
                 + f"Endpoint Path={rec.path} | "
                 f"status={rec.status}{'（已暂停）' if rec.paused else ''} | "
                 f"targets={target_names} ({len(rec.targets)}) | "
@@ -1376,7 +1377,9 @@ class WebhookNotifierPlugin(Star):
         registry = self._registry
         if not registry:
             return "Endpoint 管理尚未就绪。"
-        record = registry.get_scoped(event.get_platform_id(), event.get_sender_id(), args[0])
+        record = registry.get_scoped(
+            event.get_platform_id(), event.get_sender_id(), args[0], adapter=self._github_chat_adapter(event),
+        )
         if not record:
             return "此 Bot 下没有您名下的同名 Endpoint，请核对名称。"
         return describe_probe(await self._test_endpoint(record))
@@ -1400,6 +1403,8 @@ class WebhookNotifierPlugin(Star):
         meta = platform.meta() if platform is not None else None
         if not meta or meta.id != bot or meta.name not in ("aiocqhttp", "qq_official"):
             return DeliveryStatus("skipped", "adapter_capability_unknown")
+        if not record.matches_adapter(meta.name):
+            return DeliveryStatus("skipped", "adapter_changed")
         if meta.name == "qq_official" and any(
             ambiguous_official_group(record.provider, target.umo) for target in record.targets
         ):
@@ -1415,6 +1420,7 @@ class WebhookNotifierPlugin(Star):
             return (
                 self._enabled and self._registry is not None and self._server is server
                 and self.context.get_platform_inst(bot) is platform
+                and record.matches_adapter(platform.meta().name)
             )
 
         self._testing.add(record.path)
@@ -1447,7 +1453,7 @@ class WebhookNotifierPlugin(Star):
                 f"  {commands.short} token move <名称> group <数字群号|current>\n"
                 f"  {commands.short} token move <名称> private\n"
                 f"  {commands.short} token rotate <名称>\n"
-                f"  {commands.short} token theme <名称> <light|dark>  (omp)\n"
+                f"  {commands.short} token theme <名称> <light|dark>  (OMP / OneBot GitHub)\n"
                 f"  {commands.short} token revoke <名称>\n"
                 f"  {commands.short} token delete <名称>\n\n"
                 "新建群通知：私聊领取凭据，10 分钟内在目标群向同一 Bot 验证，群验证通过后生效。\n"
@@ -1456,7 +1462,7 @@ class WebhookNotifierPlugin(Star):
                 "误绑先 revoke 停止投递，需复用名称再 delete 后重新申请。\n"
                 "改名：所有者私聊原 Bot，URL 和凭据不变。请复制完整 Endpoint Path，不要按名称拼接 URL。\n"
                 "迁移：群验证通过即换绑，迁回本人私聊立即生效，URL 和凭据不变。\n"
-                "--theme 与 token theme 只适用于 omp endpoint，缺省为 light。\n"
+                "--theme 与 token theme 适用于 OMP 和 OneBot GitHub 入口，缺省为 light。\n"
                 "GitHub：创建时可重复加 --ignore-sender <用户名或 id:数字>。之后在原 Bot 单聊管理。\n"
                 "用户名是主页里的 login，不是显示名。查询失败可用 id:数字（见投递记录 sender.id）。\n"
                 "按保存的用户名或 id:数字 移除；旧规则用 remove login:<登录名>。\n"
@@ -1513,8 +1519,8 @@ class WebhookNotifierPlugin(Star):
                 f"  {commands.short} token new private [名称]\n"
                 f"  {commands.short} token new group <数字群号> [名称]  (aiocqhttp)\n"
                 f"  {commands.short} token new group current [名称]  (qq_official)\n"
-                "可选参数：--provider <provider>；omp 可加 --theme <light|dark>；"
-                "github 可重复加 --ignore-sender <用户名或 id:数字>（仅 QQ 官方 Bot）"
+                "可选参数：--provider <provider>；OMP 和 OneBot GitHub 可加 --theme <light|dark>；"
+                "GitHub 可重复加 --ignore-sender <用户名或 id:数字>"
             )
 
         # 只在完全省略 flag 时使用默认 Provider；错误参数不得静默回落。
@@ -1527,11 +1533,11 @@ class WebhookNotifierPlugin(Star):
         ignore_senders = tuple(flags.get("--ignore-sender", ()))
         if ignore_senders and provider != "github":
             return "❌ --ignore-sender 只适用于 github endpoint。"
-        if provider == "github":
-            if self._get_adapter_kind(event) != "qq_official":
-                return "❌ GitHub 通知仅支持 QQ 官方 Bot（WebSocket）。"
-            if not self._is_qq_c2c(event):
+        adapter = self._get_adapter_kind(event)
+        if provider == "github" and not self._github_chat_adapter(event):
+            if adapter == "qq_official":
                 return "❌ 请在 QQ 官方 Bot 单聊（C2C）中创建 GitHub 通知，不支持频道私信。"
+            return "请在 OneBot 或 QQ 官方 Bot 的本人私聊中创建 GitHub 通知。"
         provider_notice = ""
         if provider is None:
             provider = DEFAULT_PROVIDER
@@ -1550,7 +1556,7 @@ class WebhookNotifierPlugin(Star):
         provider_ok, provider_msg = self._validate_create_provider(provider)
         if not provider_ok:
             return provider_msg
-        theme_ok, theme_msg = self._validate_create_theme(provider, theme)
+        theme_ok, theme_msg = self._validate_create_theme(provider, theme, adapter)
         if not theme_ok:
             return theme_msg
         theme = theme or DEFAULT_CARD_THEME
@@ -1603,15 +1609,11 @@ class WebhookNotifierPlugin(Star):
         return flags, positional
 
     @staticmethod
-    def _validate_create_theme(provider: str, theme: str | None) -> tuple[bool, str]:
-        """--theme 只适用于 OMP endpoint；指定给其他 Provider 时直接拒绝，不静默保存。"""
+    def _validate_create_theme(provider: str, theme: str | None, adapter: str) -> tuple[bool, str]:
         if theme is None:
             return True, ""
-        if provider != THEMED_PROVIDER:
-            return (
-                False,
-                f"❌ --theme 只适用于 {THEMED_PROVIDER} endpoint，当前 provider 为 {provider}。",
-            )
+        if not supports_theme(provider, adapter):
+            return False, "❌ --theme 只适用于 OMP 和 OneBot GitHub 入口。"
         if theme not in CARD_THEMES:
             return (
                 False,
@@ -1683,6 +1685,7 @@ class WebhookNotifierPlugin(Star):
         owner_id = event.get_sender_id()
         platform_id = event.get_platform_id()
         target_umo = event.unified_msg_origin
+        github_adapter = self._get_adapter_kind(event) if provider == "github" else "qq_official"
 
         endpoint_name = normalize_endpoint_name(name_param or "private")
 
@@ -1697,6 +1700,7 @@ class WebhookNotifierPlugin(Star):
                 target_umo=target_umo,
                 description=f"私聊 endpoint for {owner_id}",
                 provider=provider,
+                github_adapter=github_adapter,
                 theme=theme,
                 ignore_senders=rules,
                 ignore_sender_logins=logins,
@@ -1760,7 +1764,7 @@ class WebhookNotifierPlugin(Star):
                     "<数字群号> [名称]"
                 )
             group_id = args[0].strip()
-            if not group_id.isdigit():
+            if not re.fullmatch(r"[1-9][0-9]*", group_id):
                 return "❌ aiocqhttp 群号必须是数字。"
             binding_mode = PREBOUND_GROUP
             target_group_id: str | None = group_id
@@ -1793,6 +1797,7 @@ class WebhookNotifierPlugin(Star):
                 target_group_id=target_group_id,
                 description=f"群聊 endpoint for {owner_id}",
                 provider=provider,
+                github_adapter=adapter_kind if provider == "github" else "qq_official",
                 theme=theme,
                 ignore_senders=rules,
                 ignore_sender_logins=logins,
@@ -1846,6 +1851,19 @@ class WebhookNotifierPlugin(Star):
             == f"{event.get_platform_id()}:FriendMessage:{openid}"
         )
 
+    def _github_chat_adapter(self, event: AstrMessageEvent) -> str:
+        """不同适配器即使复用同一实例名和用户 ID，也不共享 GitHub 管理权限。"""
+        adapter = self._get_adapter_kind(event)
+        if adapter == "qq_official" and self._is_qq_c2c(event):
+            return adapter
+        if adapter == "aiocqhttp":
+            user = event.get_sender_id()
+            if re.fullmatch(r"[1-9][0-9]*", user) and event.unified_msg_origin == (
+                f"{event.get_platform_id()}:FriendMessage:{user}"
+            ):
+                return adapter
+        return ""
+
     def _handle_token_pause(
         self, event: AstrMessageEvent, action: str, args: list[str], commands: _CommandRoots,
     ) -> str:
@@ -1864,6 +1882,7 @@ class WebhookNotifierPlugin(Star):
         try:
             path = registry.set_paused(
                 event.get_platform_id(), event.get_sender_id(), args[0], paused=action == "pause",
+                adapter=self._github_chat_adapter(event),
             )
         except RegistryConflictError as exc:
             return str(exc)
@@ -1893,7 +1912,8 @@ class WebhookNotifierPlugin(Star):
         name, new_name = args
         try:
             registry.rename_endpoint(
-                event.get_platform_id(), event.get_sender_id(), name, new_name
+                event.get_platform_id(), event.get_sender_id(), name, new_name,
+                adapter=self._github_chat_adapter(event),
             )
         except PendingCreationExpired as exc:
             return (
@@ -1926,6 +1946,8 @@ class WebhookNotifierPlugin(Star):
         adapter = self._get_adapter_kind(event)
         if adapter == "qq_official" and not self._is_qq_c2c(event):
             return "请在 QQ 官方 Bot 单聊（C2C）中迁移，不支持频道私信。"
+        if adapter == "aiocqhttp" and not self._github_chat_adapter(event):
+            return "请在本人 OneBot 私聊中迁移。"
         try:
             challenge = registry.move_endpoint(
                 event.get_platform_id(), event.get_sender_id(), args[0], adapter, group
@@ -2049,8 +2071,9 @@ class WebhookNotifierPlugin(Star):
     ) -> str:
         if not self._is_private(event):
             return "忽略名单必须由所有者在原 Bot 私聊中管理。"
-        if self._get_adapter_kind(event) != "qq_official" or not self._is_qq_c2c(event):
-            return "请在 QQ 官方 Bot 单聊（C2C）中管理忽略名单，不支持频道私信。"
+        adapter = self._github_chat_adapter(event)
+        if not adapter:
+            return "请在原 OneBot 私聊或 QQ 官方 Bot 单聊（C2C）中管理忽略名单，不支持频道私信。"
 
         action = args[1].lower() if len(args) >= 2 else ""
         if not (
@@ -2072,7 +2095,7 @@ class WebhookNotifierPlugin(Star):
         name = args[0]
         try:
             current = registry.github_ignore_target(
-                event.get_platform_id(), event.get_sender_id(), name
+                event.get_platform_id(), event.get_sender_id(), name, adapter=adapter,
             )
             if action != "list":
                 rules, logins = tuple(args[2:]), {}
@@ -2105,7 +2128,7 @@ class WebhookNotifierPlugin(Star):
 
         owner_id = event.get_sender_id()
         platform_id = event.get_platform_id()
-        records = registry.list_visible_by_owner(platform_id, owner_id)
+        records = registry.list_visible_by_owner(platform_id, owner_id, adapter=self._github_chat_adapter(event))
 
         if not records:
             return (
@@ -2128,7 +2151,7 @@ class WebhookNotifierPlugin(Star):
             )
 
             ignored = ""
-            if rec.ignore_senders and self._get_adapter_kind(event) == "qq_official":
+            if rec.ignore_senders:
                 ignored = f"   忽略账号: {ignore_text(rec)}\n"
             lines.append(
                 f"{'' if rec.paused else status_emoji + ' '}{rec.name}\n"
@@ -2166,7 +2189,7 @@ class WebhookNotifierPlugin(Star):
         owner_id = event.get_sender_id()
         platform_id = event.get_platform_id()
 
-        success, result = registry.rotate_token(platform_id, owner_id, name)
+        success, result = registry.rotate_token(platform_id, owner_id, name, adapter=self._github_chat_adapter(event))
         if not success:
             return f"❌ {result}"
 
@@ -2183,9 +2206,8 @@ class WebhookNotifierPlugin(Star):
         return [summary, _credential_message(record.provider, result, name)]
 
     @staticmethod
-    def _theme_line(record: Any, indent: str = "") -> str:
-        """OMP endpoint 才显示卡片主题；其他 Provider 不适用主题，不显示。"""
-        if record.provider != THEMED_PROVIDER:
+    def _theme_line(record: EndpointRecord, indent: str = "") -> str:
+        if not record.supports_theme:
             return ""
         return f"{indent}卡片主题: {_theme_text(record.theme)}\n"
 
@@ -2195,7 +2217,7 @@ class WebhookNotifierPlugin(Star):
         args: list[str],
         commands: _CommandRoots = PLACEHOLDER_COMMAND_ROOTS,
     ) -> str:
-        """切换自己 OMP endpoint 的卡片主题。"""
+        """切换自己入口的卡片主题。"""
         if not self._is_private(event):
             return "❌ 切换卡片主题请在私聊中执行。"
         if len(args) < 2:
@@ -2210,7 +2232,8 @@ class WebhookNotifierPlugin(Star):
         name = normalize_endpoint_name(" ".join(args[:-1]))
         theme = args[-1].strip()
         success, message = registry.set_endpoint_theme(
-            event.get_platform_id(), event.get_sender_id(), name, theme
+            event.get_platform_id(), event.get_sender_id(), name, theme,
+            adapter=self._github_chat_adapter(event),
         )
         if not success:
             return f"❌ {message}"
@@ -2242,7 +2265,7 @@ class WebhookNotifierPlugin(Star):
         owner_id = event.get_sender_id()
         platform_id = event.get_platform_id()
 
-        success, message = registry.revoke_endpoint(platform_id, owner_id, name)
+        success, message = registry.revoke_endpoint(platform_id, owner_id, name, adapter=self._github_chat_adapter(event))
         if not success:
             return f"❌ {message}"
 
@@ -2271,7 +2294,7 @@ class WebhookNotifierPlugin(Star):
         platform_id = event.get_platform_id()
         try:
             result, status = registry.delete_endpoint(
-                platform_id, event.get_sender_id(), name
+                platform_id, event.get_sender_id(), name, adapter=self._github_chat_adapter(event),
             )
         except Exception as exc:
             logger.error(
