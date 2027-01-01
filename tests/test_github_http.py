@@ -160,6 +160,8 @@ class Harness:
 
 @pytest_asyncio.fixture
 async def whn(tmp_path, monkeypatch):
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setenv("NETRC", str(tmp_path / "empty.netrc"))
     monkeypatch.setattr(
         StarTools, "get_data_dir", staticmethod(lambda plugin_name: str(tmp_path))
     )
@@ -201,7 +203,7 @@ async def whn(tmp_path, monkeypatch):
 
         def local_get(client, url, **options):
             if url in (AVATAR, AVATAR[:-1] + "5"):
-                assert not options["allow_redirects"] and 0 < client.timeout.total <= 2
+                assert not options["allow_redirects"] and client.timeout.total == 5
                 return local_avatar(client, url, **options)
             assert url.startswith("https://api.github.com/users/")
             assert not options["allow_redirects"] and 0 < client.timeout.total <= 5

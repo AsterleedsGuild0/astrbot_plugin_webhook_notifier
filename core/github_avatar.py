@@ -49,26 +49,56 @@ def _thumbnail(data: bytearray, fmt: str) -> bytes:
     return output.getvalue()
 
 
-async def _download(url: str, *, params: dict[str, str] | None = None) -> bytes:
+async def _download(url: str, *, github: bool = False) -> bytes:
+    started = time.monotonic()
+    status = 0
+
+    def failed(reason: str) -> bytes:
+        if github:
+            # The standalone acceptance packager also uses this downloader without AstrBot.
+            try:
+                from astrbot.api import logger
+            except ModuleNotFoundError as exc:
+                if exc.name != "astrbot":
+                    raise
+                return b""
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            logger.warning(
+                f"[WebhookNotifier] provider=github phase=avatar reason={reason} "
+                f"http_status={status} elapsed_ms={elapsed_ms}"
+            )
+        return b""
+
     try:
+        # AstrBot sets https_proxy/no_proxy. Do not route QQ contact pictures through it.
         async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=2), auto_decompress=False,
+            timeout=aiohttp.ClientTimeout(total=5 if github else 2, ceil_threshold=6),
+            trust_env=github, auto_decompress=False,
         ) as session:
+            params = {"s": "208"} if github else None
             async with session.get(url, params=params, allow_redirects=False) as response:
+                status = response.status
+                if status != 200:
+                    return failed("http_error")
                 fmt = _FORMATS.get(response.content_type)
+                if not fmt:
+                    return failed("unsupported_type")
                 size = response.content_length
-                if response.status != 200 or not fmt or (size and size > _MAX_BYTES):
-                    return b""
+                if size is not None and size > _MAX_BYTES:
+                    return failed("too_large")
                 data = bytearray()
                 async for chunk in response.content.iter_chunked(8192):
                     if len(data) + len(chunk) > _MAX_BYTES:
-                        return b""
+                        return failed("too_large")
                     data.extend(chunk)
                 if size is not None and size != len(data):
-                    return b""
-        return await asyncio.to_thread(_thumbnail, data, fmt)
-    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ImportError):
-        return b""
+                    return failed("length_mismatch")
+        png = await asyncio.to_thread(_thumbnail, data, fmt)
+        return png or failed("invalid_image")
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ImportError, ValueError) as exc:
+        if isinstance(exc, aiohttp.ClientResponseError):
+            status = exc.status or status
+        return failed(type(exc).__name__)
 
 
 async def qq_avatar(url: str) -> str:
@@ -166,7 +196,7 @@ class GitHubAvatarCache:
 
     async def _fetch(self, url: str, key: str, refresh: bool) -> bytes:
         try:
-            png = await _download(url, params={"s": "208"})
+            png = await _download(url, github=True)
             async with self._lock:
                 if png:
                     try:
