@@ -4,7 +4,7 @@
 
 ### OneBot 可以接收 GitHub 仓库通知
 
-私聊 OneBot 发送 `whn group github <数字群号> repo`，由本人在指定群验证；只发到好友私聊用 `whn private github repo`。支持浅色和深色卡片、忽略名单和群成员 @ 映射。群内有提醒时先单发 @，再依次单发卡片和原文链接，长链接不再撑宽图片气泡。QQ 官方 Bot 仍用原来的卡片和跳转按钮，不必重建入口。
+私聊 OneBot 发送 `whn group github <数字群号> repo`，由本人在指定群验证；只发到好友私聊用 `whn private github repo`。支持浅色和深色卡片、原文链接、忽略名单和群成员 @ 映射。先单发卡片，再把群成员 @ 和原文链接一起发出，长链接不再撑宽图片气泡。QQ 官方 Bot 仍用原来的卡片和跳转按钮，不必重建入口。
 
 首次申请 OneBot GitHub 入口会写入 Registry v5，旧版插件无法加载。请先[备份注册表与密钥](docs/security-and-operations.md#github-secret-与备份)。
 

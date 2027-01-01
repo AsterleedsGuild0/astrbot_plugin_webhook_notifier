@@ -26,10 +26,7 @@ def _encode_card(image: str | bytes) -> str:
     return 'base64://' + base64.b64encode(data).decode('ascii')
 
 
-def _content(event: GitHubEvent, image: str | None, *, text_mode: bool) -> list[dict]:
-    # Keep the card in its own bubble. A long URL widens a mixed QQ message.
-    if image:
-        return [{'type': 'image', 'data': {'file': image}}]
+def _plain_text(event: GitHubEvent, *, text_mode: bool) -> str:
     lines = [github_onebot_caption(event), event.repository, event.summary]
     lines.extend(f"{f['label']}：{f['value']}" for f in event.fields)
     if event.line and event.event == "pull_request_review_comment":
@@ -38,8 +35,7 @@ def _content(event: GitHubEvent, image: str | None, *, text_mode: bool) -> list[
         lines.append(event.excerpt)
     if event.comment_body and not (text_mode and event.event == "pull_request_review"):
         lines.append(comment_text(event.comment_body, plain=True, truncate=True))
-    text = neutralize_tags('\n'.join(filter(None, lines)))
-    return [{'type': 'text', 'data': {'text': text}}]
+    return neutralize_tags('\n'.join(filter(None, lines)))
 
 
 class OneBotDelivery:
@@ -148,8 +144,11 @@ class OneBotDelivery:
         # Keep the adapter dependency optional on official-only installations.
         from aiocqhttp.exceptions import ActionFailed
 
-        body = _content(event, image, text_mode=render is None)
-        link = [{'type': 'text', 'data': {'text': event.links[0]['url']}}]
+        card = [{'type': 'image', 'data': {'file': image}}] if image else None
+        text = event.links[0]['url']
+        if not card:
+            text = _plain_text(event, text_mode=render is None) + '\n' + text
+        plain = [{'type': 'text', 'data': {'text': text}}]
         resolved = {}
         if mentions and event.mention_logins:
             groups = (t for t, group, _ in ready if group)
@@ -170,13 +169,17 @@ class OneBotDelivery:
                     raise ValueError('missing OneBot receipt')
                 results.append(dict(name=target.name, ok=True))
 
+            if card:
+                await send(card)
+            # Claim only when the combined mention and text are ready to submit.
+            message = plain
             if group and resolved and mentions:
                 self._check()
                 members = mentions.claim_onebot(target.umo, resolved)
                 if members:
-                    await send([{"type": "at", "data": {"qq": qq}} for qq in members])
-            await send(body)
-            await send(link)
+                    message = [{"type": "at", "data": {"qq": qq}} for qq in members]
+                    message.append({"type": "text", "data": {"text": " " + text}})
+            await send(message)
 
         for target, group, number in ready:
             try:

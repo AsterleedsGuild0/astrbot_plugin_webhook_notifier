@@ -22,7 +22,7 @@
 
 AstrBot 4.26.8 只使用启动时的全局 T2I 服务。在 Dashboard 更换默认地址后须重启 AstrBot，仅保存配置或重载插件不会切换渲染服务。只有启动地址、当前默认地址和所有获准目标的地址一致时才渲染；不一致或无法确认启动地址时，按下方规则降级或不发送。
 
-同一 Bot 的获准目标仅在 T2I 地址一致时共用一张卡片。OneBot 分两条发送图片和原文链接；有群成员需要提醒时，最先单发一条 @。图片不上传 QQ 官方素材库。渲染失败时按 `fallback_to_text` 改发文字与链接或停止发送，已提交的消息不重试。官方 Bot 的 `html_image` 上传到 [QQ 素材库](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/material-management.html)，用 [Markdown](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html) 嵌图和按钮，投递结束后删除。清理失败不重发。目标渲染地址不一致、渲染失败或上传失败时，默认保留 Markdown 正文与按钮，`fallback_to_text=false` 则不发；不会改投默认渲染服务。
+同一 Bot 的获准目标仅在 T2I 地址一致时共用一张卡片。OneBot 先单发图片，再发送原文链接，群成员 @ 与链接同条。图片不上传 QQ 官方素材库。渲染失败时按 `fallback_to_text` 改发一条含链接的文字消息或停止发送，已提交的消息不重试。官方 Bot 的 `html_image` 上传到 [QQ 素材库](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/material-management.html)，用 [Markdown](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html) 嵌图和按钮，投递结束后删除。清理失败不重发。目标渲染地址不一致、渲染失败或上传失败时，默认保留 Markdown 正文与按钮，`fallback_to_text=false` 则不发；不会改投默认渲染服务。
 
 ## OMP 部署
 

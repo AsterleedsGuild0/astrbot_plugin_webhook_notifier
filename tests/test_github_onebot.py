@@ -102,8 +102,8 @@ async def test_group_card_and_migration_keep_same_webhook(whn, client):
     assert not whn.http.calls and not whn.context._sent_messages
 
 
-@pytest.mark.parametrize("lost", [False, True])
-async def test_mapped_native_at_only_once_even_if_first_receipt_was_lost(whn, client, page, lost):
+@pytest.mark.parametrize("lost_part", [None, "image", "text"])
+async def test_mapped_native_at_only_with_link_even_if_receipt_was_lost(whn, client, page, lost_part):
     secret = await create(whn)
     await _observe_onebot(whn)
     row, = (await page())["endpoints"]
@@ -113,16 +113,29 @@ async def test_mapped_native_at_only_once_even_if_first_receipt_was_lost(whn, cl
         snapshot = await page("mention_save", row, target=key, login=login, id=user_id, member_qq="10001",
                               mapping_revision=snapshot["mapping_revision"])
     body = "@me @Author 请看 [CQ:at,qq=all]"
-    if lost:
-        client.receipt = None
-    assert (await notify(whn, secret, body=body)).state == ("uncertain" if lost else "accepted")
+    call = client.call_action
+
+    async def intercept(action, **kwargs):
+        result = await call(action, **kwargs)
+        if action == "send_group_msg" and kwargs["message"][-1]["type"] == lost_part:
+            return None
+        return result
+
+    client.call_action = intercept
+    assert (await notify(whn, secret, body=body)).state == ("uncertain" if lost_part else "accepted")
     first, *rest = [args["message"] for _, args in client.sent]
-    assert first == [{"type": "at", "data": {"qq": "10001"}}]
-    assert [[s["type"] for s in msg] for msg in rest] == ([] if lost else [["image"], ["text"]])
+    assert [s["type"] for s in first] == ["image"]
+    combined = [{"type": "at", "data": {"qq": "10001"}},
+                {"type": "text", "data": {"text": " " + ISSUE + "#issuecomment-9"}}]
+    assert rest == ([] if lost_part == "image" else [combined])
     client.sent.clear()
-    client.receipt = {"message_id": -45}
+    client.call_action = call
     assert (await notify(whn, secret, "repeat", body)).state == "accepted"
-    assert [[s["type"] for s in args["message"]] for _, args in client.sent] == [["image"], ["text"]]
+    (image,), message = [args["message"] for _, args in client.sent]
+    assert image["type"] == "image"
+    assert message == (combined if lost_part == "image" else [
+        {"type": "text", "data": {"text": ISSUE + "#issuecomment-9"}}
+    ])
 
 
 async def test_probe_is_labeled_inside_the_card(whn, client):
@@ -218,11 +231,11 @@ async def test_failed_render_obeys_fallback_and_preserves_literal_text(whn, clie
     if not fallback:
         assert result.code == "card_failed" and not client.sent
         return
-    (action, args), (link_action, link_args) = client.sent
+    (action, args), = client.sent
     (text,) = args["message"]
-    assert action == link_action == "send_private_msg" and text["type"] == "text"
-    assert "仍可阅读 [CQ:at,qq=all]" in text["data"]["text"] and ISSUE not in text["data"]["text"]
-    assert link_args["message"] == [{"type": "text", "data": {"text": ISSUE + "#issuecomment-9"}}]
+    assert action == "send_private_msg" and text["type"] == "text"
+    assert "仍可阅读 [CQ:at,qq=all]" in text["data"]["text"]
+    assert text["data"]["text"].endswith("\n" + ISSUE + "#issuecomment-9")
 
 
 async def test_text_preview_does_not_drop_bracketed_label_and_following_content(whn, client):
@@ -248,10 +261,10 @@ async def test_review_body_is_only_in_image_or_image_fallback(whn, client, mode)
     status, _ = await whn.post(secret, kind="pull_request_review", bot="aiocqhttp", data=json.dumps(payload).encode())
     assert status == 202
     await whn.drain()
-    (text,) = client.sent[0][1]["message"]
+    (_, args), = client.sent
+    (text,) = args["message"]
     content = text["data"]["text"]
-    assert "Reviewer" in content and "要求修改" in content and "#pullrequestreview-9" not in content
-    assert client.sent[1][1]["message"][0]["data"]["text"].endswith("#pullrequestreview-9")
+    assert "Reviewer" in content and "要求修改" in content and content.endswith("#pullrequestreview-9")
     assert ("请补充边界用例" in content) == (mode == "html_image")
     assert bool(client.rendered) == (mode == "html_image")
 
