@@ -26,17 +26,11 @@ def _encode_card(image: str | bytes) -> str:
     return 'base64://' + base64.b64encode(data).decode('ascii')
 
 
-def _message(event: GitHubEvent, image: str | None, *, text_mode: bool) -> list[dict]:
-    # Array segments keep user-provided text literal, including CQ-looking strings.
-    caption = github_onebot_caption(event)
-    link = event.links[0]['url']
+def _content(event: GitHubEvent, image: str | None, *, text_mode: bool) -> list[dict]:
+    # Keep the card in its own bubble. A long URL widens a mixed QQ message.
     if image:
-        return [
-            {'type': 'text', 'data': {'text': caption + '\n'}},
-            {'type': 'image', 'data': {'file': image}},
-            {'type': 'text', 'data': {'text': '\n' + link}},
-        ]
-    lines = [caption, event.repository, event.summary]
+        return [{'type': 'image', 'data': {'file': image}}]
+    lines = [github_onebot_caption(event), event.repository, event.summary]
     lines.extend(f"{f['label']}：{f['value']}" for f in event.fields)
     if event.line and event.event == "pull_request_review_comment":
         lines.append(f'行号：{event.line}')
@@ -45,7 +39,7 @@ def _message(event: GitHubEvent, image: str | None, *, text_mode: bool) -> list[
     if event.comment_body and not (text_mode and event.event == "pull_request_review"):
         lines.append(comment_text(event.comment_body, plain=True, truncate=True))
     text = neutralize_tags('\n'.join(filter(None, lines)))
-    return [{'type': 'text', 'data': {'text': text + '\n' + link}}]
+    return [{'type': 'text', 'data': {'text': text}}]
 
 
 class OneBotDelivery:
@@ -154,38 +148,42 @@ class OneBotDelivery:
         # Keep the adapter dependency optional on official-only installations.
         from aiocqhttp.exceptions import ActionFailed
 
-        body = _message(event, image, text_mode=render is None)
+        body = _content(event, image, text_mode=render is None)
+        link = [{'type': 'text', 'data': {'text': event.links[0]['url']}}]
         resolved = {}
         if mentions and event.mention_logins:
             groups = (t for t, group, _ in ready if group)
             resolved = await mentions.resolve(event, groups, native=True)
 
-        async def submit(target: TargetAlias, group: bool, number: int):
-            # wait_for schedules a task. Keep the final scope check and claim inside it.
-            self._check()
-            message = body
+        async def submit(target: TargetAlias, group: bool, number: int) -> None:
+            # Each receipt is final. Keep it even if a later part is refused or interrupted.
+            async def send(message: list[dict]) -> None:
+                self._check()
+                if on_attempt:
+                    on_attempt()
+                response = await self.client.call_action(
+                    "send_group_msg" if group else "send_private_msg",
+                    self_id=self.account, message=message,
+                    **({"group_id": number} if group else {"user_id": number}),
+                )
+                if not isinstance(response, dict) or not re.fullmatch(r'-?[0-9]+', str(response.get('message_id'))):
+                    raise ValueError('missing OneBot receipt')
+                results.append(dict(name=target.name, ok=True))
+
             if group and resolved and mentions:
+                self._check()
                 members = mentions.claim_onebot(target.umo, resolved)
                 if members:
-                    message = [{"type": "at", "data": {"qq": qq}} for qq in members]
-                    message.append({"type": "text", "data": {"text": " "}})
-                    message.extend(body)
-            if on_attempt:
-                on_attempt()
-            return await self.client.call_action(
-                "send_group_msg" if group else "send_private_msg",
-                self_id=self.account, message=message,
-                **({"group_id": number} if group else {"user_id": number}),
-            )
+                    await send([{"type": "at", "data": {"qq": qq}} for qq in members])
+            await send(body)
+            await send(link)
 
         for target, group, number in ready:
             try:
                 # Revalidate after rendering and any GitHub lookups. No retry once submitted.
                 if render or event.mention_logins or len(targets) > 1:
                     await self._relationship(group, number)
-                response = await asyncio.wait_for(submit(target, group, number), 10)
-                if not isinstance(response, dict) or not re.fullmatch(r'-?[0-9]+', str(response.get('message_id'))):
-                    raise ValueError('missing OneBot receipt')
+                await asyncio.wait_for(submit(target, group, number), 10)
             except Skipped as exc:
                 skip(target, str(exc))
             except Exception as exc:
@@ -193,6 +191,5 @@ class OneBotDelivery:
                 results.append(dict(name=target.name, ok=False, error=reason))
                 logger.error(f"{context} reason={reason} type={type(exc).__name__}")
             else:
-                results.append(dict(name=target.name, ok=True))
                 logger.info(f'{context} reason=qq_accepted')
         return results

@@ -88,7 +88,7 @@ OneBot 每个平台实例只接一个账号。首次创建会写入 [Registry v5
 
 ### 3. 确认收到了什么
 
-保存后 GitHub 会发送 `ping`，目标群或私聊应收到带仓库名的「已连通」通知。若选择了全部事件或勾选了 **Issue comments**，用未被忽略的账号（自己的也行）在已有 Issue 下发一条评论。OneBot 在同一条消息里发送摘要、卡片和原文链接，评论链接直达对应楼层；官方 Bot 则提供「查看评论」和「查看议题」按钮。
+保存后 GitHub 会发送 `ping`，目标群或私聊应收到带仓库名的「已连通」通知。若选择了全部事件或勾选了 **Issue comments**，用未被忽略的账号（自己的也行）在已有 Issue 下发一条评论。OneBot 单独发送卡片，随后自动发送直达评论楼层的原文链接。需要提醒群成员时，会在卡片前单独发一条 @。官方 Bot 则提供「查看评论」和「查看议题」按钮。
 
 没收到？打开该 Webhook 的 **Recent Deliveries → Response**：`401` 核对 Secret；`200 skipped` 看 `data.skip_reason`；`202 accepted` 只表示已排队，仍要检查群主动消息和 Bot 权限。详见[订阅与排障](docs/end-to-end-setup.md#github-仓库通知)。
 

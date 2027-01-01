@@ -88,19 +88,22 @@ async def test_group_card_and_migration_keep_same_webhook(whn, client):
     assert client.checks == [dict(group_id=20002, user_id=10002, no_cache=True)] * 2
     (umo, html), = client.rendered
     assert umo == "aiocqhttp:GroupMessage:20002" and "修复了换行问题" in html and "dark" in html
-    (action, args), = client.sent
-    assert action == "send_group_msg" and args["group_id"] == 20002
-    caption, image, link = args["message"]
-    assert caption["type"] == "text" and "#43" in caption["data"]["text"]
-    assert image["type"] == "image" and image["data"]["file"] == "base64://" + base64.b64encode(png_bytes()).decode()
-    assert link["data"]["text"].strip() == ISSUE + "#issuecomment-9"
+    image = {"type": "image", "data": {"file": "base64://" + base64.b64encode(png_bytes()).decode()}}
+    link = {"type": "text", "data": {"text": ISSUE + "#issuecomment-9"}}
+    assert client.sent == [
+        ("send_group_msg", {"group_id": 20002, "message": [part]}) for part in (image, link)
+    ]
+    client.sent.clear()
     await reply(whn, onebot("move repo private"))
     assert (await notify(whn, secret, "after-move")).state == "accepted"
-    assert client.sent[-1][0] == "send_private_msg" and client.sent[-1][1]["user_id"] == 10001
+    assert client.sent == [
+        ("send_private_msg", {"user_id": 10001, "message": [part]}) for part in (image, link)
+    ]
     assert not whn.http.calls and not whn.context._sent_messages
 
 
-async def test_mapped_native_at_only_once_even_if_first_receipt_was_lost(whn, client, page):
+@pytest.mark.parametrize("lost", [False, True])
+async def test_mapped_native_at_only_once_even_if_first_receipt_was_lost(whn, client, page, lost):
     secret = await create(whn)
     await _observe_onebot(whn)
     row, = (await page())["endpoints"]
@@ -110,22 +113,52 @@ async def test_mapped_native_at_only_once_even_if_first_receipt_was_lost(whn, cl
         snapshot = await page("mention_save", row, target=key, login=login, id=user_id, member_qq="10001",
                               mapping_revision=snapshot["mapping_revision"])
     body = "@me @Author 请看 [CQ:at,qq=all]"
-    client.receipt = None
-    assert (await notify(whn, secret, body=body)).state == "uncertain"
+    if lost:
+        client.receipt = None
+    assert (await notify(whn, secret, body=body)).state == ("uncertain" if lost else "accepted")
+    first, *rest = [args["message"] for _, args in client.sent]
+    assert first == [{"type": "at", "data": {"qq": "10001"}}]
+    assert [[s["type"] for s in msg] for msg in rest] == ([] if lost else [["image"], ["text"]])
+    client.sent.clear()
     client.receipt = {"message_id": -45}
     assert (await notify(whn, secret, "repeat", body)).state == "accepted"
-    first, second = [args["message"] for _, args in client.sent]
-    assert [s for s in first if s["type"] == "at"] == [{"type": "at", "data": {"qq": "10001"}}]
-    assert [s["type"] for s in second] == ["text", "image", "text"]
+    assert [[s["type"] for s in args["message"]] for _, args in client.sent] == [["image"], ["text"]]
 
 
-async def test_probe_is_labeled_before_the_image(whn, client):
+async def test_probe_is_labeled_inside_the_card(whn, client):
     await create(whn)
     result, = await collect(whn.plugin, CommandEvent("whn test repo", private=True))
     assert "已受理" in result.text
-    (action, args), = client.sent
-    assert action == "send_group_msg"
-    assert args["message"][0]["data"]["text"].startswith("测试通知")
+    assert "测试通知" in client.rendered[0][1]
+    (image,), (link,) = [args["message"] for _, args in client.sent]
+    assert image["type"] == "image"
+    assert link == {"type": "text", "data": {"text": "https://github.com/github/docs"}}
+
+
+@pytest.mark.parametrize("stop,code", [("reject", "qq_rejected"), ("switch", "adapter_changed"),
+                                        ("missing", "send_failed")])
+async def test_partial_delivery_is_not_retried_or_reported_as_unattempted(whn, client, stop, code):
+    secret = await create(whn)
+    call = client.call_action
+
+    async def intercept(action, **kwargs):
+        result = await call(action, **kwargs)
+        if action == "send_group_msg" and len(client.sent) == 1:
+            if stop == "switch":
+                client._wsr_api_clients = {"50005": object()}
+            else:
+                client.receipt = ActionFailed() if stop == "reject" else None
+        return result
+
+    client.call_action = intercept
+    status = await notify(whn, secret)
+    assert (status.state, status.code) == ("uncertain", code)
+    count = 1 if stop == "switch" else 2
+    assert len(client.sent) == count
+    assert client.sent[0][1]["message"][0]["type"] == "image"
+    replay, _ = await whn.post(secret, data=json.dumps(payload_for("issue_comment")).encode(),
+                               delivery="sample", bot="aiocqhttp")
+    assert replay == 200 and len(client.sent) == count
 
 
 async def test_private_switch_and_sender_filter_skip_before_lookup(whn, client):
@@ -185,10 +218,11 @@ async def test_failed_render_obeys_fallback_and_preserves_literal_text(whn, clie
     if not fallback:
         assert result.code == "card_failed" and not client.sent
         return
-    (action, args), = client.sent
+    (action, args), (link_action, link_args) = client.sent
     (text,) = args["message"]
-    assert action == "send_private_msg" and text["type"] == "text"
-    assert "仍可阅读 [CQ:at,qq=all]" in text["data"]["text"] and ISSUE in text["data"]["text"]
+    assert action == link_action == "send_private_msg" and text["type"] == "text"
+    assert "仍可阅读 [CQ:at,qq=all]" in text["data"]["text"] and ISSUE not in text["data"]["text"]
+    assert link_args["message"] == [{"type": "text", "data": {"text": ISSUE + "#issuecomment-9"}}]
 
 
 async def test_text_preview_does_not_drop_bracketed_label_and_following_content(whn, client):
@@ -216,7 +250,8 @@ async def test_review_body_is_only_in_image_or_image_fallback(whn, client, mode)
     await whn.drain()
     (text,) = client.sent[0][1]["message"]
     content = text["data"]["text"]
-    assert "Reviewer" in content and "要求修改" in content and "#pullrequestreview-9" in content
+    assert "Reviewer" in content and "要求修改" in content and "#pullrequestreview-9" not in content
+    assert client.sent[1][1]["message"][0]["data"]["text"].endswith("#pullrequestreview-9")
     assert ("请补充边界用例" in content) == (mode == "html_image")
     assert bool(client.rendered) == (mode == "html_image")
 
