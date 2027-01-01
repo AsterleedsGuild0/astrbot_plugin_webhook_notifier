@@ -75,7 +75,7 @@ OneBot 每个平台实例只接一个账号。首次创建会写入 [Registry v5
 | Issue 和 PR 下的新对话评论 | **Issue comments** |
 | PR 新建、关闭、合并、重开 | **Pull requests** |
 | 提交 PR 审查、在代码行上新增评论 | **Pull request reviews** 和 **Pull request review comments** |
-| 发布正式版或预发布版，不含草稿和编辑 | **Releases** |
+| 发布正式版或预发布版，不含草稿和编辑。官方 Bot 和 OneBot 图片均显示最多六行更新说明 | **Releases** |
 | CI 失败、超时及失败后的首次成功 | **Workflow runs** |
 | 讨论新建、关闭、重开 | **Discussions** |
 | 讨论下的新评论 | **Discussion comments** |

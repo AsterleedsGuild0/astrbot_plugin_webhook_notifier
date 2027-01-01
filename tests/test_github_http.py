@@ -29,7 +29,7 @@ from .test_command_security import (
     collect,
     sent_credential,
 )
-from .test_github import COMMIT, DISCUSSION, ISSUE, PR, RUN, SHA, payload_for
+from .test_github import COMMIT, DISCUSSION, ISSUE, PR, RELEASE, RUN, SHA, payload_for
 from .test_github_qq import BotHTTP, USER, GROUP, COMPLETE, DELETE, MEDIA, platform, png_bytes
 
 from astrbot_plugin_webhook_notifier.core import qq_delivery, server
@@ -846,6 +846,35 @@ async def test_new_comment_plain_text(whn, kind):
     assert message["msg_type"] == 0
     assert "测" * 300 + f"\n- 源码（{link}）\n- 完整结尾" in message["content"]
     assert payload["comment"]["html_url"] in message["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prerelease,label", [(False, "正式版发布"), (True, "预发布版")])
+async def test_official_release_notes_in_card_only_with_release_button(whn, local_upload, prerelease, label):
+    whn.config["render_mode"] = "html_image"
+    cards = []
+
+    async def render(template, data, *, umo=None, **kwargs):
+        cards.append(data["rendered_html"])
+        return png_bytes()
+
+    whn.plugin.html_render = render
+    secret = await whn.create()
+    payload = payload_for("release", action="published", private=True)
+    payload["release"].update(prerelease=prerelease, body=(
+        "## 修复\n- 恢复 `TLS` 连接\n- 兼容 [代理](https://example.org/notes)\n"
+        "![截图](https://example.org/image)\n<!-- hidden -->"
+    ))
+    status, _ = await whn.post(secret, kind="release", data=json.dumps(payload).encode())
+    assert status == 202
+    await whn.drain()
+    [html] = cards
+    assert label in html and "更新内容" in html and "• 恢复 <code>TLS</code>" in html
+    assert "兼容 代理" in html and "example.org" not in html and "hidden -->" not in html
+    [message] = whn.http.messages
+    assert MEDIA in message["markdown"]["content"] and "恢复" not in message["markdown"]["content"]
+    [button] = message["keyboard"]["content"]["rows"][0]["buttons"]
+    assert button["render_data"]["label"] == "查看发布" and button["action"]["data"] == RELEASE
 
 
 @pytest.mark.asyncio

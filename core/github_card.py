@@ -219,7 +219,7 @@ def github_card_view(
             detail = ""
         elif event.event == "release" and detail:
             detail = event.tag
-    notes = _release_notes(event) if event.onebot and event.release_body else []
+    notes = _release_notes(event) if event.release_body else []
     section = ""
     if len(notes) > 1 and notes[0][0]:
         first = notes[0][1]

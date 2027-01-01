@@ -725,7 +725,7 @@ def test_repository_cards_use_displayed_accounts_and_keep_private_fields_out(kin
     user = payload["sender"]
     if kind == "release":
         user = payload["release"]["author"]
-        payload["release"]["body"] = "private-notes"
+        payload["release"]["body"] = "更新了连接池\n<!-- private-notes -->"
     elif kind.endswith("_comment"):
         user = payload["comment"]["user"]
     elif kind == "discussion":
@@ -760,25 +760,28 @@ def test_long_comment_keeps_final_link_when_card_cannot_render(kind):
 
 @pytest.mark.parametrize("body", [None, "", "  ", "1 (2026-12-01)\n------\n\n![badge](https://example.org/x)",
                                   "<img src='https://example.org/x'>\n<!-- hidden -->\nhttps://example.org/log"])
-def test_empty_or_redundant_release_notes_keep_compact_card(body):
+@pytest.mark.parametrize("onebot", [False, True])
+def test_empty_or_redundant_release_notes_keep_compact_card(body, onebot):
     payload = payload_for("release", action="published")
     payload["release"]["body"] = body
     event = parse("release", payload)
-    event.onebot = True
+    event.onebot = onebot
     html = render_html_default(event)
     assert "更新内容" not in html and "第一版" in html and "Publisher" in html
 
 
-def test_release_excerpt_limits_lines_escapes_input_and_leaves_official_unchanged():
+@pytest.mark.parametrize("onebot", [False, True])
+def test_release_excerpt_limits_lines_and_escapes_input(onebot):
     payload = payload_for("release", action="published")
     payload["release"]["body"] = (
         "## 改进\n1. `A & B` 与 `__init__`\n2. <img src='https://example.org/x'>避免崩溃\n"
         "3. 更新\n4. 支持\n5. 第六行\n6. 不应外发\n"
     )
     event = parse("release", payload)
-    assert "避免崩溃" not in render_html_default(event)
     assert "避免崩溃" not in str(event.to_dict())
-    event.onebot = True
+    assert "避免崩溃" not in _message(event, text=True, image=None)["content"]
+    assert "避免崩溃" not in _message(event, text=False, image=None)["markdown"]["content"]
+    event.onebot = onebot
     html = render_html_default(event)
     assert "更新内容 · <strong>改进</strong>" in html and "1. <code>A &amp; B</code>" in html
     assert "<code>__init__</code>" in html
@@ -786,7 +789,7 @@ def test_release_excerpt_limits_lines_escapes_input_and_leaves_official_unchange
     assert "不应外发" not in html
     payload["release"]["body"] = "长" * 6000 + "结尾"
     event = parse("release", payload)
-    event.onebot = True
+    event.onebot = onebot
     html = render_html_default(event)
     assert "长" * 480 + "…" in html and "结尾" not in html
 
