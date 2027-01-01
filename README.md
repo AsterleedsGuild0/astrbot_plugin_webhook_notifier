@@ -32,7 +32,7 @@
 
 默认发图片卡片，渲染失败时回退为文字。未自建 T2I 时，卡片内容会交给 AstrBot 默认的公共渲染服务；不希望外发时将 `render_mode` 改为 `text`。
 
-**一个通知入口（Endpoint）对应一个消息来源类型和接收目标。** 创建后保存完整 URL 和单独发来的凭据。若只看到 `Endpoint Path`，从插件页复制 Base URL，再加 `/` 和原样复制的路径，不要用入口名称拼地址。凭据只在创建或轮换时显示，群里只发验证命令。
+**一个通知入口（Endpoint）对应一个消息来源类型和接收目标。** 私聊管理命令只给出 `Endpoint Path`，不发链接。从插件页复制 Base URL，在末尾加 `/` 和原样复制的路径，不要用入口名称拼地址。凭据只在创建或轮换时单独发送，群里只发验证命令。
 
 ## 接入 GitHub
 
@@ -40,7 +40,7 @@
 
 ### 1. 绑定 QQ 群
 
-1. 私聊接收通知的 Bot。**OneBot** 发送 `whn group github <数字群号> repo`，**QQ 官方 Bot** 发送 `whn group github repo`。`repo` 是自定名称，不是仓库地址。保存返回的地址、8 位短码和另一条消息中的 **GitHub Secret**。
+1. 私聊接收通知的 Bot。**OneBot** 发送 `whn group github <数字群号> repo`，**QQ 官方 Bot** 发送 `whn group github repo`。`repo` 是自定名称，不是仓库地址。保存返回的 `Endpoint Path`、8 位短码和另一条消息中的 **GitHub Secret**。
 2. **10 分钟内**，在目标群用 QQ 的 @ 功能选中同一个 Bot，发送 `whn verify <短码>`。OneBot 要求申请人本人在指定群以群主或管理员身份验证；官方 Bot 由目标群的群主或管理员验证，在哪个群验证就绑定哪个群。
 
 只想发到私聊？改发 `whn private github repo`，无需群验证。群聊和私聊都要收时，分别创建两个不同名称的入口，在 GitHub 添加两个 Webhook。

@@ -775,7 +775,7 @@ def test_release_excerpt_limits_lines_and_escapes_input(onebot):
     payload = payload_for("release", action="published")
     payload["release"]["body"] = (
         "## 改进\n1. `A & B` 与 `__init__`\n2. <img src='https://example.org/x'>避免崩溃\n"
-        "3. 更新\n4. 支持\n5. 第六行\n6. 不应外发\n"
+        "3. `<Button>` 支持 `List<T>`\n4. <b>支持</b>\n5. 第六行\n6. 不应外发\n"
     )
     event = parse("release", payload)
     assert "避免崩溃" not in str(event.to_dict())
@@ -785,6 +785,8 @@ def test_release_excerpt_limits_lines_and_escapes_input(onebot):
     html = render_html_default(event)
     assert "更新内容 · <strong>改进</strong>" in html and "1. <code>A &amp; B</code>" in html
     assert "<code>__init__</code>" in html
+    assert "<code>&lt;Button&gt;</code> 支持 <code>List&lt;T&gt;</code>" in html
+    assert "4. 支持" in html and "<b>支持</b>" not in html
     assert "避免崩溃" in html and "<img" not in html and "第六行…" in html
     assert "不应外发" not in html
     payload["release"]["body"] = "长" * 6000 + "结尾"

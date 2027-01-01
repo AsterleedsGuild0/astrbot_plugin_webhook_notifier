@@ -115,6 +115,8 @@ class SessionDirectory:
     def __init__(self, context):
         self.context = context
         self._observed: dict[str, tuple[tuple[str, str], dict[str, Session]]] = {}
+        # UMO history has no adapter column. Never reinterpret known official IDs as QQ numbers.
+        self.official_bots: set[str] = set()
 
     def remember(self, event) -> None:
         """Remember OneBot sessions and verified QQ C2C metadata for this adapter only."""
@@ -123,6 +125,8 @@ class SessionDirectory:
         if platform is None or platform.meta().name != event.get_platform_name() or event.bot is not platform.get_client():
             return
         target = event.unified_msg_origin
+        if platform.meta().name == "qq_official":
+            self.official_bots.add(bot)
         if platform.meta().name == "aiocqhttp":
             target = _onebot_target(bot, target)
             if not target:
@@ -158,6 +162,8 @@ class SessionDirectory:
     async def _routes(self, platform, bot: str) -> dict[str, str]:
         """Map original namespaced UMO keys to their actual notification targets."""
         if platform.meta().name == "aiocqhttp":
+            if bot in self.official_bots:
+                return {target: target for target in self._contacts(platform, bot)}
             umos = await _onebot_umos(self.context.get_db(), bot)
             if self.context.get_platform_inst(bot) is not platform:
                 raise SessionError("Bot 已切换，请重新选择会话。")
@@ -167,6 +173,7 @@ class SessionDirectory:
             return routes
 
         # The official adapter calls both guild DMs and C2C 'friend'.
+        self.official_bots.add(bot)
         contacts = self._contacts(platform, bot)
         mixed = platform.config.get("enable_guild_direct_message", True)
         routes = {}
@@ -254,25 +261,27 @@ class SessionDirectory:
             if target not in names or candidate > names[target]:
                 names[target] = candidate
 
-        umos = list(routes)
-        for offset in range(0, len(umos), 500):
-            for alias in await db.get_umo_aliases(umos[offset:offset + 500]):
-                use_alias(alias, routes.get(alias.umo))
         targets = set(routes.values())
         bots = {target.partition(":")[0] for target in targets}
         platforms = {bot: self.context.get_platform_inst(bot) for bot in bots}
         onebot = {bot for bot, platform in platforms.items() if platform and platform.meta().name == "aiocqhttp"}
+        reused = onebot & self.official_bots
+        umos = [umo for umo in routes if umo.partition(":")[0] not in reused]
+        for offset in range(0, len(umos), 500):
+            for alias in await db.get_umo_aliases(umos[offset:offset + 500]):
+                if alias.umo.partition(":")[0] not in reused:
+                    use_alias(alias, routes.get(alias.umo))
         if include_isolated and onebot:
             groups = []
             for target in targets:
                 bot, _, session = target.partition(":")
-                if bot in onebot and re.fullmatch(r"GroupMessage:[1-9][0-9]*", session):
+                if bot in onebot and bot not in reused and re.fullmatch(r"GroupMessage:[1-9][0-9]*", session):
                     if target not in names or not names[target][0]:
                         groups.append(target)
             if groups:
                 async for alias in _isolated_aliases(db, groups):
                     bot = alias.umo.partition(":")[0]
-                    if bot in onebot:
+                    if bot in onebot and bot not in reused:
                         use_alias(alias, routes.get(_onebot_target(bot, alias.umo)))
 
         groups = await self._official_groups(platforms, targets)

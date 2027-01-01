@@ -172,9 +172,10 @@ def plugin(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_private_create_direct_sends_public_url_then_credential(plugin):
+@pytest.mark.parametrize("event_type", [CommandEvent, QQOfficialCommandEvent])
+async def test_private_create_returns_only_path_then_sends_credential(plugin, event_type):
     instance, _, data_dir = plugin
-    event = CommandEvent("whn token new private work", private=True)
+    event = event_type("whn token new private work", private=True)
 
     messages = await collect(instance, event)
 
@@ -182,11 +183,11 @@ async def test_private_create_direct_sends_public_url_then_credential(plugin):
     assert messages[0].t2i is False
     summary = messages[0].text
     credential = sent_credential(event)
-    assert event.actions == ["send", "send"]
+    assert event.actions == ["result", "send"]
     assert "名称: work" in summary
-    assert "Endpoint Path: u/" in summary
-    path = instance._registry.get_scoped("aiocqhttp", "10001", "work").path
-    assert f"Webhook URL: https://{CONFIGURED_DOMAIN}/webhook/{path}" in summary
+    path = instance._registry.get_scoped(event.get_platform_id(), event.get_sender_id(), "work").path
+    assert f"Endpoint Path: {path}" in summary and "Plugin Page" in summary
+    assert_url_free(summary)
     assert "Bearer Token:" not in summary
     assert re.fullmatch(r"Bearer Token: whn_[A-Za-z0-9_-]+", credential)
     token = credential.removeprefix("Bearer Token: ")
@@ -205,7 +206,8 @@ async def test_group_credential_only_delivered_in_private(plugin):
     pending_text = pending_messages[0].text
     assert "Endpoint Path: u/" in pending_text
     assert "Bearer Token:" not in pending_text
-    assert f"https://{CONFIGURED_DOMAIN}/webhook/u/" in pending_text
+    assert "Plugin Page" in pending_text
+    assert_url_free(pending_text)
 
     code = verification_code(pending_text)
     persisted_pending = (data_dir / "webhook_tokens.json").read_text(encoding="utf-8")
@@ -415,6 +417,9 @@ async def test_qq_official_create_direct_sends_safe_plain(plugin):
     credential = sent_credential(private)
     assert private.actions == ["send", "send"]
     assert "名称: official-auth" in summary
+    assert "Plugin Page" in summary
+    assert_url_free(summary)
+    assert_url_free(verified[0].text)
     assert "Endpoint Path: u/" in summary
     assert "群验证通过后生效" in summary
     assert "Bearer Token" not in summary

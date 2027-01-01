@@ -63,6 +63,35 @@ def test_rebind_in_mixed_snapshot_preserves_unrelated_github_identity(tmp_path):
     assert rebound.get_scoped("new-bot", "owner", "plain").path == plain.path
 
 
+@pytest.mark.parametrize("paused", [False, True], ids=["v3", "v4"])
+def test_rebind_expires_undelivered_legacy_github_request_before_upgrade(tmp_path, paused):
+    registry = EndpointRegistry(tmp_path)
+    active, token = registry.create_private_endpoint(
+        "old-bot", "owner", "live", "old-bot:FriendMessage:owner",
+    )
+    if paused:
+        registry.set_paused("old-bot", "owner", "live", paused=True)
+    registry.create_group_pending("other", "user", "repo", "bind_current_group", None, provider="github")
+    path = _registry_path(tmp_path)
+    raw = json.loads(path.read_text())
+    info, = raw["pending"].values()
+    info.update(group_binding_mode="prebound_group", target_group_id="123")
+    original = (json.dumps(raw, ensure_ascii=False, indent=2) + "\n").encode()
+    path.write_bytes(original)
+
+    plan = plan_rebind(path, "old-bot", "new-bot")
+    assert plan.pending_expired_count == 1 and path.read_bytes() == original
+    execute_rebind(path, "old-bot", "new-bot", confirm_offline=True)
+    assert _digest(path) == plan.post_sha256
+    assert not json.loads(path.read_text())["pending"]
+    rebound = EndpointRegistry(tmp_path)
+    assert rebound.get_scoped("other", "user", "repo").status == "expired"
+    assert rebound.get_scoped("new-bot", "owner", "live").paused == paused
+    if paused:
+        rebound.set_paused("new-bot", "owner", "live", paused=False)
+    assert rebound.authenticate_delivery(active.path, f"Bearer {token}").authorized
+
+
 def test_rebind_cli_preserves_onebot_github_binding_on_execute_and_rollback(tmp_path):
     registry = EndpointRegistry(tmp_path)
     record, _ = registry.create_private_endpoint(
@@ -257,11 +286,11 @@ def test_rebind_defensively_expires_pending_quarantine_record(tmp_path, monkeypa
 
     original_validate = EndpointRegistry._validate_snapshot
 
-    def allow_legacy_pending(self, records, quarantine, pending):
+    def allow_legacy_pending(self, records, quarantine, pending, *, upgrading=False):
         saved = quarantine["legacy-pending"].status
         quarantine["legacy-pending"].status = "expired"
         try:
-            original_validate(self, records, quarantine, pending)
+            original_validate(self, records, quarantine, pending, upgrading=upgrading)
         finally:
             quarantine["legacy-pending"].status = saved
 

@@ -20,7 +20,7 @@ from astrbot_plugin_webhook_notifier.core.registry import (
     PREBOUND_GROUP,
 )
 
-from .test_command_security import CommandEvent, plugin as plugin
+from .test_command_security import CommandEvent, assert_url_free, plugin as plugin
 from .test_github_http import event
 
 pytestmark = pytest.mark.asyncio
@@ -136,10 +136,9 @@ async def test_status_separate_from_failure_and_long_name_detail(cards):
         for s in (LONG, "创建时间", "深色", "聚焦", "30 秒", "通知类型", "QQ 拒绝发送")
     )
     assert not item.sent_chains and len(item.direct_summaries) == 1
-    assert (
-        item.direct_summaries[0].text
-        == f"https://configured.example/webhook/{record.path}"
-    )
+    summary = item.direct_summaries[0].text
+    assert f"Endpoint Path: {record.path}" in summary and "Plugin Page" in summary
+    assert_url_free(summary)
     assert not item.direct_summaries[0].t2i
     for value in (
         request,
@@ -254,7 +253,7 @@ async def test_private_address_failure_never_yields_address_or_exception(cards, 
     item = query("info work")
     item.send = AsyncMock(side_effect=RuntimeError(secret))
     image, note = [r async for r in app.status_short(item)]
-    assert isinstance(image, MessageChain) and "地址发送未确认" in note.text
+    assert isinstance(image, MessageChain) and "路径发送未确认" in note.text
     item.send.assert_awaited_once()
     for value in (record.path, "configured.example", secret):
         assert value not in note.text + caplog.text

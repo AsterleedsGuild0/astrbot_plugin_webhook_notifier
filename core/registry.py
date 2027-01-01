@@ -278,9 +278,6 @@ class EndpointRegistry:
                     self._atomic_write_bytes(payload, rollback_bytes=original)
                 else:
                     records, quarantine, pending = self._parse_snapshot(raw)
-                    self._validate_snapshot(
-                        records, quarantine, pending, upgrading=raw["version"] < GITHUB_ADAPTER_VERSION,
-                    )
                     # 旧版申请（含已批准待领取）及中断的私聊发送都没有交付哈希。
                     before = len(pending)
                     for key, info in list(pending.items()):
@@ -395,6 +392,9 @@ class EndpointRegistry:
             ):
                 raise RegistryLoadError("pending key 与字段不一致")
             pending[key] = deepcopy(info)
+        self._validate_snapshot(
+            records, quarantine, pending, upgrading=raw["version"] < GITHUB_ADAPTER_VERSION,
+        )
         return records, quarantine, pending
 
     def _parse_record(
@@ -1322,6 +1322,11 @@ class EndpointRegistry:
                     record.path,
                 ),
             )
+
+    def official_github_bots(self) -> set[str]:
+        with self._lock:
+            return {r.owner_platform_id for r in self._records.values()
+                    if r.provider == "github" and r.github_adapter == "qq_official"}
 
     def has_github_target(self, umo: str, adapter: str) -> bool:
         with self._lock:

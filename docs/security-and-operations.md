@@ -22,11 +22,11 @@ Token 不从 URL query 读取。公网暴露时应由反向代理或隧道层提
 
 ## URL、Path 与 Token 的分离交付
 
-私聊创建或申请成功的摘要可附完整地址。所有者在原 Bot 私聊执行 `whn info <名称>` 时，地址通过单独的私聊文本发送，不进入详情图片，也不会重发凭据。管理员应只在 `server.public_base_url` 填写可向申请人公开的 HTTPS 地址，含基础路径，不含凭据、查询串或片段。插件不探测公网可达性，也不会把监听地址当成公开地址。群验证、状态和错误回复不展示完整 URL。
+QQ 官方 Bot 和 OneBot 的 Endpoint 管理命令都不发送链接，即使已配置 `server.public_base_url`。私聊创建和群申请摘要只给出相对路径。所有者私聊原 Bot 执行 `whn info <名称>` 时，路径通过单独的私聊文本发送，不进入详情图片，也不会重发凭据。GitHub 仓库通知仍保留原文链接。
 
 三类信息分开获取和保管：
 
-- **Base URL**：私聊未附完整地址时，请从已认证的 AstrBot Plugin Page 复制。
+- **Base URL**：从已认证的 AstrBot Plugin Page 复制。
 - **Endpoint Path**：在创建、申请或列表的安全聊天摘要中展示。
 - **Bearer Token 或 GitHub Secret**：通过聊天创建、申请或轮换时，在私聊中独立发送一次；通过 Dashboard 创建或轮换时，只在本次成功结果中显示一次。
 
@@ -37,6 +37,8 @@ Plugin Page 的 Base URL 接口只返回 Base URL 与是否已配置，不返回
 只有使用当前 AstrBot Dashboard 管理员账号登录后才能管理 Endpoint。页面每次读取和修改都由服务端核验登录身份。具有 `plugin` 作用域的 API Key、页面资源凭据、普通聊天身份和群管理员身份都不授予这一权限。页面不提供凭据回查，不展示群验证码或 Webhook 请求正文。请勿记录响应正文；复制后注意设备的剪贴板历史。若响应丢失，先刷新确认入口状态，需要时轮换凭据。
 
 **Dashboard 管理员能跨所有者操作**：查看目标和最近投递结果，复制完整 URL，迁移到同一 Bot 的其他已知会话，轮换凭据，改名，修改 GitHub 忽略名单、OMP 或 OneBot GitHub 卡片主题，撤销或永久删除入口。网页创建或迁移无需 QQ 账号配对或群验证。网页新建入口由 Dashboard 管理；迁移或轮换保留原所有者，并取消旧的待验证迁移。请核对接收会话，尤其是私有仓库通知。仅通过受信任的设备和 HTTPS 登录，不共享账号，离开前退出登录。永久删除后即使重新创建同名入口，也需要重新配置地址和凭据。
+
+**不要把官方 Bot 的 `platform_id` 分配给 OneBot。** AstrBot 历史会话不标记适配器，数字 OpenID 可能被误认作 QQ 号或群号。插件启动时若发现同一标识下的官方 GitHub 记录，或运行中已识别该标识的官方会话，OneBot 会话选择器会忽略历史会话和别名。请在目标会话中让当前 OneBot 回复一次 `whn status`，再刷新管理页核对号码。没有保留记录时，插件无法仅凭历史会话判断原适配器。
 
 聊天命令的权限独立判断。原 Bot 下的所有者可以管理自己的入口；AstrBot 超级管理员在私聊中可以查询和撤销他人的记录，但不能代改或代删。
 
@@ -52,7 +54,7 @@ Plugin Page 的 Base URL 接口只返回 Base URL 与是否已配置，不返回
 
 在私聊中创建、申请群通知或轮换凭据时：
 
-1. 插件先发送不含 Token 的摘要。含完整地址或群验证短码的摘要及迁移验证命令也通过私聊 `event.send()` 直接发送，避免进入 RespondStage 的回复日志。
+1. 插件先发送不含 Token 的摘要。群申请摘要和迁移验证命令包含短码，通过私聊 `event.send()` 直接发送，避免进入 RespondStage 的回复日志。
 2. 随后通过当前事件的 `event.send()` 直接发送一个关闭 T2I 与 Markdown 的 Plain，内容为 `Bearer Token: <TOKEN>` 或 `GitHub Secret: <SECRET>`。下文的 Trace 风险同样适用于 Secret。
 3. Token 不进入 `MessageEventResult` 或 RespondStage。
 4. 插件不安装临时日志过滤器；插件自身日志不输出 Token，direct send 失败只记录异常类型，不记录异常正文或 traceback。
@@ -70,7 +72,7 @@ Plugin Page 的 Base URL 接口只返回 Base URL 与是否已配置，不返回
 
 ### AstrBot Trace 风险
 
-AstrBot >= 4.29.2 提供 `trace_enable`（默认 `false`）。开启后，`event.send()` 交付的 Token、完整地址和短码可能以明文写入 Trace SQLite，并可在 Dashboard Trace 中查看。群里输入的验证命令也可能出现在框架入站日志中。Trace 写入不经过 Python 标准 `logging`，旧版 direct send 临时日志过滤器也无法保护这条链路。
+AstrBot >= 4.29.2 提供 `trace_enable`（默认 `false`）。开启后，`event.send()` 交付的凭据、路径和短码可能以明文写入 Trace SQLite，并可在 Dashboard Trace 中查看。群里输入的验证命令也可能出现在框架入站日志中。Trace 写入不经过 Python 标准 `logging`，旧版 direct send 临时日志过滤器也无法保护这条链路。
 
 插件代码既不检查 `trace_enable`，也不会因 Trace 开启而阻止 Token 交付。需要排障时应限制 Trace 数据与 Dashboard 的访问范围；排障结束后关闭 Trace，并轮换开启期间交付的所有 Token。关闭 Trace 不会自动删除已经记录的明文，历史 Trace 数据及其备份仍须按敏感凭据材料管理。
 
@@ -343,7 +345,7 @@ adapter 实例重建或迁移后，`platform_id` 可能变化。不要通过聊�
 ### Base URL 未配置或不知道在哪里获取
 
 1. 在已认证的 AstrBot Dashboard 中打开插件 Plugin Page。
-2. 私聊创建摘要没有完整 URL 时，从页面复制 Base URL。
+2. 从页面复制 Base URL，在末尾加 `/` 和私聊返回的 `Endpoint Path`。
 3. 若 `public_base_url` 为空，页面会返回由监听配置构成的本地 Base URL；这不代表外部网络可以访问。
 4. 需要公网访问时，在部署层配置 HTTPS 反向代理或受控隧道，并把权威 Base URL 配置为包含所需基础路径的值。
 

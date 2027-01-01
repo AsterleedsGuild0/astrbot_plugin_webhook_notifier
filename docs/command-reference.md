@@ -197,9 +197,9 @@ OMP 和 OneBot GitHub 入口可以选择浅色（`light`）或深色（`dark`）
 
 名称可省略，插件会使用默认名称。成功后：
 
-1. 私聊创建摘要给出名称和 `Endpoint Path`。若管理员明确配置了公开 HTTPS `server.public_base_url`（含基础路径，不带用户信息、查询串或片段），还会附完整 Webhook URL。群通知的私聊申请也一样。
+1. 私聊创建和群通知申请的摘要给出名称和 `Endpoint Path`。即使已配置 `server.public_base_url`，管理命令也不发送链接。
 2. 插件通过当前私聊事件单独发送一次只含 Bearer Token 或 GitHub Secret 的纯文本消息。
-3. 若没有完整地址，从 Plugin Page 复制 Base URL，在后面加 `/` 并原样粘贴 Endpoint Path。新建路径为 `u/<UUIDv4>`，不能按名称拼接 URL。凭据单独配置。
+3. 从 Plugin Page 复制 Base URL，在后面加 `/` 并原样粘贴 Endpoint Path。新建路径为 `u/<UUIDv4>`，不能按名称拼接 URL。凭据单独配置。
 
 若管理员未开启 `enable_private_notifications`，Endpoint 和 Token 仍会创建且可鉴权，但 Webhook 私聊状态通知会被安全跳过。该开关不影响命令回复和 Token 交付。
 
@@ -294,7 +294,7 @@ OMP 和 OneBot GitHub 入口可以选择浅色（`light`）或深色（`dark`）
 
 同名群可按尾号或短标识区分。私聊查询不使用其他成员的隔离会话别名。旧版 OneBot 的 `group_数字群号` 名称在图片上会遮住群号，用 `list --text` 复制原名再查详情。显示“未领凭据”的旧入口还不能投递，请在原 Bot 私聊执行 `whn token rotate <名称>`。
 
-`info work` 查看 `work` 的接收目标、创建时间、通知设置和最近投递结果。平台受理或提交给 AstrBot 不等于会话已收到。Webhook 地址另发一条私聊文本；没有可信的公开 HTTPS 地址时，按提示从 Plugin Page 复制 Base URL，拼接 `/` 和返回的完整 Path。不要按入口名拼接，也不要转发地址。查询不会重发 Token 或 Secret。
+`info work` 查看 `work` 的接收目标、创建时间、通知设置和最近投递结果。平台受理或提交给 AstrBot 不等于会话已收到。`Endpoint Path` 另发一条私聊文本。从 Plugin Page 复制 Base URL，拼接 `/` 和返回的完整 Path。不要按入口名拼接，也不要转发地址。查询不会重发 Token 或 Secret。
 
 图片模式下，会话名称、可用的 QQ 头像和卡片上的设置等会交给 AstrBot 的 T2I 服务。头像沿用面板的 QQ 来源，取不到时显示首字。无需重新配对。`render_mode: text` 或图片渲染失败时，列表和详情都用文本回复。旧命令 `<唤醒词>whn token list` 仍按原文本格式列出 Path、别名和时间等信息。
 

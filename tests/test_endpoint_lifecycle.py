@@ -388,6 +388,41 @@ async def test_onebot_github_dashboard_create_move_and_adapter_replacement(whn, 
     assert not whn.http.calls and not whn.context._sent_messages
 
 
+async def test_official_history_cannot_supply_onebot_targets_or_aliases_after_reload(whn, page, onebot_sessions):
+    platform, db, umos = onebot_sessions
+    bot = platform.meta().id
+    private = f"{bot}:FriendMessage:10001"
+    group = f"{bot}:GroupMessage:10001_222"
+    umos.update({private, group})
+    old = await keys(page, bot)
+    whn.plugin._registry.create_private_endpoint(bot, "owner", "old", group, provider="github")
+    await reload_plugin(whn)
+    db.get_umo_aliases.return_value = [
+        SimpleNamespace(umo=umo, user_alias="旧官方别名", auto_name=None) for umo in umos
+    ]
+    assert not await keys(page, bot)
+    params = dict(bot=bot, provider="github", github_adapter="aiocqhttp", name="new")
+    for key in old.values():
+        await page("create", **params, target=key, status=400)
+    message = onebot("status")
+    message.bot = platform.get_client()
+    message.get_sender_name = lambda: "当前好友"
+    await whn.plugin.remember_session(message)
+    contact, = (await page("sessions", bot=bot))["sessions"]
+    assert contact["id"] == "10001" and contact["name"] == "当前好友"
+    await page("create", **params, target=contact["key"])
+    row = next(r for r in (await page())["endpoints"] if r["name"] == "new")
+    assert row["targets"][0]["name"] == "当前好友"
+    await page("move", row, value=old["222"], status=400)
+    group_message = onebot("status", group="222")
+    group_message.bot = platform.get_client()
+    group_message.message_obj = SimpleNamespace(group=SimpleNamespace(group_name="当前群"))
+    await whn.plugin.remember_session(group_message)
+    await page("move", row, value=(await keys(page, bot))["222"])
+    moved = next(r for r in (await page())["endpoints"] if r["name"] == "new")
+    assert moved["targets"][0]["name"] == "当前群"
+
+
 async def test_onebot_isolated_groups_share_one_route_and_keep_real_alias(page, onebot_sessions):
     _, db, umos = onebot_sessions
     bot = "aiocqhttp"

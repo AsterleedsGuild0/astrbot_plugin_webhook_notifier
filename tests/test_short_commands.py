@@ -9,6 +9,7 @@ import pytest
 from .group_creation import delivered_group
 from .test_command_security import (
     CommandEvent,
+    assert_url_free,
     collect,
     plugin as plugin,
     sent_credential,
@@ -57,6 +58,9 @@ async def test_short_github_binds_numeric_onebot_session(plugin, kind):
     (summary,) = await collect(app, item)
     assert sent_credential(item).startswith("GitHub Secret: ")
     assert "light" in summary.text
+    assert "Endpoint Path: u/" in summary.text and "Plugin Page" in summary.text
+    assert_url_free(summary.text)
+    assert_url_free(sent_credential(item))
     if kind == "group":
         code = verification_code(summary.text)
         verify = CommandEvent("whn verify " + code, private=False, group_id="20002")
@@ -67,6 +71,13 @@ async def test_short_github_binds_numeric_onebot_session(plugin, kind):
     record = app._registry.get_scoped("aiocqhttp", "10001", "repo")
     assert record.github_adapter == "aiocqhttp"
     assert record.targets[0].umo == (item.unified_msg_origin if kind == "private" else verify.unified_msg_origin)
+    app.config["render_mode"] = "text"
+    detail = CommandEvent("whn info repo", private=True)
+    replies = await collect(app, detail)
+    assert any(f"Endpoint Path: {record.path}" in r.text and "Plugin Page" in r.text for r in replies)
+    assert not detail.sent_chains
+    for result in replies:
+        assert_url_free(result.text)
 
 
 async def test_same_name_management_and_exact_arguments(plugin):

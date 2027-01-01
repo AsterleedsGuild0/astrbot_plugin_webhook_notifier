@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import ipaddress
 import os
 import re
 import sqlite3
@@ -126,7 +125,7 @@ class _SafeStatusText(str):
 
 
 class _PrivateSummary(str):
-    """含完整地址或群验证短码；与凭据分开发送，不经过 RespondStage 日志。"""
+    """含群验证短码或入口路径；与凭据分开发送，不经过 RespondStage 日志。"""
 
 
 class _TokenDeliveryText(str):
@@ -179,7 +178,7 @@ class _QQGroupInteraction(filter.CustomFilter):
     "astrbot_plugin_webhook_notifier",
     "AsterleedsGuild0",
     "接收外部 Webhook 事件并推送到指定 AstrBot 会话",
-    "v2.12.1",
+    "v2.13.0",
 )
 class WebhookNotifierPlugin(Star):
     """接收 Webhook 事件并安全投递到 AstrBot 会话。"""
@@ -227,6 +226,7 @@ class WebhookNotifierPlugin(Star):
             self._init_default_provider_registry()
 
         self._registry = EndpointRegistry(data_dir)
+        self._sessions.official_bots.update(self._registry.official_github_bots())
         self._daily = DailyUsage(Path(data_dir))
         self._registry.expire_stale_pending()
         try:
@@ -654,21 +654,18 @@ class WebhookNotifierPlugin(Star):
             yield self._plain_text_result(event, self._sanitize_chat_text(result))
         elif isinstance(result, list):
             summary, delivery = result
-            if isinstance(summary, _PrivateSummary):
-                if not await self._send_sensitive_plain(event, summary):
-                    if delivery.group_draft is not None:
-                        yield self._plain_text_result(
-                            event,
+            if delivery.group_draft is not None:
+                if not await self._send_sensitive_plain(event, _PrivateSummary(summary)):
+                    yield self._plain_text_result(
+                        event,
+                        self._sanitize_chat_text(
                             "群申请摘要发送未确认，未发送凭据，不能验证。"
                             f"核对 Endpoint Path: {delivery.group_draft.path}，"
                             "若已同名重建，请忽略。仅仍是本次申请时再执行 "
-                            f"{commands.short} token delete {delivery.endpoint_name} 后重新申请。",
-                        )
-                        return
-                    yield self._plain_text_result(
-                        event, f"已创建 {delivery.endpoint_name}。地址发送未确认，请用 "
-                        f"{commands.short} info {delivery.endpoint_name} 查询地址。"
+                            f"{commands.short} token delete {delivery.endpoint_name} 后重新申请。"
+                        ),
                     )
+                    return
             else:
                 yield self._plain_text_result(event, self._sanitize_chat_text(summary))
             sent = await self._send_sensitive_plain(event, delivery)
@@ -720,6 +717,7 @@ class WebhookNotifierPlugin(Star):
         if isinstance(delivery, _PrivateSummary):
             if not self._is_private(event):
                 raise ValueError("敏感摘要只能在私聊交付")
+            text = self._sanitize_chat_text(text)
         elif not text.startswith(("Bearer Token: ", "GitHub Secret: ")):
             raise ValueError("敏感凭据消息格式非法")
         chain = MessageChain([Plain(text)]).use_t2i(False).use_markdown(False)
@@ -755,34 +753,6 @@ class WebhookNotifierPlugin(Star):
             r"(?m)^.*OMP_SESSION_WEBHOOK_URL\s*=.*(?:\n|$)", "", sanitized
         )
         return sanitized.rstrip()
-
-    def _private_creation_summary(self, summary: str, path: str, *, group: bool = False) -> str:
-        # 先清洗所有动态字段，只追加管理员明确配置的公开 HTTPS 地址。
-        text = self._sanitize_chat_text(summary)
-        fallback = f"{text}\nBase URL：请在 Plugin Page 中复制"
-        if group:
-            fallback = _PrivateSummary(fallback)
-        url = self._public_endpoint_url(path)
-        return _PrivateSummary(f"{text}\nWebhook URL: {url}") if url else fallback
-
-    def _public_endpoint_url(self, path: str) -> str:
-        base = self._base_url()
-        url = base["base_url"]
-        if not base["configured"] or TOKEN_PLAINTEXT_PATTERN.search(url) or re.search(r"[\s\\?#@\x00-\x1f\x7f]", url):
-            return ""
-        try:
-            parsed = urlsplit(url)
-            host = parsed.hostname
-            if parsed.scheme != "https" or not host or parsed.port == 0:
-                return ""
-            if ":" in host or re.fullmatch(r"[0-9.]+", host):
-                if not ipaddress.ip_address(host).is_global:
-                    return ""
-            elif not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*", host):
-                return ""
-        except ValueError:
-            return ""
-        return f"{url}/{path}"
 
     def _resolve_command_roots(self, event: AstrMessageEvent) -> _CommandRoots:
         """同步读取并严格校验当前会话的 AstrBot 唤醒词。"""
@@ -972,11 +942,11 @@ class WebhookNotifierPlugin(Star):
             if TOKEN_PLAINTEXT_PATTERN.search(path):
                 yield self._plain_text_result(event, "路径可能包含凭据，请在管理面板中核对。")
                 return
-            address = self._public_endpoint_url(path) or (
+            summary = _PrivateSummary(
                 f"Endpoint Path: {path}\n请从 Plugin Page 复制 Base URL，在末尾加 / 和上述路径。"
             )
-            if not await self._send_sensitive_plain(event, _PrivateSummary(address)):
-                yield self._plain_text_result(event, "地址发送未确认，请在原 Bot 私聊重试查询。")
+            if not await self._send_sensitive_plain(event, summary):
+                yield self._plain_text_result(event, "路径发送未确认，请在原 Bot 私聊重试查询。")
 
     async def _command_card(
         self, event: AstrMessageEvent, html: str, *, viewport_height: int = HELP_CARD_RENDER_OPTIONS["viewport_height"],
@@ -1735,7 +1705,7 @@ class WebhookNotifierPlugin(Star):
             f"{private_notification_notice}"
         )
         return [
-            self._private_creation_summary(summary, endpoint_path),
+            f"{summary.rstrip()}\nBase URL：请在 Plugin Page 中复制",
             _credential_message(provider, token, endpoint_name),
         ]
 
@@ -1836,7 +1806,7 @@ class WebhookNotifierPlugin(Star):
         )
         delivery = _credential_message(provider, credential, endpoint_name)
         delivery.group_draft = record
-        return [self._private_creation_summary(summary, endpoint_path, group=True), delivery]
+        return [f"{summary}\nBase URL：请在 Plugin Page 中复制", delivery]
 
     @staticmethod
     def _is_qq_c2c(event: AstrMessageEvent) -> bool:

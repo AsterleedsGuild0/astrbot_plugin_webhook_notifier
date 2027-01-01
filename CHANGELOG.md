@@ -1,20 +1,25 @@
 # 更新日志
 
-## 未发布
-
-### GitHub 头像下载使用 AstrBot 代理
-
-GitHub 头像下载遵循 AstrBot 的代理和直连例外设置，超时时间从 2 秒调整为 5 秒。下载失败时可在日志中查看错误类别、HTTP 状态码和耗时。QQ 头像下载不变。
-
-### GitHub 发布卡片显示更新说明
-
-QQ 官方 Bot 和 OneBot 的正式版、预发布版卡片均显示最多六行更新说明。没有说明时仍用紧凑卡片。官方 Bot 保留「查看发布」按钮，OneBot 在下一条消息发送发布页链接。私仓的更新说明摘录也会交给 T2I 渲染。
+## v2.13.0 - 2027-01-01
 
 ### OneBot 可以接收 GitHub 仓库通知
 
-私聊 OneBot 发送 `whn group github <数字群号> repo`，由本人在指定群验证；只发到好友私聊用 `whn private github repo`。支持浅色和深色卡片、原文链接、忽略名单和群成员 @ 映射。先单发卡片，再把群成员 @ 和原文链接一起发出，长链接不再撑宽图片气泡。QQ 官方 Bot 仍在同一条消息中发送卡片和跳转按钮，不必重建入口。
+- 支持好友私聊和群聊，可切换浅色、深色卡片，设置忽略名单和群成员 @ 映射。
+- OneBot 先单发图片，再发原文链接。需要 @ 群成员时，提及和链接放在同一条消息里，长链接不再撑宽图片气泡。
+- QQ 官方 Bot 和 OneBot 的正式版、预发布版卡片都能显示最多六行更新说明。没有说明时保留紧凑布局，官方 Bot 仍提供「查看发布」按钮。
+- GitHub 头像下载遵循 AstrBot 的代理和直连例外设置，超时从 2 秒调整为 5 秒。失败时可在日志中查看错误类别、HTTP 状态码和耗时。QQ 头像下载不变。
 
-首次申请 OneBot GitHub 入口会写入 Registry v5，旧版插件无法加载。请先[备份注册表与密钥](docs/security-and-operations.md#github-secret-与备份)。
+### Endpoint 管理命令不再发送链接
+
+QQ 官方 Bot 和 OneBot 在私聊创建、申请群通知和查询 `whn info` 时只提供 `Endpoint Path`。请从插件页复制 Base URL，末尾加 `/` 和返回的路径。凭据仍单独发送，GitHub 通知中的原文链接不变。
+
+### 从 v2.12.1 升级
+
+已有入口和凭据不变，无需更新 OMP 或 OpenCode 客户端。私仓的更新说明摘录也会交给 T2I 渲染，请先确认渲染服务和接收会话可信。
+
+**首次申请 OneBot GitHub 入口前，请停用插件并成对备份 `webhook_tokens.json` 和 `server_secret`。** 提交申请即写入 Registry v5，旧版插件无法加载整份注册表。仅暂停或撤销入口不足以降级，详见[备份和回装说明](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/v2.13.0/docs/security-and-operations.md#github-secret-与备份)。
+
+接入群通知时，私聊 OneBot 发送 `whn group github <数字群号> repo`，由申请人以群主或管理员身份在指定群验证。只接收好友私聊通知用 `whn private github repo`。详见[GitHub 接入指南](https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier/blob/v2.13.0/docs/end-to-end-setup.md#github-仓库通知)。
 
 ## v2.12.1 - 2026-12-29
 

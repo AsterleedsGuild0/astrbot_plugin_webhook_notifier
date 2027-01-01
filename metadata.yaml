@@ -1,6 +1,6 @@
 name: astrbot_plugin_webhook_notifier
 display_name: Webhook Notifier
-desc: 将 GitHub 仓库动态（限 QQ 官方 WebSocket）、Oh My Pi 和 OpenCode 的任务通知及通用 Markdown 消息，以文本或 HTML 卡片推送到 QQ 私聊或普通 QQ 群。
+desc: 通过 OneBot v11 或 QQ 官方 Bot（WebSocket），将 GitHub 仓库动态、Oh My Pi 和 OpenCode 任务通知及通用 Markdown 消息推送到 QQ 私聊或群聊。
 short_desc: GitHub、Coding Agent 与 Markdown 消息推送到 QQ
 tags:
   - webhook
@@ -8,7 +8,7 @@ tags:
   - coding-agent
   - oh-my-pi
   - opencode
-version: v2.12.1
+version: v2.13.0
 author: AsterleedsGuild0
 repo: https://github.com/AsterleedsGuild0/astrbot_plugin_webhook_notifier
 astrbot_version: ">=4.26.8"

@@ -1,6 +1,8 @@
 # 发布流程
 
-本项目通过 GitHub Actions 构建插件 ZIP 并发布到 GitHub Release。当前发布目标为 `v2.12.1`：[OMP 扩展在主会话运行结束时自动上报用量](omp-daily.md)。个人 GitHub 收件箱客户端从对应 tag 的 `integrations/github_inbox/` 单独获取，不在插件 ZIP 中。AstrBot 最低版本仍为 `>=4.26.8`；可选的 QQ 群身份映射需 AstrBot `>=4.30.5,<5`。本地准备与 `workflow_dispatch` dry-run 均不创建 tag 或 Release，只有推送 `v*` tag 才触发正式发布。
+本项目通过 GitHub Actions 构建插件 ZIP 并发布到 GitHub Release。当前发布目标为 `v2.13.0`：[OneBot 接收 GitHub 仓库通知](end-to-end-setup.md#github-仓库通知)。个人 GitHub 收件箱客户端从对应 tag 的 `integrations/github_inbox/` 单独获取，不在插件 ZIP 中。AstrBot 最低版本仍为 `>=4.26.8`；可选的 QQ 群身份映射需 AstrBot `>=4.30.5,<5`。本地准备与 `workflow_dispatch` dry-run 均不创建 tag 或 Release，只有推送 `v*` tag 才触发正式发布。
+
+**从 v2.12.1 升级**：已有入口和凭据不变，无需更新 OMP 或 OpenCode 客户端。首次申请 OneBot GitHub 入口前，先停用插件并成对备份 `webhook_tokens.json` 和 `server_secret`。待验证的群申请也会写入 Registry v5，旧版无法加载整份注册表。回装前请查阅[备份与回装限制](security-and-operations.md#github-secret-与备份)。两种 Bot 的图片卡片都会把版本更新说明摘录交给 T2I 渲染，私仓请先核对数据接收范围。
 
 **从 v2.12.0 升级**：原服务端和入口无需调整。使用日报时请更新整个 OMP 扩展，按[配置指南](omp-daily.md)启用上报、重启 OMP 并移除旧采集任务。
 
@@ -101,19 +103,19 @@ uv run --frozen python scripts/deploy_dev.py --skip-deploy --verify <…> --prob
 
 ## 发布前检查
 
-本轮发布顺序：同步版本与更新日志 → 本地门禁和 ZIP 检查 → 提交并推送准备提交 → Actions dry-run 成功 → 将 `v2.12.1` tag 指向该提交并推送 → 核对正式 workflow、Release 标志及远端 ZIP。dry-run 后若修改源码，必须验证新提交后再打 tag。这里列出的是待执行门禁，不表示本轮已通过。
+本轮发布顺序：同步版本与更新日志 → 本地门禁和 ZIP 检查 → 提交并推送准备提交 → Actions dry-run 成功 → 将 `v2.13.0` tag 指向该提交并推送 → 核对正式 workflow、Release 标志及远端 ZIP。dry-run 后若修改源码，必须验证新提交后再打 tag。这里列出的是待执行门禁，不表示本轮已通过。
 
 升级前确认 AstrBot >= 4.26.8。AstrBot >= 4.29.2 的 `trace_enable` 默认关闭；开启时 Token 会明文进入 Trace SQLite／Dashboard，插件不会检查或阻止。排障后关闭 Trace 并轮换开启期间交付的 Token，详见[安全与运维](security-and-operations.md#astrbot-trace-风险)。
 
 1. 确认目标版本号一致：
-   - `metadata.yaml` 和 `main.py @register` 使用 SemVer 风格插件版本；本轮为 `v2.12.1`。
-   - `pyproject.toml` 使用规范 PEP 440 版本；本轮为 `2.12.1`，`uv.lock` 根项目版本同步更新。
+   - `metadata.yaml` 和 `main.py @register` 使用 SemVer 风格插件版本；本轮为 `v2.13.0`。
+   - `pyproject.toml` 使用规范 PEP 440 版本；本轮为 `2.13.0`，`uv.lock` 根项目版本同步更新。
    - `integrations/omp/package.json` 的 `version` 与插件版本等价。OMP marketplace 的安装与升级都按这个版本判断，Release workflow 会校验它与 tag 一致；`.omp-plugin/marketplace.json` 不写版本。
    - marketplace 读取默认分支，客户端改动只在发版时推送到 `main`，避免用户装到尚未发布的客户端。
    - 各版本通过 PEP 440 规范化后必须等价，不要求 tag 去除 `v` 后与项目版本逐字相等。
-   - `CHANGELOG.md` 顶部存在对应版本小节；本轮为 `## v2.12.1 - 2026-12-29`，升级须知说明扩展更新和旧采集任务迁移。
-   - 发布准备与 dry-run 不创建 `v2.12.1` tag；仅在门禁通过后推送 tag 触发正式 Release。
-   - 线上部署与验收另行授权。用 Release 原件核对日报采集、私聊 `whn daily`、定时投递和文本降级。常规 OMP 的 `--verify` 不覆盖日报。
+   - `CHANGELOG.md` 顶部存在对应版本小节；本轮为 `## v2.13.0 - 2027-01-01`，升级须知说明 Registry v5 的备份和回装限制。
+   - 发布准备与 dry-run 不创建 `v2.13.0` tag；仅在门禁通过后推送 tag 触发正式 Release。
+   - 线上部署与验收另行授权。按[接入指南](end-to-end-setup.md#github-仓库通知)分别核对 OneBot 的图片和链接、官方 Bot 的跳转按钮，以及两端的发布说明和头像。常规 OMP 的 `--verify` 不覆盖 GitHub 通知。
 2. 维护本地锁定验证依赖：
 
    - `uv.lock` 必须随 `pyproject.toml` 的依赖声明一起维护并纳入提交。
@@ -294,7 +296,7 @@ git push origin v1.0.0
 如果 Actions 不可用，且已经获得明确的远端发布授权，可以使用 GitHub CLI 手动发布目标版本。以下仅为流程示意；优先修复并使用现有 Actions 流程，不自动切换兜底：
 
 ```bash
-TARGET_TAG=v2.12.1
+TARGET_TAG=v2.13.0
 uv sync --frozen --group dev
 uv run --frozen ruff check .
 uv run --frozen pytest

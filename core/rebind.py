@@ -72,7 +72,6 @@ def _load_canonical(
     registry = EndpointRegistry.__new__(EndpointRegistry)
     try:
         records, quarantine, pending = registry._parse_snapshot(raw)
-        registry._validate_snapshot(records, quarantine, pending)
         canonical = registry._serialize(records, quarantine, pending)
     except Exception as exc:
         raise RebindError("Registry canonical 校验失败") from exc

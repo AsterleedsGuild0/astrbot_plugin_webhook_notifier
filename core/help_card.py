@@ -87,7 +87,7 @@ PUBLIC_HELP_SECTIONS: tuple[dict[str, Any], ...] = (
             },
             {
                 "syntax": "info <名称>",
-                "description": "查看目标、设置和最近投递。地址单独私聊发送，不要按名称拼接 URL",
+                "description": "查看目标、设置和最近投递。私聊只发路径，Base URL 从插件页复制，不要按名称拼接 URL",
             },
             {
                 "syntax": "daily <名称> [today|yesterday]",

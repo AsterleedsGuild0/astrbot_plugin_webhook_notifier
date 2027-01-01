@@ -191,7 +191,10 @@ def release_excerpt(body: str) -> str:
     """Keep link labels, not destinations or media, in the image-only preview."""
     body = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S)
     body = _INLINE.sub(lambda m: m[0] if m["code"] else ("" if m["image"] else m["label"] or ""), body)
-    body = re.sub(r"!\[[^\]\n]*\]\[[^\]\n]*\]|</?[a-z][^<>\n]*>", "", body, flags=re.I)
+    body = re.sub(
+        r"(`[^`]+`)|!\[[^\]\n]*\]\[[^\]\n]*\]|</?[a-z][^<>\n]*>",
+        lambda m: m[1] or "", body, flags=re.I,
+    )
     body = re.sub(r"(?im)^ {0,3}\[[^\]\n]+\]:[^\n]*", "", body)
     body = re.sub(r"(?i)https?://[^\s<>`]+", "", body)
     lines = []
