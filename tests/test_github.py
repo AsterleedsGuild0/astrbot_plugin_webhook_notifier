@@ -758,6 +758,39 @@ def test_long_comment_keeps_final_link_when_card_cannot_render(kind):
     assert "正文已截断" in card and "结尾" not in card
 
 
+@pytest.mark.parametrize("body", [None, "", "  ", "1 (2026-12-01)\n------\n\n![badge](https://example.org/x)",
+                                  "<img src='https://example.org/x'>\n<!-- hidden -->\nhttps://example.org/log"])
+def test_empty_or_redundant_release_notes_keep_compact_card(body):
+    payload = payload_for("release", action="published")
+    payload["release"]["body"] = body
+    event = parse("release", payload)
+    event.onebot = True
+    html = render_html_default(event)
+    assert "更新内容" not in html and "第一版" in html and "Publisher" in html
+
+
+def test_release_excerpt_limits_lines_escapes_input_and_leaves_official_unchanged():
+    payload = payload_for("release", action="published")
+    payload["release"]["body"] = (
+        "## 改进\n1. `A & B` 与 `__init__`\n2. <img src='https://example.org/x'>避免崩溃\n"
+        "3. 更新\n4. 支持\n5. 第六行\n6. 不应外发\n"
+    )
+    event = parse("release", payload)
+    assert "避免崩溃" not in render_html_default(event)
+    assert "避免崩溃" not in str(event.to_dict())
+    event.onebot = True
+    html = render_html_default(event)
+    assert "更新内容 · <strong>改进</strong>" in html and "1. <code>A &amp; B</code>" in html
+    assert "<code>__init__</code>" in html
+    assert "避免崩溃" in html and "<img" not in html and "第六行…" in html
+    assert "不应外发" not in html
+    payload["release"]["body"] = "长" * 6000 + "结尾"
+    event = parse("release", payload)
+    event.onebot = True
+    html = render_html_default(event)
+    assert "长" * 480 + "…" in html and "结尾" not in html
+
+
 def test_optional_release_thread_and_workflow_fields():
     payload = payload_for("release", action="published")
     payload["release"].update(name="", prerelease=True)

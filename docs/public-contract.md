@@ -35,7 +35,7 @@
 | `pull_request` | `opened`、`closed`、`reopened`；编号、标题、动作、操作者。合并关闭只发一条「已合并」，另收到默认分支推送时单独通知 | PR |
 | `pull_request_review` | `submitted`；审查人和结论。图片及图片失败后的降级消息另附审查意见（如有），显式纯文本模式不附正文 | 审查、PR |
 | `pull_request_review_comment` | `created`；文件路径、评论人、评论正文。区分文件评论与代码行评论，有行号时尽量保留 | 评论、PR |
-| `release` | `published` 且非草稿；正式版或预发布版、版本名、标签、发布人。无版本名时显示标签 | 发布页 |
+| `release` | `published` 且非草稿；正式版或预发布版、版本名、标签、发布人。无版本名时显示标签。OneBot 图片另附最多六行更新说明，取自原文开头，保留小标题、列表和行内代码，不加载正文图片；无说明时省略 | 发布页 |
 | `workflow_run` | `completed`；工作流、来源分支、失败或恢复 | 本次运行 |
 | `discussion` | `created`、`closed`、`reopened`；编号、标题、动作、操作者 | 讨论 |
 | `discussion_comment` | `created`；讨论编号、标题、评论人、评论正文 | 评论、讨论 |

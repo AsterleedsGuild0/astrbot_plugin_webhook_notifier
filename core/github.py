@@ -57,6 +57,7 @@ class GitHubEvent(NormalizedEvent):
     deletions: int | None = None
     branch: str = ""
     tag: str = ""
+    release_body: str = ""
     workflow_key: bytes | None = None
     commit_count: int | None = None
     shown_commits: int = 0
@@ -188,6 +189,7 @@ def _release(event: GitHubEvent, release: dict) -> None:
         raise GitHubSkip("action_filtered")
     event.tag = _text(release, "tag_name")
     event.subject = _optional_text(release, "name") or event.tag
+    event.release_body = _optional_text(release, "body")[:4096]
     event.action = "prerelease" if release.get("prerelease") else "release"
     event.title += " · 预发布版" if event.action == "prerelease" else " · 正式版发布"
     event.summary = event.subject

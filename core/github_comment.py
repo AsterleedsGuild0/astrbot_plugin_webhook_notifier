@@ -187,6 +187,25 @@ def _inline(line: str, plain: bool) -> str:
     return "".join(parts).replace("![", "！[")
 
 
+def release_excerpt(body: str) -> str:
+    """Keep link labels, not destinations or media, in the image-only preview."""
+    body = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S)
+    body = _INLINE.sub(lambda m: m[0] if m["code"] else ("" if m["image"] else m["label"] or ""), body)
+    body = re.sub(r"!\[[^\]\n]*\]\[[^\]\n]*\]|</?[a-z][^<>\n]*>", "", body, flags=re.I)
+    body = re.sub(r"(?im)^ {0,3}\[[^\]\n]+\]:[^\n]*", "", body)
+    body = re.sub(r"(?i)https?://[^\s<>`]+", "", body)
+    lines = []
+    for line in body.splitlines():
+        if lines and lines[-1] and re.fullmatch(r" {0,3}(?:={2,}|-{2,})\s*", line):
+            lines[-1] = "## " + lines[-1]
+        elif (lines and _LIST_ITEM.match(lines[-1]) and line.startswith(("  ", "\t"))
+              and line.strip() and not _LIST_ITEM.match(line)):
+            lines[-1] += " " + line.strip()
+        else:
+            lines.append(line.rstrip())
+    return "\n".join(lines)
+
+
 def comment_text(body: str, *, plain: bool, truncate: bool) -> str:
     """保留段落、列表、加粗及引用；代码中的链接和图片语法不生效。"""
     lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")

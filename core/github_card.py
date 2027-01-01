@@ -9,7 +9,8 @@ from typing import Any
 
 from .display import default_display_context, parse_aware_timestamp
 from .github import GitHubEvent
-from .github_comment import comment_text
+from .github_comment import comment_text, release_excerpt
+from .markdown import parse_markdown_blocks
 from .models import DisplayContext
 
 
@@ -88,6 +89,41 @@ def _comment_parts(event: GitHubEvent) -> list[tuple[str, bool]]:
     if start < len(text):
         parts.append((text[start:], False))
     return parts
+
+
+def _release_notes(event: GitHubEvent) -> list[tuple[bool, list[tuple[str, bool]]]]:
+    """Bound the data sent to T2I; the browser also clamps wrapped lines."""
+    titles = {event.subject.casefold(), event.tag.casefold(), event.tag.removeprefix("v").casefold()}
+    rows = []
+    remaining = 480
+    for block in parse_markdown_blocks(release_excerpt(event.release_body)):
+        if block.kind == "code":
+            continue
+        for index, item in enumerate(block.items or (block.text,)):
+            line = " ".join(item.split())
+            heading = block.kind == "heading" or bool(re.fullmatch(r"(\*\*|__).+\1", line))
+            line = re.sub(r"`[^`]+`|(\*\*|__)(.+?)\1", lambda m: m[2] or m[0], line)
+            if not line or re.fullmatch(r"[-*_]+|(?:full changelog|完整更新日志)[:：]?", line, re.I):
+                continue
+            if not block.items:
+                title = re.sub(r"\s*(?:[-–—]\s*)?\(?\d{4}-\d{2}-\d{2}\)?$", "", line)
+                if title.strip(" `[]").casefold() in titles or line == "更新内容":
+                    continue
+            if len(rows) == 6 or not remaining:
+                rows[-1][1].append(("…", False))
+                return rows
+            if block.items:
+                prefix = f"{block.start + index}. " if block.kind == "ordered_list" else "• "
+                line = prefix + line
+            clipped = len(line) > remaining
+            if clipped:
+                line = line[:remaining].rstrip() + "…"
+            parts = [(part, i % 2 == 1) for i, part in enumerate(re.split(r"`([^`]+)`", line)) if part]
+            rows.append((heading, parts))
+            if clipped:
+                return rows
+            remaining -= len(line)
+    return rows
 
 
 def _headline(event: GitHubEvent) -> tuple[str, str, str]:
@@ -183,9 +219,18 @@ def github_card_view(
             detail = ""
         elif event.event == "release" and detail:
             detail = event.tag
+    notes = _release_notes(event) if event.onebot and event.release_body else []
+    section = ""
+    if len(notes) > 1 and notes[0][0]:
+        first = notes[0][1]
+        if len(first) == 1 and not first[0][1] and len(first[0][0]) <= 24:
+            section = first[0][0]
+            notes.pop(0)
     return {
         "onebot": event.onebot,
         "comment": _comment_parts(event) if event.onebot and event.comment_body else (),
+        "release_heading": section,
+        "release_notes": notes,
         "headline": headline,
         "tone": tone,
         "icon": icon,

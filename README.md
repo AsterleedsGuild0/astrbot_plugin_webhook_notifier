@@ -47,7 +47,7 @@
 
 管理员也可以在 **Webhook Notifier → Endpoint 管理 → 新建** 中选 Bot、GitHub 和目标会话，保存 URL 与 Secret 后直接进行下一步。
 
-OneBot 每个平台实例只接一个账号。首次创建会写入 [Registry v5](docs/security-and-operations.md#github-secret-与备份)，旧版插件不能读取。图片模式将评论摘要交给 T2I 渲染，私仓请先确认渲染服务可信。私聊 `whn token theme repo dark` 可以切换深色卡片。
+OneBot 每个平台实例只接一个账号。首次创建会写入 [Registry v5](docs/security-and-operations.md#github-secret-与备份)，旧版插件不能读取。图片模式将评论摘要和版本更新说明摘录交给 T2I 渲染，私仓请先确认渲染服务可信。私聊 `whn token theme repo dark` 可以切换深色卡片。
 
 ### 2. 添加仓库 Webhook
 

@@ -14,7 +14,7 @@ from .test_command_security import CommandEvent, collect, sent_credential, verif
 from .test_endpoint_lifecycle import onebot_sessions as onebot_sessions
 from .test_endpoint_move import onebot, reply
 from .test_endpoint_page import page as page
-from .test_github import ISSUE, payload_for
+from .test_github import ISSUE, RELEASE, payload_for
 from .test_github_http import whn as whn
 from .test_github_mentions import _observe_onebot, onebot_group as onebot_group
 from .test_github_qq import png_bytes
@@ -79,6 +79,28 @@ async def notify(whn, secret, delivery="sample", body="修复了换行问题。"
     assert status == 202, result
     await whn.drain()
     return whn.plugin._registry.delivery_slot(whn.record()).latest
+
+
+@pytest.mark.parametrize("prerelease", [True, False])
+async def test_release_notes_stay_in_the_image_and_do_not_trigger_mentions(whn, client, prerelease):
+    secret = await create(whn)
+    payload = payload_for("release", action="published")
+    payload["release"].update(prerelease=prerelease, body=(
+        "## 第一版\n\n**修复**\n- 支持 `TLS` 和 [自定义配置](https://example.org/doc)\n"
+        "  并修复连接中断\n- 感谢 @me\n![截图](https://example.org/image)\n<!-- internal -->"
+    ))
+    status, _ = await whn.post(secret, kind="release", bot="aiocqhttp", data=json.dumps(payload).encode())
+    assert status == 202
+    await whn.drain()
+    (_, html), = client.rendered
+    assert ("预发布版" if prerelease else "正式版发布") in html
+    assert html.count("第一版") == 1 and "更新内容" in html
+    assert "<strong>修复</strong>" in html and "• 支持 <code>TLS</code>" in html
+    assert "自定义配置 并修复连接中断" in html and "感谢" in html
+    assert "example.org" not in html and "截图" not in html and "internal" not in html
+    (image,), (link,) = [args["message"] for _, args in client.sent]
+    assert image["type"] == "image"
+    assert link == {"type": "text", "data": {"text": RELEASE}}
 
 
 async def test_group_card_and_migration_keep_same_webhook(whn, client):
